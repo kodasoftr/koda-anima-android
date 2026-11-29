@@ -97,9 +97,15 @@ import com.example.model.ObjectShaderMode
 import com.example.model.ObjectTexturePaintLayer
 import com.example.model.ObjectTransformKeyframe
 import com.example.model.ObjectUVMapSlot
+import com.example.engine.RenderEnhancementEngine
+import com.example.engine.SafExportManager
+import com.example.model.AntiAliasingMode
+import com.example.model.ExportDestinationMode
+import com.example.model.RenderEnhancementSettings
 import com.example.model.SceneObject3D
 import com.example.model.CustomShaderNodePreset
 import com.example.model.ShaderNodeGraph
+import com.example.model.StageCameraPreset
 import com.example.model.StageSelection
 import com.example.model.StageShadingMode
 import com.example.model.StageTargetType
@@ -129,7 +135,12 @@ enum class EditorDialog {
 sealed class ExportState {
     object Idle : ExportState()
     data class Progress(val message: String, val percent: Float) : ExportState()
-    data class Success(val message: String, val filename: String) : ExportState()
+    data class Success(
+        val message: String,
+        val filename: String,
+        val filePath: String = "",
+        val mimeType: String = ""
+    ) : ExportState()
     data class Error(val error: String) : ExportState()
 }
 
@@ -142,7 +153,7 @@ data class EditorUiState(
     val currentFrameIndex: Int = 0,
     val currentTimelineTick: Int = 0,
     val playbackTimeMs: Long? = null,
-    val activeLayerIndex: Int = 1,
+    val activeLayerIndex: Int = 0,
     val selectedTool: ToolType = ToolType.PEN,
     val activeBrushPreset: BrushPreset = BrushPreset.ALL_12_PRESETS[0],
     val currentColor: Long = 0xFF00D2FF, // Kodanima Cyan
@@ -234,7 +245,11 @@ data class EditorUiState(
     val studio3DActiveAxisLock: Int = 0,          // 0=Livre, 1=X, 2=Y, 3=Z
     val studio3DTransformShortcutMode: Int = 0,  // 0=Livre, 1=Mover(G), 2=Girar(R), 3=Escalar(S)
     val studio3DMeshRevision: Int = 0,
-    val customShaderNodePresets: List<CustomShaderNodePreset> = emptyList()
+    val customShaderNodePresets: List<CustomShaderNodePreset> = emptyList(),
+    val isStudio3DOutlinerOpen: Boolean = false,
+    val stageCameraPreset: StageCameraPreset = StageCameraPreset.PERSPECTIVE,
+    val stageCameraPresetNonce: Int = 0,
+    val exportDestinationMode: ExportDestinationMode = ExportDestinationMode.UNIVERSAL
 )
 
 class KodanimaViewModel : ViewModel() {
@@ -3585,7 +3600,14 @@ class KodanimaViewModel : ViewModel() {
         if (targetList.isEmpty()) return
         val validLayerIndex = layerIndex.coerceIn(0, targetList.lastIndex)
         val targetLayer = targetList[validLayerIndex]
-        if (targetLayer.isLocked || !targetLayer.isVisible) {
+        val isUnallocatedBlankCel = !targetLayer.isVisible &&
+            targetLayer.opacity <= 0f &&
+            targetLayer.celHoldTicks == 0 &&
+            targetLayer.strokes.isEmpty() &&
+            targetLayer.imageAttachment == null &&
+            targetLayer.referenceImageUri == null &&
+            !targetLayer.isBucketLayer
+        if (targetLayer.isLocked || (!targetLayer.isVisible && !isUnallocatedBlankCel)) {
             return
         }
 
@@ -3642,7 +3664,11 @@ class KodanimaViewModel : ViewModel() {
                     l.strokes.filter { it.id !in targetOldIds } + settledReplacementStrokes
                 } else l.strokes
                 val updatedLayers = f.localLayers.toMutableList()
-                updatedLayers[safeIdx] = l.copy(strokes = baseStrokes + optimizedStroke)
+                updatedLayers[safeIdx] = l.copy(
+                    isVisible = true,
+                    opacity = if (l.opacity <= 0f) 1f else l.opacity,
+                    strokes = baseStrokes + optimizedStroke
+                )
                 f.copy(localLayers = updatedLayers)
             } else {
                 val safeIdx = validLayerIndex.coerceIn(0, f.layers.lastIndex)
@@ -3651,7 +3677,11 @@ class KodanimaViewModel : ViewModel() {
                     l.strokes.filter { it.id !in targetOldIds } + settledReplacementStrokes
                 } else l.strokes
                 val updatedLayers = f.layers.toMutableList()
-                updatedLayers[safeIdx] = l.copy(strokes = baseStrokes + optimizedStroke)
+                updatedLayers[safeIdx] = l.copy(
+                    isVisible = true,
+                    opacity = if (l.opacity <= 0f) 1f else l.opacity,
+                    strokes = baseStrokes + optimizedStroke
+                )
                 f.copy(layers = updatedLayers)
             }
 
@@ -5689,7 +5719,7 @@ class KodanimaViewModel : ViewModel() {
             it.copy(
                 project = SampleProjects.createEmptyProject(uniqueName, ProjectResolution.PRESETS[0], 12),
                 currentFrameIndex = 0,
-                activeLayerIndex = 1,
+                activeLayerIndex = 0,
                 activeLocalLayerIndex = 0,
                 activeTargetIsFrameLocalLayer = false,
                 currentScreen = AppScreen.EDITOR,
@@ -5779,21 +5809,31 @@ class KodanimaViewModel : ViewModel() {
                 val proj = stateNow.project
                 val cropToCam = stateNow.exportCameraCropOnly && proj.camera3D.isEnabled
                 val has3DObjects = proj.camera3D.scene3DObjects.any { it.isVisible && it.meshAssetPath.isNotBlank() }
-                val baseW = if (cropToCam) proj.camera3D.captureWidth else proj.resolution.width
-                val baseH = if (cropToCam) proj.camera3D.captureHeight else proj.resolution.height
+                val baseW = proj.renderEnhancement.width.takeIf { it >= 160 }
+                    ?: (if (cropToCam) proj.camera3D.captureWidth else proj.resolution.width)
+                val baseH = proj.renderEnhancement.height.takeIf { it >= 160 }
+                    ?: (if (cropToCam) proj.camera3D.captureHeight else proj.resolution.height)
                 val scaleDown = if (max(baseW, baseH) > 800) 800f / max(baseW, baseH).toFloat() else 1f
                 val w = (baseW * scaleDown).roundToInt().coerceAtLeast(64)
                 val h = (baseH * scaleDown).roundToInt().coerceAtLeast(64)
+                val aaMode = proj.renderEnhancement.antiAliasing
                 val hasDecoupledTiming = proj.frames.any { f -> f.layers.any { it.celHoldTicks != null || it.celStartTick != null } }
 
                 val gifBytes = withContext(KodanimaDispatchers.backgroundRender) {
                     val framePairs = ArrayList<Pair<Bitmap, Int>>(proj.frames.size)
+                    var prevAa: IntArray? = null
                     try {
                         if (cropToCam || has3DObjects || proj.camera3D.postEffects.hasAnyEffect() || proj.canvasBackground.show3DInCanvas || hasDecoupledTiming) {
                             val totalTicks = TimelineTrackEngine.computeTotalTicks(proj, includeCameraRunway = cropToCam || has3DObjects)
                             for (tick in 0 until totalTicks) {
                                 val composed = TimelineTrackEngine.composeFrameAtTick(proj, tick, 0, 0)
-                                val bmp = renderExportFrameBitmap(proj, composed, tick, w, h, cropToCam, tick.toFloat())
+                                val rawBmp = renderExportFrameBitmap(proj, composed, tick, w, h, cropToCam, tick.toFloat())
+                                val bmp = if (aaMode != AntiAliasingMode.NONE) {
+                                    RenderEnhancementEngine.applyAntiAliasing(rawBmp, prevAa, aaMode).also {
+                                        KodanimaBitmapPool.release(rawBmp)
+                                        val px = IntArray(w * h); it.getPixels(px, 0, w, 0, 0, w, h); prevAa = px
+                                    }
+                                } else rawBmp
                                 framePairs.add(bmp to 1)
                                 _uiState.update {
                                     it.copy(exportState = ExportState.Progress("Renderizando quadros: ${tick + 1}/$totalTicks", 0.2f + 0.4f * (tick / totalTicks.toFloat())))
@@ -5803,7 +5843,13 @@ class KodanimaViewModel : ViewModel() {
                             val total = max(1, proj.frames.size)
                             for (i in proj.frames.indices) {
                                 val frame = proj.frames[i]
-                                val bmp = renderExportFrameBitmap(proj, frame, i, w, h, false, i.toFloat())
+                                val rawBmp = renderExportFrameBitmap(proj, frame, i, w, h, false, i.toFloat())
+                                val bmp = if (aaMode != AntiAliasingMode.NONE) {
+                                    RenderEnhancementEngine.applyAntiAliasing(rawBmp, prevAa, aaMode).also {
+                                        KodanimaBitmapPool.release(rawBmp)
+                                        val px = IntArray(w * h); it.getPixels(px, 0, w, 0, 0, w, h); prevAa = px
+                                    }
+                                } else rawBmp
                                 framePairs.add(bmp to max(1, frame.holdFrames))
                                 _uiState.update {
                                     it.copy(exportState = ExportState.Progress("Renderizando quadros: ${i + 1}/$total", 0.2f + 0.4f * (i / total.toFloat())))
@@ -5819,12 +5865,22 @@ class KodanimaViewModel : ViewModel() {
                     }
                 }
 
-                val filename = "${proj.name.replace(" ", "_")}_kodanima.gif"
-                withContext(Dispatchers.IO) {
-                    FileImportExportManager.shareFile(context, filename, "image/gif", gifBytes)
+                val safeName = proj.name.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "kodanima" }
+                val filename = "${safeName}_kodanima.gif"
+                val outFile = withContext(Dispatchers.IO) {
+                    FileImportExportManager.writeExportBytesToCache(context, filename, gifBytes)
                 }
 
-                _uiState.update { it.copy(exportState = ExportState.Success("GIF exportado com sucesso!", filename)) }
+                _uiState.update {
+                    it.copy(
+                        exportState = ExportState.Success(
+                            message = "GIF renderizado com sucesso!",
+                            filename = filename,
+                            filePath = outFile.absolutePath,
+                            mimeType = "image/gif"
+                        )
+                    )
+                }
             } catch (e: Exception) {
                 _uiState.update { it.copy(exportState = ExportState.Error("Falha na exportação GIF: ${e.localizedMessage}")) }
             }
@@ -5839,8 +5895,10 @@ class KodanimaViewModel : ViewModel() {
                 val proj = stateNow.project
                 val cropToCam = stateNow.exportCameraCropOnly && proj.camera3D.isEnabled
                 val has3DObjects = proj.camera3D.scene3DObjects.any { it.isVisible && it.meshAssetPath.isNotBlank() }
-                val baseW = if (cropToCam) proj.camera3D.captureWidth else proj.resolution.width
-                val baseH = if (cropToCam) proj.camera3D.captureHeight else proj.resolution.height
+                val baseW = proj.renderEnhancement.width.takeIf { it >= 160 }
+                    ?: (if (cropToCam) proj.camera3D.captureWidth else proj.resolution.width)
+                val baseH = proj.renderEnhancement.height.takeIf { it >= 160 }
+                    ?: (if (cropToCam) proj.camera3D.captureHeight else proj.resolution.height)
                 val cellW = min(384, baseW).coerceAtLeast(32)
                 val cellH = ((cellW.toLong() * baseH) / baseW.coerceAtLeast(1)).toInt().coerceAtLeast(32)
 
@@ -5882,12 +5940,22 @@ class KodanimaViewModel : ViewModel() {
                     }
                 }
 
-                val filename = "${proj.name.replace(" ", "_")}_spritesheet.png"
-                withContext(Dispatchers.IO) {
-                    FileImportExportManager.shareFile(context, filename, "image/png", pngBytes)
+                val safeName = proj.name.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "kodanima" }
+                val filename = "${safeName}_spritesheet.png"
+                val outFile = withContext(Dispatchers.IO) {
+                    FileImportExportManager.writeExportBytesToCache(context, filename, pngBytes)
                 }
 
-                _uiState.update { it.copy(exportState = ExportState.Success("Sprite Sheet exportada com sucesso!", filename)) }
+                _uiState.update {
+                    it.copy(
+                        exportState = ExportState.Success(
+                            message = "Sprite Sheet renderizada com sucesso!",
+                            filename = filename,
+                            filePath = outFile.absolutePath,
+                            mimeType = "image/png"
+                        )
+                    )
+                }
             } catch (e: Exception) {
                 _uiState.update { it.copy(exportState = ExportState.Error("Falha ao exportar Sprite Sheet: ${e.localizedMessage}")) }
             }
@@ -5896,32 +5964,51 @@ class KodanimaViewModel : ViewModel() {
 
     fun exportCurrentFramePng(context: Context) {
         viewModelScope.launch {
+            _uiState.update { it.copy(exportState = ExportState.Progress("Renderizando quadro PNG...", 0.35f)) }
             try {
                 val stateNow = _uiState.value
                 val proj = stateNow.project
                 val frameIdx = stateNow.currentFrameIndex.coerceIn(0, (proj.frames.size - 1).coerceAtLeast(0))
                 val curr = TimelineTrackEngine.composeFrameAtTick(proj, stateNow.currentTimelineTick, stateNow.activeLayerIndex, frameIdx)
                 val cropToCam = stateNow.exportCameraCropOnly && proj.camera3D.isEnabled
-                val outW = if (cropToCam) proj.camera3D.captureWidth else proj.resolution.width
-                val outH = if (cropToCam) proj.camera3D.captureHeight else proj.resolution.height
+                val outW = proj.renderEnhancement.width.takeIf { it >= 160 }
+                    ?: (if (cropToCam) proj.camera3D.captureWidth else proj.resolution.width)
+                val outH = proj.renderEnhancement.height.takeIf { it >= 160 }
+                    ?: (if (cropToCam) proj.camera3D.captureHeight else proj.resolution.height)
+                val aaMode = proj.renderEnhancement.antiAliasing
                 val pngBytes = withContext(KodanimaDispatchers.backgroundRender) {
                     var bmp: Bitmap? = null
+                    var aaBmp: Bitmap? = null
                     try {
                         bmp = renderExportFrameBitmap(proj, curr, frameIdx, outW, outH, cropToCam, stateNow.currentTimelineTick.toFloat())
+                        aaBmp = if (aaMode != AntiAliasingMode.NONE) {
+                            RenderEnhancementEngine.applyAntiAliasing(bmp, null, aaMode)
+                        } else bmp
                         val out = ByteArrayOutputStream()
-                        bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                        aaBmp.compress(Bitmap.CompressFormat.PNG, 100, out)
                         out.toByteArray()
                     } finally {
+                        if (aaBmp != null && aaBmp !== bmp) KodanimaBitmapPool.release(aaBmp)
                         KodanimaBitmapPool.release(bmp)
                     }
                 }
 
-                val filename = "${proj.name.replace(" ", "_")}_frame_${frameIdx + 1}.png"
-                withContext(Dispatchers.IO) {
-                    FileImportExportManager.shareFile(context, filename, "image/png", pngBytes)
+                val safeName = proj.name.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "kodanima" }
+                val filename = "${safeName}_frame_${frameIdx + 1}.png"
+                val outFile = withContext(Dispatchers.IO) {
+                    FileImportExportManager.writeExportBytesToCache(context, filename, pngBytes)
                 }
 
-                _uiState.update { it.copy(exportState = ExportState.Success("Quadro atual exportado em PNG!", filename)) }
+                _uiState.update {
+                    it.copy(
+                        exportState = ExportState.Success(
+                            message = "Quadro atual renderizado em PNG!",
+                            filename = filename,
+                            filePath = outFile.absolutePath,
+                            mimeType = "image/png"
+                        )
+                    )
+                }
             } catch (e: Exception) {
                 _uiState.update { it.copy(exportState = ExportState.Error("Falha ao exportar PNG: ${e.localizedMessage}")) }
             }
@@ -5937,41 +6024,83 @@ class KodanimaViewModel : ViewModel() {
                 val file = com.example.engine.AndroidVideoRenderer.renderToMp4(
                     context = context,
                     project = proj,
-                    cropToCamera = stateNow.exportCameraCropOnly
+                    cropToCamera = stateNow.exportCameraCropOnly,
+                    enhancement = proj.renderEnhancement
                 ) { progress, message ->
                     _uiState.update { it.copy(exportState = ExportState.Progress(message, progress)) }
                 }
-                val filename = file.name
-                withContext(Dispatchers.IO) {
-                    val bytes = file.readBytes()
-                    FileImportExportManager.shareFile(context, filename, "video/mp4", bytes)
+                _uiState.update {
+                    it.copy(
+                        exportState = ExportState.Success(
+                            message = "Vídeo MP4 renderizado com sucesso!",
+                            filename = file.name,
+                            filePath = file.absolutePath,
+                            mimeType = "video/mp4"
+                        )
+                    )
                 }
-                _uiState.update { it.copy(exportState = ExportState.Success("Vídeo MP4 exportado com sucesso via aceleração de hardware!", filename)) }
             } catch (e: Exception) {
                 _uiState.update { it.copy(exportState = ExportState.Error("Falha na exportação MP4: ${e.localizedMessage}")) }
             }
         }
     }
 
-    fun exportFramePackZip(context: Context) {
+    fun exportToWebm(context: Context) {
         viewModelScope.launch {
-            _uiState.update { it.copy(exportState = ExportState.Progress("Gerando pacote de quadros PNG...", 0.05f)) }
+            _uiState.update { it.copy(exportState = ExportState.Progress("Iniciando codificador WebM VP8/VP9...", 0.05f)) }
+            try {
+                val stateNow = _uiState.value
+                val proj = stateNow.project
+                val file = com.example.engine.AndroidVideoRenderer.renderToWebm(
+                    context = context,
+                    project = proj,
+                    cropToCamera = stateNow.exportCameraCropOnly,
+                    enhancement = proj.renderEnhancement
+                ) { progress, message ->
+                    _uiState.update { it.copy(exportState = ExportState.Progress(message, progress)) }
+                }
+                _uiState.update {
+                    it.copy(
+                        exportState = ExportState.Success(
+                            message = "Vídeo WebM renderizado com sucesso!",
+                            filename = file.name,
+                            filePath = file.absolutePath,
+                            mimeType = "video/webm"
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(exportState = ExportState.Error("Falha na exportação WebM: ${e.localizedMessage}")) }
+            }
+        }
+    }
+
+    fun exportFramePackZip(context: Context, asTiff: Boolean = false) {
+        viewModelScope.launch {
+            val fmtLabel = if (asTiff) "TIFF" else "PNG"
+            _uiState.update { it.copy(exportState = ExportState.Progress("Gerando pacote de quadros $fmtLabel...", 0.05f)) }
             try {
                 val stateNow = _uiState.value
                 val proj = stateNow.project
                 val file = com.example.engine.AndroidVideoRenderer.exportFramePackZip(
                     context = context,
                     project = proj,
-                    cropToCamera = stateNow.exportCameraCropOnly
+                    cropToCamera = stateNow.exportCameraCropOnly,
+                    asTiff = asTiff,
+                    enhancement = proj.renderEnhancement
                 ) { progress, message ->
                     _uiState.update { it.copy(exportState = ExportState.Progress(message, progress)) }
                 }
-                val filename = file.name
-                withContext(Dispatchers.IO) {
-                    val bytes = file.readBytes()
-                    FileImportExportManager.shareFile(context, filename, "application/zip", bytes)
+                _uiState.update {
+                    it.copy(
+                        exportState = ExportState.Success(
+                            message = "Pacote de quadros $fmtLabel gerado em ZIP!",
+                            filename = file.name,
+                            filePath = file.absolutePath,
+                            mimeType = "application/zip"
+                        )
+                    )
                 }
-                _uiState.update { it.copy(exportState = ExportState.Success("Pacote de quadros PNG exportado em ZIP!", filename)) }
             } catch (e: Exception) {
                 _uiState.update { it.copy(exportState = ExportState.Error("Falha ao exportar pacote ZIP: ${e.localizedMessage}")) }
             }
@@ -6397,12 +6526,22 @@ class KodanimaViewModel : ViewModel() {
                     }
                 }
 
-                val filename = "${proj.name.replace(" ", "_")}_quadro_${clamped + 1}.png"
-                withContext(Dispatchers.IO) {
-                    FileImportExportManager.shareFile(context, filename, "image/png", pngBytes)
+                val safeName = proj.name.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "kodanima" }
+                val filename = "${safeName}_quadro_${clamped + 1}.png"
+                val outFile = withContext(Dispatchers.IO) {
+                    FileImportExportManager.writeExportBytesToCache(context, filename, pngBytes)
                 }
 
-                _uiState.update { it.copy(exportState = ExportState.Success("Quadro ${clamped + 1} exportado em PNG!", filename)) }
+                _uiState.update {
+                    it.copy(
+                        exportState = ExportState.Success(
+                            message = "Quadro ${clamped + 1} renderizado em PNG!",
+                            filename = filename,
+                            filePath = outFile.absolutePath,
+                            mimeType = "image/png"
+                        )
+                    )
+                }
             } catch (e: Exception) {
                 _uiState.update { it.copy(exportState = ExportState.Error("Falha ao exportar quadro: ${e.localizedMessage}")) }
             }
@@ -6452,22 +6591,134 @@ class KodanimaViewModel : ViewModel() {
         viewModelScope.launch {
             try {
                 val proj = _uiState.value.project
-                val filename = "${proj.name.replace(" ", "_")}.kodanima"
-                withContext(Dispatchers.IO) {
+                val safeName = proj.name.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "kodanima" }
+                val filename = "$safeName.kodanima"
+                val outFile = withContext(Dispatchers.IO) {
                     val jsonString = FileImportExportManager.projectToJson(proj)
-                    FileImportExportManager.shareFile(
+                    FileImportExportManager.writeExportBytesToCache(
                         context,
                         filename,
-                        "application/json",
                         jsonString.toByteArray(Charsets.UTF_8)
                     )
                 }
 
-                _uiState.update { it.copy(exportState = ExportState.Success("Projeto Kodanima exportado!", filename)) }
+                _uiState.update {
+                    it.copy(
+                        exportState = ExportState.Success(
+                            message = "Projeto Kodanima preparado!",
+                            filename = filename,
+                            filePath = outFile.absolutePath,
+                            mimeType = "application/json"
+                        )
+                    )
+                }
             } catch (e: Exception) {
                 _uiState.update { it.copy(exportState = ExportState.Error("Falha ao exportar projeto: ${e.localizedMessage}")) }
             }
         }
+    }
+
+    fun applyRenderEnhancement(
+        width: Int,
+        height: Int,
+        antiAliasing: AntiAliasingMode,
+        fpsInterpolationEnabled: Boolean,
+        targetFps: Int = 24
+    ) {
+        val w = width.coerceIn(160, 4096)
+        val h = height.coerceIn(160, 4096)
+        val fps = targetFps.coerceIn(12, 60)
+        _uiState.update { state ->
+            val updatedProj = state.project.copy(
+                renderEnhancement = RenderEnhancementSettings(
+                    width = w,
+                    height = h,
+                    antiAliasing = antiAliasing,
+                    fpsInterpolationEnabled = fpsInterpolationEnabled,
+                    targetFps = fps
+                ),
+                updatedAt = System.currentTimeMillis()
+            )
+            state.copy(
+                project = updatedProj,
+                statusMessage = "Aprimoramento aplicado: ${w}x${h}, ${antiAliasing.labelPt}"
+            )
+        }
+    }
+
+    fun resetRenderEnhancement() {
+        _uiState.update { state ->
+            val proj = state.project
+            val updatedProj = proj.copy(
+                renderEnhancement = RenderEnhancementSettings(
+                    width = proj.resolution.width,
+                    height = proj.resolution.height,
+                    antiAliasing = AntiAliasingMode.FXAA,
+                    fpsInterpolationEnabled = false,
+                    targetFps = (proj.fps * 2).coerceIn(12, 60)
+                ),
+                updatedAt = System.currentTimeMillis()
+            )
+            state.copy(
+                project = updatedProj,
+                statusMessage = "Aprimoramento redefinido para o padrão do projeto."
+            )
+        }
+    }
+
+    fun setExportDestinationMode(mode: ExportDestinationMode) {
+        _uiState.update { it.copy(exportDestinationMode = mode) }
+    }
+
+    fun setUniversalExportDirectoryUri(context: Context, uri: android.net.Uri) {
+        SafExportManager.persistTreePermission(context, uri)
+        updatePreferences { it.copy(universalExportTreeUri = uri.toString()) }
+        _uiState.update { it.copy(statusMessage = "Diretório Universal de exportação atualizado.") }
+    }
+
+    fun setProjectExportDirectoryUri(context: Context, uri: android.net.Uri) {
+        SafExportManager.persistTreePermission(context, uri)
+        _uiState.update { state ->
+            state.copy(
+                project = state.project.copy(
+                    exportDirectoryUri = uri.toString(),
+                    updatedAt = System.currentTimeMillis()
+                ),
+                statusMessage = "Diretório específico deste projeto atualizado."
+            )
+        }
+    }
+
+    fun saveExportedFileToSafDirectory(
+        context: Context,
+        filePath: String,
+        mimeType: String,
+        mode: ExportDestinationMode
+    ): Boolean {
+        val state = _uiState.value
+        val treeUri = when (mode) {
+            ExportDestinationMode.UNIVERSAL -> state.preferences.universalExportTreeUri
+            ExportDestinationMode.PROJECT -> state.project.exportDirectoryUri
+        }
+        if (treeUri.isBlank() || filePath.isBlank()) {
+            _uiState.update { it.copy(statusMessage = "Selecione uma pasta de destino antes de salvar.") }
+            return false
+        }
+        val file = java.io.File(filePath)
+        val savedUri = SafExportManager.saveFileToSafTree(context, file, mimeType.ifBlank { "*/*" }, treeUri)
+        return if (savedUri != null) {
+            _uiState.update { it.copy(statusMessage = "Salvo com sucesso: ${file.name}") }
+            true
+        } else {
+            _uiState.update { it.copy(statusMessage = "Não foi possível gravar na pasta selecionada.") }
+            false
+        }
+    }
+
+    fun shareExportedFile(context: Context, filePath: String, mimeType: String) {
+        if (filePath.isBlank()) return
+        val file = java.io.File(filePath)
+        SafExportManager.shareFileViaFileProvider(context, file, mimeType.ifBlank { "*/*" })
     }
 
     fun dismissExportState() {
@@ -7824,6 +8075,43 @@ class KodanimaViewModel : ViewModel() {
 
     fun closeStudio3DThreeWheels() {
         _uiState.update { it.copy(isStudio3DThreeWheelsOpen = false) }
+    }
+
+    fun toggleStudio3DOutliner() {
+        _uiState.update { it.copy(isStudio3DOutlinerOpen = !it.isStudio3DOutlinerOpen) }
+    }
+
+    fun closeStudio3DOutliner() {
+        _uiState.update { it.copy(isStudio3DOutlinerOpen = false) }
+    }
+
+    fun selectStageCameraPreset(preset: StageCameraPreset) {
+        _uiState.update {
+            it.copy(
+                stageCameraPreset = preset,
+                stageCameraPresetNonce = it.stageCameraPresetNonce + 1,
+                statusMessage = "Câmera 3D: ${preset.labelPt}"
+            )
+        }
+    }
+
+    fun setStudio3DTransformGizmoMode(mode: Int) {
+        val toolAction = when (mode) {
+            1 -> CameraToolAction.PAN_2D
+            2 -> CameraToolAction.ROTATE_Z
+            3 -> CameraToolAction.ZOOM
+            else -> CameraToolAction.ORBIT_3D
+        }
+        _uiState.update {
+            it.copy(
+                studio3DTransformShortcutMode = mode.coerceIn(0, 3),
+                cameraToolAction = toolAction
+            )
+        }
+    }
+
+    fun setStudio3DAxisLock(axis: Int) {
+        _uiState.update { it.copy(studio3DActiveAxisLock = axis.coerceIn(0, 3)) }
     }
 
     fun toggleStudio3DSplitNodes() {

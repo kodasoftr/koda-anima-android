@@ -1,0 +1,28 @@
+[package]
+name = "kodanima_core"
+version = "4.7.0"
+edition = "2021"
+description = "High-performance Rust native core for Kodanima Studio 2D/3D (meshes, universal textures, archive relink, video frame interpolation & AA)"
+
+[lib]
+name = "kodanima_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni = "0.21"
+bytemuck = { version = "1.16", features = ["derive"] }
+rayon = "1.10"
+tobj = "4.0"
+gltf = "1.4"
+image = { version = "0.25", default-features = true }
+tiff = "0.9"
+ddsfile = "0.5"
+zip = "2.2"
+unrar = "0.5"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

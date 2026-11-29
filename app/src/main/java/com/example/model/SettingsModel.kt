@@ -376,7 +376,8 @@ data class AppPreferences(
     val touchGestures: Map<MultiFingerGesture, GestureAction> = TouchGestureRegistry.defaultMap(),
     val savedCustomResolutions: List<com.example.model.ProjectResolution> = emptyList(),
     val colorPalette: ColorPaletteConfig = ColorPaletteConfig(),
-    val savedCameraTemplates: List<com.example.model.CameraPresetTemplate> = emptyList()
+    val savedCameraTemplates: List<com.example.model.CameraPresetTemplate> = emptyList(),
+    val universalExportTreeUri: String = ""
 )
 
 data class ZenModeSettings(

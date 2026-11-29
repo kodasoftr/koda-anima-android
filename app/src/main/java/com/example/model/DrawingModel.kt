@@ -404,6 +404,8 @@ data class AnimationProject(
     val lastActiveFrameIndex: Int = 0,
     val symbols: List<TimelineSymbolDefinition> = emptyList(),
     val symbolInstances: List<TimelineSymbolInstance> = emptyList(),
+    val exportDirectoryUri: String = "",
+    val renderEnhancement: RenderEnhancementSettings = RenderEnhancementSettings(),
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )
@@ -746,4 +748,42 @@ data class Camera3DSettings(
     val transformSpace: TransformSpaceMode = TransformSpaceMode.GLOBAL,
     val isDetachedFromLayers: Boolean = false
 )
+
+enum class AntiAliasingMode(val labelPt: String) {
+    NONE("Desativado"),
+    FXAA("FXAA"),
+    SMAA("SMAA"),
+    TAA("TAA")
+}
+
+enum class ExportFormat(val labelPt: String, val extension: String, val mimeType: String) {
+    MP4("Vídeo MP4 (H.264)", "mp4", "video/mp4"),
+    WEBM("Vídeo WebM (VP8/VP9)", "webm", "video/webm"),
+    GIF("GIF Animado", "gif", "image/gif"),
+    PNG_FRAME("Quadro PNG", "png", "image/png"),
+    PNG_ZIP("Pacote PNG (ZIP)", "zip", "application/zip"),
+    TIFF_ZIP("Pacote TIFF (ZIP)", "zip", "application/zip"),
+    SPRITE_SHEET("Sprite Sheet (PNG)", "png", "image/png"),
+    KODANIMA("Projeto (.kodanima)", "kodanima", "application/json")
+}
+
+enum class ExportDestinationMode(val labelPt: String) {
+    UNIVERSAL("Diretório Universal"),
+    PROJECT("Diretório do Projeto")
+}
+
+data class RenderEnhancementSettings(
+    val width: Int = 1280,
+    val height: Int = 720,
+    val antiAliasing: AntiAliasingMode = AntiAliasingMode.FXAA,
+    val fpsInterpolationEnabled: Boolean = false,
+    val targetFps: Int = 24
+)
+
+enum class StageCameraPreset(val labelPt: String, val yawDeg: Float, val pitchDeg: Float) {
+    FRONT("Frente", 0f, 0f),
+    TOP("Topo", 0f, 82f),
+    SIDE("Lado", 90f, 0f),
+    PERSPECTIVE("Perspectiva", -28f, 16f)
+}
 

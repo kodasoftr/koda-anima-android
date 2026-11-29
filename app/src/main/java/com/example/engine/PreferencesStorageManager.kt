@@ -41,6 +41,7 @@ object PreferencesStorageManager {
     private const val KEY_LOW_POWER = "pref_low_power"
     private const val KEY_AUTO_COMPRESS = "pref_auto_compress"
     private const val KEY_PROJECTS_DIR = "pref_projects_dir"
+    private const val KEY_UNIVERSAL_EXPORT_TREE_URI = "pref_universal_export_tree_uri"
     private const val KEY_AUTO_SAVE_SEC = "pref_auto_save_sec"
     private const val KEY_SHOW_FPS = "pref_show_fps"
 
@@ -158,7 +159,8 @@ object PreferencesStorageManager {
             touchGestures = decodeTouchGestures(sp.getString("pref_touch_gestures_json", null)),
             savedCustomResolutions = decodeCustomResolutions(sp.getString(KEY_CUSTOM_RESOLUTIONS_JSON, null)),
             colorPalette = decodeColorPalette(sp.getString(KEY_COLOR_PALETTE_JSON, null)),
-            savedCameraTemplates = decodeCameraTemplates(sp.getString(KEY_CAMERA_TEMPLATES_JSON, null))
+            savedCameraTemplates = decodeCameraTemplates(sp.getString(KEY_CAMERA_TEMPLATES_JSON, null)),
+            universalExportTreeUri = sp.getString(KEY_UNIVERSAL_EXPORT_TREE_URI, "") ?: ""
         )
     }
 
@@ -445,6 +447,7 @@ object PreferencesStorageManager {
             .putString(KEY_CUSTOM_RESOLUTIONS_JSON, encodeCustomResolutions(preferences.savedCustomResolutions))
             .putString(KEY_COLOR_PALETTE_JSON, encodeColorPalette(preferences.colorPalette))
             .putString(KEY_CAMERA_TEMPLATES_JSON, encodeCameraTemplates(preferences.savedCameraTemplates))
+            .putString(KEY_UNIVERSAL_EXPORT_TREE_URI, preferences.universalExportTreeUri)
             .commit()
     }
 

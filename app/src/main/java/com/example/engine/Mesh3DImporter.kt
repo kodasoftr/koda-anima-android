@@ -36,7 +36,16 @@ data class Mesh3DSubMesh(
     val baseColorArgb: Int = 0xFFE2E8F0.toInt(),
     val texturePixels: IntArray? = null,
     val textureWidth: Int = 0,
-    val textureHeight: Int = 0
+    val textureHeight: Int = 0,
+    val tangents: FloatArray = FloatArray(0), // tx,ty,tz,w * vertexCount
+    val vertexColors: IntArray? = null,
+    val normalPixels: IntArray? = null,
+    val normalWidth: Int = 0,
+    val normalHeight: Int = 0,
+    val roughnessPixels: IntArray? = null,
+    val metallicPixels: IntArray? = null,
+    val aoPixels: IntArray? = null,
+    val emissivePixels: IntArray? = null
 )
 
 data class Mesh3DAnimSampler(
@@ -76,7 +85,14 @@ data class Mesh3DPrimitiveSource(
     val baseColorArgb: Int,
     val texturePixels: IntArray?,
     val textureWidth: Int,
-    val textureHeight: Int
+    val textureHeight: Int,
+    val normalPixels: IntArray? = null,
+    val normalWidth: Int = 0,
+    val normalHeight: Int = 0,
+    val roughnessPixels: IntArray? = null,
+    val metallicPixels: IntArray? = null,
+    val aoPixels: IntArray? = null,
+    val emissivePixels: IntArray? = null
 )
 
 data class Mesh3DAnimationData(
@@ -307,7 +323,7 @@ object Mesh3DImporter {
         if (rawMeshes.all { it.texturePixels == null } && siblingIndex.isNotEmpty()) {
             val fallbackImgFile = findBestFallbackTextureFile(siblingIndex, cleanName)
             val fallbackTex = fallbackImgFile?.let {
-                try { decodeBitmapPixels(it.readBytes()) } catch (_: Exception) { null }
+                try { decodeBitmapPixels(it.readBytes(), it.name) } catch (_: Exception) { null }
             }
             if (fallbackTex != null) {
                 rawMeshes = rawMeshes.map { sm ->
@@ -323,7 +339,7 @@ object Mesh3DImporter {
     }
 
     private fun findBestFallbackTextureFile(files: List<File>, modelName: String): File? {
-        val imgExts = setOf("png", "jpg", "jpeg", "webp")
+        val imgExts = setOf("png", "jpg", "jpeg", "webp", "tif", "tiff", "tga", "bmp", "hdr", "dds")
         val imgs = files.filter { it.extension.lowercase(Locale.ROOT) in imgExts }
         if (imgs.isEmpty()) return null
         val preferred = imgs.firstOrNull {
@@ -344,7 +360,8 @@ object Mesh3DImporter {
         if (clean.startsWith("data:", ignoreCase = true)) {
             return decodeDataUri(clean)
         }
-        val baseOnly = clean.substringAfterLast('/')
+        val baseOnly = NativeRustBridge.normalizeArchivePath(clean)
+            .ifBlank { clean.substringAfterLast('/') }
         val candidates = listOfNotNull(
             localDir?.let { File(it, clean) },
             vaultDir?.let { File(it, clean) },
@@ -575,8 +592,16 @@ object Mesh3DImporter {
             if (imageIdx < 0 || imageIdx >= images.length()) return null
             if (imagePixelCache.containsKey(imageIdx)) return imagePixelCache[imageIdx]
             val imgObj = images.optJSONObject(imageIdx) ?: return null
+            var hintName = ""
             val imgBytes: ByteArray? = when {
                 imgObj.has("bufferView") -> {
+                    val mime = imgObj.optString("mimeType", "")
+                    hintName = when {
+                        mime.contains("tif", ignoreCase = true) -> "tex.tif"
+                        mime.contains("tga", ignoreCase = true) -> "tex.tga"
+                        mime.contains("bmp", ignoreCase = true) -> "tex.bmp"
+                        else -> ""
+                    }
                     val bvIdx = imgObj.optInt("bufferView", -1)
                     val bv = bufferViews.optJSONObject(bvIdx)
                     if (bv != null) {
@@ -591,6 +616,7 @@ object Mesh3DImporter {
                 }
                 imgObj.has("uri") -> {
                     val uri = imgObj.optString("uri", "")
+                    hintName = uri
                     when {
                         uri.startsWith("data:", ignoreCase = true) -> decodeDataUri(uri)
                         uri.isNotBlank() && siblingResolver != null -> siblingResolver(uri)
@@ -599,7 +625,7 @@ object Mesh3DImporter {
                 }
                 else -> null
             }
-            val decoded = if (imgBytes != null && imgBytes.isNotEmpty()) decodeBitmapPixels(imgBytes) else null
+            val decoded = if (imgBytes != null && imgBytes.isNotEmpty()) decodeBitmapPixels(imgBytes, hintName) else null
             imagePixelCache[imageIdx] = decoded
             return decoded
         }
@@ -723,6 +749,10 @@ object Mesh3DImporter {
 
                 var baseCol = 0xFFE2E8F0.toInt()
                 var texTri: Triple<IntArray, Int, Int>? = null
+                var normTri: Triple<IntArray, Int, Int>? = null
+                var mrTri: Triple<IntArray, Int, Int>? = null
+                var aoTri: Triple<IntArray, Int, Int>? = null
+                var emiTri: Triple<IntArray, Int, Int>? = null
                 val matIdx = prim.optInt("material", -1)
                 if (matIdx in 0 until materials.length()) {
                     val mat = materials.optJSONObject(matIdx)
@@ -738,15 +768,20 @@ object Mesh3DImporter {
                         } else 255
                         baseCol = (a shl 24) or (r shl 16) or (g shl 8) or b
                     }
+                    fun resolveTexObj(texInfo: JSONObject?): Triple<IntArray, Int, Int>? {
+                        val tIdx = texInfo?.optInt("index", -1) ?: -1
+                        if (tIdx !in 0 until textures.length()) return null
+                        val srcImg = textures.optJSONObject(tIdx)?.optInt("source", -1) ?: -1
+                        return getImagePixels(srcImg)
+                    }
                     val texInfo = pbr?.optJSONObject("baseColorTexture")
                         ?: specGloss?.optJSONObject("diffuseTexture")
                         ?: mat?.optJSONObject("emissiveTexture")
-                    val texIdx = texInfo?.optInt("index", -1) ?: -1
-                    if (texIdx in 0 until textures.length()) {
-                        val texObj = textures.optJSONObject(texIdx)
-                        val srcImg = texObj?.optInt("source", -1) ?: -1
-                        texTri = getImagePixels(srcImg)
-                    }
+                    texTri = resolveTexObj(texInfo)
+                    normTri = resolveTexObj(mat?.optJSONObject("normalTexture"))
+                    mrTri = resolveTexObj(pbr?.optJSONObject("metallicRoughnessTexture"))
+                    aoTri = resolveTexObj(mat?.optJSONObject("occlusionTexture"))
+                    emiTri = resolveTexObj(mat?.optJSONObject("emissiveTexture"))
                 }
                 list.add(
                     Mesh3DPrimitiveSource(
@@ -758,7 +793,14 @@ object Mesh3DImporter {
                         baseColorArgb = baseCol,
                         texturePixels = texTri?.first,
                         textureWidth = texTri?.second ?: 0,
-                        textureHeight = texTri?.third ?: 0
+                        textureHeight = texTri?.third ?: 0,
+                        normalPixels = normTri?.first,
+                        normalWidth = normTri?.second ?: 0,
+                        normalHeight = normTri?.third ?: 0,
+                        roughnessPixels = mrTri?.first,
+                        metallicPixels = mrTri?.first,
+                        aoPixels = aoTri?.first,
+                        emissivePixels = emiTri?.first
                     )
                 )
             }
@@ -1017,7 +1059,14 @@ object Mesh3DImporter {
             baseColorArgb = src.baseColorArgb,
             texturePixels = src.texturePixels,
             textureWidth = src.textureWidth,
-            textureHeight = src.textureHeight
+            textureHeight = src.textureHeight,
+            normalPixels = src.normalPixels,
+            normalWidth = src.normalWidth,
+            normalHeight = src.normalHeight,
+            roughnessPixels = src.roughnessPixels,
+            metallicPixels = src.metallicPixels,
+            aoPixels = src.aoPixels,
+            emissivePixels = src.emissivePixels
         )
     }
 
@@ -1171,7 +1220,14 @@ object Mesh3DImporter {
         var diffuseColor: Int = 0xFFE2E8F0.toInt(),
         var texturePixels: IntArray? = null,
         var textureWidth: Int = 0,
-        var textureHeight: Int = 0
+        var textureHeight: Int = 0,
+        var normalPixels: IntArray? = null,
+        var normalWidth: Int = 0,
+        var normalHeight: Int = 0,
+        var roughnessPixels: IntArray? = null,
+        var metallicPixels: IntArray? = null,
+        var aoPixels: IntArray? = null,
+        var emissivePixels: IntArray? = null
     )
 
     private fun parseObj(
@@ -1202,6 +1258,14 @@ object Mesh3DImporter {
             return if (cleaned.isNotBlank()) cleaned else rawArg.split(Regex("\\s+")).lastOrNull().orEmpty()
         }
 
+        fun resolveMtlMap(arg: String): Triple<IntArray, Int, Int>? {
+            val texPath = extractMtlTexturePath(arg)
+            if (texPath.isBlank() || siblingResolver == null) return null
+            val baseOnly = NativeRustBridge.normalizeArchivePath(texPath)
+            val imgBytes = siblingResolver(texPath) ?: siblingResolver(baseOnly) ?: return null
+            return decodeBitmapPixels(imgBytes, baseOnly.ifBlank { texPath })
+        }
+
         fun parseMtl(mtlText: String) {
             var curName: String? = null
             mtlText.lineSequence().forEach { rawLine ->
@@ -1225,21 +1289,34 @@ object Mesh3DImporter {
                             c.diffuseColor = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
                         }
                     }
-                    "map_kd", "map_ka", "map_ke", "map_d" -> {
+                    "map_kd", "map_ka", "map_d" -> {
                         val c = curName?.let { materialsMap[it] } ?: return@forEach
                         if (kw != "map_kd" && c.texturePixels != null) return@forEach
-                        val texPath = extractMtlTexturePath(arg)
-                        if (texPath.isNotBlank() && siblingResolver != null) {
-                            val imgBytes = siblingResolver(texPath)
-                                ?: siblingResolver(texPath.substringAfterLast('/').substringAfterLast('\\'))
-                            if (imgBytes != null) {
-                                decodeBitmapPixels(imgBytes)?.let { (pix, w, h) ->
-                                    c.texturePixels = pix
-                                    c.textureWidth = w
-                                    c.textureHeight = h
-                                }
-                            }
+                        resolveMtlMap(arg)?.let { (pix, w, h) ->
+                            c.texturePixels = pix; c.textureWidth = w; c.textureHeight = h
                         }
+                    }
+                    "map_bump", "bump", "norm" -> {
+                        val c = curName?.let { materialsMap[it] } ?: return@forEach
+                        resolveMtlMap(arg)?.let { (pix, w, h) ->
+                            c.normalPixels = pix; c.normalWidth = w; c.normalHeight = h
+                        }
+                    }
+                    "map_ns", "map_pr" -> {
+                        val c = curName?.let { materialsMap[it] } ?: return@forEach
+                        resolveMtlMap(arg)?.let { (pix, _, _) -> c.roughnessPixels = pix }
+                    }
+                    "map_pm" -> {
+                        val c = curName?.let { materialsMap[it] } ?: return@forEach
+                        resolveMtlMap(arg)?.let { (pix, _, _) -> c.metallicPixels = pix }
+                    }
+                    "map_ao" -> {
+                        val c = curName?.let { materialsMap[it] } ?: return@forEach
+                        resolveMtlMap(arg)?.let { (pix, _, _) -> c.aoPixels = pix }
+                    }
+                    "map_ke" -> {
+                        val c = curName?.let { materialsMap[it] } ?: return@forEach
+                        resolveMtlMap(arg)?.let { (pix, _, _) -> c.emissivePixels = pix }
                     }
                 }
             }
@@ -1373,7 +1450,14 @@ object Mesh3DImporter {
                     baseColorArgb = mat?.diffuseColor ?: 0xFFE2E8F0.toInt(),
                     texturePixels = mat?.texturePixels,
                     textureWidth = mat?.textureWidth ?: 0,
-                    textureHeight = mat?.textureHeight ?: 0
+                    textureHeight = mat?.textureHeight ?: 0,
+                    normalPixels = mat?.normalPixels,
+                    normalWidth = mat?.normalWidth ?: 0,
+                    normalHeight = mat?.normalHeight ?: 0,
+                    roughnessPixels = mat?.roughnessPixels,
+                    metallicPixels = mat?.metallicPixels,
+                    aoPixels = mat?.aoPixels,
+                    emissivePixels = mat?.emissivePixels
                 )
             )
         }
@@ -1687,7 +1771,8 @@ object Mesh3DImporter {
                 computeNormals(vOut, sm.indices)
             }
             val safeUvs = ensureNonZeroUvs(vOut, sm.uvs)
-            sm.copy(vertices = vOut, normals = nOut, uvs = safeUvs)
+            val tangents = computeTangents(vOut, nOut, safeUvs, sm.indices)
+            sm.copy(vertices = vOut, normals = nOut, uvs = safeUvs, tangents = tangents)
         }
         val normalizedBones = bones.map { b ->
             b.copy(
@@ -1770,27 +1855,64 @@ object Mesh3DImporter {
         return normals
     }
 
-    private fun decodeBitmapPixels(bytes: ByteArray): Triple<IntArray, Int, Int>? {
-        return try {
-            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-            val maxDim = max(opts.outWidth, opts.outHeight)
-            var sample = 1
-            while (maxDim / sample > 1024) sample *= 2
-            val decodeOpts = BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
-            val w = bmp.width.coerceAtLeast(1)
-            val h = bmp.height.coerceAtLeast(1)
-            val pixels = IntArray(w * h)
-            bmp.getPixels(pixels, 0, w, 0, 0, w, h)
-            bmp.recycle()
-            Triple(pixels, w, h)
-        } catch (_: Exception) {
-            null
+    private fun computeTangents(
+        vertices: FloatArray,
+        normals: FloatArray,
+        uvs: FloatArray,
+        indices: IntArray
+    ): FloatArray {
+        val vCount = vertices.size / 3
+        val tan1 = FloatArray(vCount * 3)
+        var i = 0
+        while (i + 2 < indices.size) {
+            val a = indices[i]; val b = indices[i + 1]; val c = indices[i + 2]
+            i += 3
+            if (a !in 0 until vCount || b !in 0 until vCount || c !in 0 until vCount) continue
+            val x1 = vertices[b * 3] - vertices[a * 3]
+            val y1 = vertices[b * 3 + 1] - vertices[a * 3 + 1]
+            val z1 = vertices[b * 3 + 2] - vertices[a * 3 + 2]
+            val x2 = vertices[c * 3] - vertices[a * 3]
+            val y2 = vertices[c * 3 + 1] - vertices[a * 3 + 1]
+            val z2 = vertices[c * 3 + 2] - vertices[a * 3 + 2]
+            val u0 = if (a * 2 < uvs.size) uvs[a * 2] else 0f
+            val v0 = if (a * 2 + 1 < uvs.size) uvs[a * 2 + 1] else 0f
+            val u1 = if (b * 2 < uvs.size) uvs[b * 2] else 0f
+            val v1 = if (b * 2 + 1 < uvs.size) uvs[b * 2 + 1] else 0f
+            val u2 = if (c * 2 < uvs.size) uvs[c * 2] else 0f
+            val v2 = if (c * 2 + 1 < uvs.size) uvs[c * 2 + 1] else 0f
+            val s1 = u1 - u0; val t1 = v1 - v0
+            val s2 = u2 - u0; val t2 = v2 - v0
+            val denom = s1 * t2 - s2 * t1
+            val r = if (kotlin.math.abs(denom) > 1e-6f) 1f / denom else 0f
+            val tx = (t2 * x1 - t1 * x2) * r
+            val ty = (t2 * y1 - t1 * y2) * r
+            val tz = (t2 * z1 - t1 * z2) * r
+            tan1[a * 3] += tx; tan1[a * 3 + 1] += ty; tan1[a * 3 + 2] += tz
+            tan1[b * 3] += tx; tan1[b * 3 + 1] += ty; tan1[b * 3 + 2] += tz
+            tan1[c * 3] += tx; tan1[c * 3 + 1] += ty; tan1[c * 3 + 2] += tz
         }
+        val out = FloatArray(vCount * 4)
+        for (v in 0 until vCount) {
+            val nx = if (v * 3 < normals.size) normals[v * 3] else 0f
+            val ny = if (v * 3 + 1 < normals.size) normals[v * 3 + 1] else 1f
+            val nz = if (v * 3 + 2 < normals.size) normals[v * 3 + 2] else 0f
+            val tx = tan1[v * 3]; val ty = tan1[v * 3 + 1]; val tz = tan1[v * 3 + 2]
+            val dot = nx * tx + ny * ty + nz * tz
+            var ox = tx - nx * dot; var oy = ty - ny * dot; var oz = tz - nz * dot
+            val len = sqrt(ox * ox + oy * oy + oz * oz)
+            if (len > 1e-5f) {
+                ox /= len; oy /= len; oz /= len
+            } else {
+                ox = 1f; oy = 0f; oz = 0f
+            }
+            out[v * 4] = ox; out[v * 4 + 1] = oy; out[v * 4 + 2] = oz; out[v * 4 + 3] = 1f
+        }
+        return out
+    }
+
+    private fun decodeBitmapPixels(bytes: ByteArray, fileNameHint: String = ""): Triple<IntArray, Int, Int>? {
+        val decoded = UniversalTextureDecoder.decodeToRgba8(bytes, fileNameHint) ?: return null
+        return Triple(decoded.pixels, decoded.width, decoded.height)
     }
 
     private fun decodeDataUri(uri: String): ByteArray? {

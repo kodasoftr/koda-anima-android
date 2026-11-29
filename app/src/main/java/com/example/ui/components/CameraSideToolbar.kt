@@ -93,6 +93,8 @@ fun CameraSideToolbar(
     onToggleSplitNodes: () -> Unit = {},
     isUvEditorOpen: Boolean = false,
     onOpenUvEditor: () -> Unit = {},
+    isOutlinerOpen: Boolean = false,
+    onToggleOutliner: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val panelColor = Color(theme.panel)
@@ -306,6 +308,18 @@ fun CameraSideToolbar(
                         size = btnSize,
                         testTag = "studio3d_uv_editor_btn",
                         onClick = onOpenUvEditor
+                    )
+
+                    CameraActionBtn(
+                        icon = Icons.Default.Layers,
+                        label = "Hierarquia",
+                        isSelected = isOutlinerOpen,
+                        accent = NeonGreen,
+                        textColor = textColor,
+                        bgColor = bgColor,
+                        size = btnSize,
+                        testTag = "studio3d_outliner_btn",
+                        onClick = onToggleOutliner
                     )
                 }
 

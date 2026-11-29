@@ -1208,30 +1208,7 @@ object FbxAndMax3DParser {
     }
 
     private fun decodeTexturePixels(bytes: ByteArray): Triple<IntArray, Int, Int>? {
-        return try {
-            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-            if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
-            val maxDim = max(opts.outWidth, opts.outHeight)
-            var sample = 1
-            while (maxDim / sample > 1024) sample *= 2
-            val bmp = BitmapFactory.decodeByteArray(
-                bytes,
-                0,
-                bytes.size,
-                BitmapFactory.Options().apply {
-                    inSampleSize = sample
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
-                }
-            ) ?: return null
-            val w = bmp.width.coerceAtLeast(1)
-            val h = bmp.height.coerceAtLeast(1)
-            val pix = IntArray(w * h)
-            bmp.getPixels(pix, 0, w, 0, 0, w, h)
-            bmp.recycle()
-            Triple(pix, w, h)
-        } catch (_: Exception) {
-            null
-        }
+        val decoded = UniversalTextureDecoder.decodeToRgba8(bytes) ?: return null
+        return Triple(decoded.pixels, decoded.width, decoded.height)
     }
 }

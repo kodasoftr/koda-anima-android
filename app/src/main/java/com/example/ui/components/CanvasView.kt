@@ -122,6 +122,7 @@ import com.example.model.ReferenceImageState
 import com.example.model.SceneObject3D
 import com.example.model.SelectionRegion
 import com.example.model.SkyBackdropMode
+import com.example.model.StageCameraPreset
 import com.example.model.StageSelection
 import com.example.model.StageShadingMode
 import com.example.model.StageTargetType
@@ -375,12 +376,57 @@ private class CanvasBitmapCache {
     }
 }
 
+private fun Layer?.isUnallocatedBlankCel(): Boolean {
+    return this != null &&
+        !isVisible &&
+        opacity <= 0f &&
+        celHoldTicks == 0 &&
+        strokes.isEmpty() &&
+        imageAttachment == null &&
+        referenceImageUri == null &&
+        !isBucketLayer
+}
+
 private class LiveViewportTransform(
     var zoom: Float = 1f,
     var panX: Float = 0f,
     var panY: Float = 0f,
     var rotation: Float = 0f
 )
+
+private class LiveCanvasEnv {
+    var boxW: Float = 1f
+    var boxH: Float = 1f
+    var projWidth: Float = 1280f
+    var projHeight: Float = 720f
+    var projResWidthInt: Int = 1280
+    var projResHeightInt: Int = 720
+    var containerWidth: Float = 1f
+    var containerHeight: Float = 1f
+    var halfContainerW: Float = 0.5f
+    var halfContainerH: Float = 0.5f
+    var screenToProjScaleX: Float = 1f
+    var vpCacheW: Int = 64
+    var vpCacheH: Int = 64
+    var vpScale: Float = 1f
+    var vpMarginPx: Int = 8
+    var densityScale: Float = 1f
+    var densityMult: Float = 1f
+    var mirrorHorizontal: Boolean = false
+    var currentTimelineTick: Int = 0
+    var effectiveTickFloat: Float = 0f
+    var projFps: Int = 12
+    var canvasBgStyle: CanvasBackgroundStyle = CanvasBackgroundStyle.SOLIDO
+    var canvasBgPrimaryColor: Long = 0xFFFFFFFFL
+    var evaluatedCamFovDeg: Float = 50f
+    var perspVp1XRatio: Float = 0.5f
+    var perspVp1YRatio: Float = 0.5f
+    var perspVp2XRatio: Float = 0.88f
+    var perspVp2YRatio: Float = 0.5f
+    var perspVp3XRatio: Float = 0.5f
+    var perspVp3YRatio: Float = 0.14f
+    var perspVpCount: Int = 1
+}
 
 private data class LayerSliceCacheKey(
     val layers: List<Layer>,
@@ -701,6 +747,8 @@ fun CanvasView(
     cameraViewportNavTarget: CameraViewportNavTarget = CameraViewportNavTarget.CAMERA,
     stageSelection: StageSelection = StageSelection(),
     stageFocusNonce: Int = 0,
+    stageCameraPreset: StageCameraPreset = StageCameraPreset.PERSPECTIVE,
+    stageCameraPresetNonce: Int = 0,
     onStageTargetSelected: ((StageSelection) -> Unit)? = null,
     onSelectedStageObjectDelta: ((dx: Float, dy: Float, dz: Float, dRotX: Float, dRotY: Float, dRotZ: Float, scaleFactor: Float) -> Unit)? = null,
     studio3DPaintEnabled: Boolean = false,
@@ -1267,6 +1315,16 @@ fun CanvasView(
         }
     }
 
+    LaunchedEffect(stageCameraPresetNonce) {
+        if (stageCameraPresetNonce > 0) {
+            view3DYaw = stageCameraPreset.yawDeg
+            view3DPitch = stageCameraPreset.pitchDeg
+            view3DPanX = 0f
+            view3DPanY = 0f
+            view3DZoom = 1f
+        }
+    }
+
     // Precompute trigonometric rotation coefficients once per rotation change
     val radNeg = remember(rotation) { Math.toRadians(-rotation.toDouble()) }
     val cosNegR = remember(radNeg) { cos(radNeg).toFloat() }
@@ -1700,6 +1758,8 @@ fun CanvasView(
             if (anyUpdated) activeStrokeVersion++
         }
 
+        val liveEnv = remember { LiveCanvasEnv() }
+
         SideEffect {
             stageUnitScaleRef.floatValue = computeStage3DProjScale(containerWidth, containerHeight, projWidth, 1f)
             if (!isTransforming) {
@@ -1708,16 +1768,51 @@ fun CanvasView(
                 liveTf.panY = panY
                 liveTf.rotation = rotation
             }
+            liveEnv.boxW = boxW
+            liveEnv.boxH = boxH
+            liveEnv.projWidth = projWidth
+            liveEnv.projHeight = projHeight
+            liveEnv.projResWidthInt = project.resolution.width
+            liveEnv.projResHeightInt = project.resolution.height
+            liveEnv.containerWidth = containerWidth
+            liveEnv.containerHeight = containerHeight
+            liveEnv.halfContainerW = halfContainerW
+            liveEnv.halfContainerH = halfContainerH
+            liveEnv.screenToProjScaleX = screenToProjScaleX
+            liveEnv.vpCacheW = vpCacheW
+            liveEnv.vpCacheH = vpCacheH
+            liveEnv.vpScale = vpScale
+            liveEnv.vpMarginPx = vpMarginPx
+            liveEnv.densityScale = density.density.coerceAtLeast(1f)
+            liveEnv.densityMult = densityMult
+            liveEnv.mirrorHorizontal = mirrorHorizontal
+            liveEnv.currentTimelineTick = currentTimelineTick
+            liveEnv.effectiveTickFloat = effectiveTickFloat
+            liveEnv.projFps = project.fps
+            liveEnv.canvasBgStyle = project.canvasBackground.style
+            liveEnv.canvasBgPrimaryColor = project.canvasBackground.primaryColor
+            liveEnv.evaluatedCamFovDeg = evaluatedCameraKf.fovDegrees
+            liveEnv.perspVp1XRatio = perspectiveRulerSettings.vp1XRatio
+            liveEnv.perspVp1YRatio = perspectiveRulerSettings.vp1YRatio
+            liveEnv.perspVp2XRatio = perspectiveRulerSettings.vp2XRatio
+            liveEnv.perspVp2YRatio = perspectiveRulerSettings.vp2YRatio
+            liveEnv.perspVp3XRatio = perspectiveRulerSettings.vp3XRatio
+            liveEnv.perspVp3YRatio = perspectiveRulerSettings.vp3YRatio
+            liveEnv.perspVpCount = perspectiveRulerSettings.vanishingPointsCount
         }
 
         fun syncProjectionMatrices() {
             val z = liveTf.zoom.coerceAtLeast(0.05f)
+            val bW = liveEnv.boxW.coerceAtLeast(1f)
+            val bH = liveEnv.boxH.coerceAtLeast(1f)
+            val pW = liveEnv.projWidth.coerceAtLeast(1f)
+            val pH = liveEnv.projHeight.coerceAtLeast(1f)
             projToScreenMatrix.reset()
-            projToScreenMatrix.setScale(boxW / projWidth, boxH / projHeight)
-            projToScreenMatrix.postTranslate(-boxW * 0.5f, -boxH * 0.5f)
-            projToScreenMatrix.postScale(if (mirrorHorizontal) -z else z, z)
+            projToScreenMatrix.setScale(bW / pW, bH / pH)
+            projToScreenMatrix.postTranslate(-bW * 0.5f, -bH * 0.5f)
+            projToScreenMatrix.postScale(if (liveEnv.mirrorHorizontal) -z else z, z)
             projToScreenMatrix.postRotate(liveTf.rotation)
-            projToScreenMatrix.postTranslate(halfContainerW + liveTf.panX, halfContainerH + liveTf.panY)
+            projToScreenMatrix.postTranslate(liveEnv.halfContainerW + liveTf.panX, liveEnv.halfContainerH + liveTf.panY)
             projToScreenMatrix.invert(screenToProjMatrix)
         }
 
@@ -1726,12 +1821,6 @@ fun CanvasView(
             val pts = floatArrayOf(screenX, screenY)
             screenToProjMatrix.mapPoints(pts)
             return Offset(pts[0], pts[1])
-        }
-
-        fun applyTabletInversion(rawX: Float, rawY: Float): Offset {
-            val px = if (tabletSettings.invertX) (projWidth - rawX) else rawX
-            val py = if (tabletSettings.invertY) (projHeight - rawY) else rawY
-            return Offset(px, py)
         }
 
         fun projectToScreenCoords(projX: Float, projY: Float): Offset {
@@ -1788,6 +1877,13 @@ fun CanvasView(
         val curOnFocusActive by rememberUpdatedState(onFocusActive)
         val curOnBezierChange by rememberUpdatedState(onBezierNodesChange)
 
+        fun applyTabletInversion(rawX: Float, rawY: Float): Offset {
+            val tab = curTabletSettings
+            val px = if (tab.invertX) (liveEnv.projWidth - rawX) else rawX
+            val py = if (tab.invertY) (liveEnv.projHeight - rawY) else rawY
+            return Offset(px, py)
+        }
+
         fun mapPressureForEvent(
             motionEvent: MotionEvent,
             rawPressure: Float,
@@ -1823,23 +1919,24 @@ fun CanvasView(
                 return (0.86f + normalizedRaw * 0.14f).coerceIn(0.84f, 1.0f)
             }
 
+            val tab = curTabletSettings
             val stylusPressure = when {
                 isInitialDown && normalizedRaw < 0.05f -> 0.35f
                 normalizedRaw < 0.02f -> 0.18f
                 else -> normalizedRaw
             }
-            val quantizedP = when (tabletSettings.pressureMode) {
+            val quantizedP = when (tab.pressureMode) {
                 PressureMode.AUTO -> stylusPressure
                 PressureMode.LEVELS_1024 -> ((stylusPressure * 1024f).toInt() / 1024f).coerceIn(0.05f, 1f)
                 PressureMode.LEVELS_2048 -> ((stylusPressure * 2048f).toInt() / 2048f).coerceIn(0.05f, 1f)
                 PressureMode.LEVELS_8192 -> ((stylusPressure * 8192f).toInt() / 8192f).coerceIn(0.05f, 1f)
                 PressureMode.LEVELS_16384 -> ((stylusPressure * 16384f).toInt() / 16384f).coerceIn(0.05f, 1f)
                 PressureMode.CUSTOM -> {
-                    val lvls = tabletSettings.customPressureLevels.coerceIn(64, 32768)
+                    val lvls = tab.customPressureLevels.coerceIn(64, 32768)
                     ((stylusPressure * lvls).toInt() / lvls.toFloat()).coerceIn(0.05f, 1f)
                 }
             }
-            return when (tabletSettings.pressureCurve) {
+            return when (tab.pressureCurve) {
                 PressureCurve.LINEAR -> quantizedP
                 PressureCurve.SOFT -> sqrt(quantizedP)
                 PressureCurve.FIRM -> quantizedP * quantizedP
@@ -1848,62 +1945,75 @@ fun CanvasView(
 
         fun flushIncrementalRaster() {
             if (currentPoints.isEmpty()) return
+            val activeTool = curSelectedTool
+            val activePreset = curBrushPresetId
+            val activeEraserPreset = curEraserPresetId
+            val activeSize = curEffToolSize
+            val activeOpacity = curBrushOpacity
+            val activeCol = curColor
+            val activeParams = curBrushParamsJson
+            val sel = curActiveSel
+            val selClip = curActiveSelClip
+            val pW = liveEnv.projWidth
+            val pH = liveEnv.projHeight
+            val dMult = liveEnv.densityMult
+
             val sessionVpMat = AndroidMatrix(cacheHolder.activeSessionMatrix).apply {
                 postScale(cacheHolder.activeSessionVpScale, cacheHolder.activeSessionVpScale)
                 postTranslate(cacheHolder.activeSessionMarginPx.toFloat(), cacheHolder.activeSessionMarginPx.toFloat())
             }
-            if (selectedTool == ToolType.ERASER) {
+            if (activeTool == ToolType.ERASER) {
                 val eCanvas = cacheHolder.eraserWorkCanvas ?: return
                 val startIdx = max(0, cacheHolder.lastErasedPointIdx - 1)
                 val endIdx = currentPoints.lastIndex
                 if (endIdx > cacheHolder.lastErasedPointIdx || currentPoints.size == 1) {
                     val eraserStroke = DrawingStroke(
                         tool = ToolType.ERASER,
-                        brushSize = effectiveToolSize,
-                        opacity = brushOpacity,
+                        brushSize = activeSize,
+                        opacity = activeOpacity,
                         points = currentPoints,
-                        brushPresetId = eraserBrushPresetId,
-                        clipPolygon = activeSelectionClipPoly,
-                        clipInverted = activeSelectionClipPoly != null && activeSelection.isInverted,
-                        clipBoundsWidth = projWidth,
-                        clipBoundsHeight = projHeight
+                        brushPresetId = activeEraserPreset,
+                        clipPolygon = selClip,
+                        clipInverted = selClip != null && sel.isInverted,
+                        clipBoundsWidth = pW,
+                        clipBoundsHeight = pH
                     )
                     eCanvas.save()
                     eCanvas.concat(sessionVpMat)
                     KodanimaGraphicsEngine.drawStrokeSegmentRange(
-                        eraserStroke, eCanvas, startIdx, endIdx, 1.0f, null, densityMult
+                        eraserStroke, eCanvas, startIdx, endIdx, 1.0f, null, dMult
                     )
                     eCanvas.restore()
                     cacheHolder.lastErasedPointIdx = currentPoints.size
                 }
             } else if (
-                selectedTool != ToolType.LINE &&
-                selectedTool != ToolType.RECTANGLE &&
-                selectedTool != ToolType.CIRCLE &&
-                selectedTool != ToolType.LASSO &&
-                selectedTool != ToolType.EYEDROPPER &&
-                brushPresetId != 3
+                activeTool != ToolType.LINE &&
+                activeTool != ToolType.RECTANGLE &&
+                activeTool != ToolType.CIRCLE &&
+                activeTool != ToolType.LASSO &&
+                activeTool != ToolType.EYEDROPPER &&
+                activePreset != 3
             ) {
                 val sCanvas = cacheHolder.activeStrokeCanvas ?: return
                 val activeStroke = DrawingStroke(
-                    tool = selectedTool,
-                    color = currentColor,
-                    brushSize = effectiveToolSize,
-                    opacity = brushOpacity,
+                    tool = activeTool,
+                    color = activeCol,
+                    brushSize = activeSize,
+                    opacity = activeOpacity,
                     points = currentPoints,
-                    brushPresetId = brushPresetId,
-                    customBrushParams = activeBrushParamsJson,
-                    clipPolygon = activeSelectionClipPoly,
-                    clipInverted = activeSelectionClipPoly != null && activeSelection.isInverted,
-                    clipBoundsWidth = projWidth,
-                    clipBoundsHeight = projHeight
+                    brushPresetId = activePreset,
+                    customBrushParams = activeParams,
+                    clipPolygon = selClip,
+                    clipInverted = selClip != null && sel.isInverted,
+                    clipBoundsWidth = pW,
+                    clipBoundsHeight = pH
                 )
-                if (currentPoints.size <= 280) {
+                if (currentPoints.size <= 1200) {
                     sCanvas.drawColor(AndroidColor.TRANSPARENT, PorterDuff.Mode.CLEAR)
                     sCanvas.save()
                     sCanvas.concat(sessionVpMat)
                     KodanimaGraphicsEngine.drawStrokeToCanvas(
-                        activeStroke, sCanvas, 1.0f, null, densityMult
+                        activeStroke, sCanvas, 1.0f, null, dMult
                     )
                     sCanvas.restore()
                     cacheHolder.lastRenderedStrokeIdx = currentPoints.size
@@ -1914,7 +2024,7 @@ fun CanvasView(
                         sCanvas.save()
                         sCanvas.concat(sessionVpMat)
                         KodanimaGraphicsEngine.drawStrokeSegmentRange(
-                            activeStroke, sCanvas, startIdx, endIdx, 1.0f, null, densityMult
+                            activeStroke, sCanvas, startIdx, endIdx, 1.0f, null, dMult
                         )
                         sCanvas.restore()
                         cacheHolder.lastRenderedStrokeIdx = currentPoints.size
@@ -1932,23 +2042,25 @@ fun CanvasView(
         }
 
         fun applyPerspectiveSnapIfEnabled(pt: Offset): Offset {
-            if (!perspectiveRulerSettings.isEnabled || !perspectiveRulerSettings.snapToGuide) return pt
-            if (selectedTool != ToolType.PEN && selectedTool != ToolType.PENCIL && selectedTool != ToolType.BRUSH) return pt
+            val ps = curPerspSettings
+            val activeTool = curSelectedTool
+            if (!ps.isEnabled || !ps.snapToGuide) return pt
+            if (activeTool != ToolType.PEN && activeTool != ToolType.PENCIL && activeTool != ToolType.BRUSH) return pt
             val origin = currentPoints.firstOrNull() ?: return pt
             val vx = pt.x - origin.x
             val vy = pt.y - origin.y
             val dist = hypot(vx, vy)
             if (dist < 10f) return pt
 
-            val pW = project.resolution.width.toFloat()
-            val pH = project.resolution.height.toFloat()
+            val pW = liveEnv.projWidth
+            val pH = liveEnv.projHeight
             val vpList = buildList {
-                add(Offset(perspectiveRulerSettings.vp1XRatio * pW, perspectiveRulerSettings.vp1YRatio * pH))
-                if (perspectiveRulerSettings.vanishingPointsCount >= 2) {
-                    add(Offset(perspectiveRulerSettings.vp2XRatio * pW, perspectiveRulerSettings.vp2YRatio * pH))
+                add(Offset(ps.vp1XRatio * pW, ps.vp1YRatio * pH))
+                if (ps.vanishingPointsCount >= 2) {
+                    add(Offset(ps.vp2XRatio * pW, ps.vp2YRatio * pH))
                 }
-                if (perspectiveRulerSettings.vanishingPointsCount >= 3) {
-                    add(Offset(perspectiveRulerSettings.vp3XRatio * pW, perspectiveRulerSettings.vp3YRatio * pH))
+                if (ps.vanishingPointsCount >= 3) {
+                    add(Offset(ps.vp3XRatio * pW, ps.vp3YRatio * pH))
                 }
             }
 
@@ -2536,34 +2648,40 @@ fun CanvasView(
                                     }
                                 }
 
-                                // Guard against painting/erasing on locked or hidden layers
-                                val isEditableTarget = curActiveLayer?.isLocked != true && curActiveLayer?.isVisible != false
+                                // Guard against painting/erasing on locked or intentionally hidden layers (blank unallocated cels remain editable)
+                                val isEditableTarget = curActiveLayer?.isLocked != true &&
+                                    (curActiveLayer?.isVisible != false || curActiveLayer.isUnallocatedBlankCel())
                                 if (!isEditableTarget) {
                                     isDrawingActive = false
                                     return@pointerInteropFilter true
                                 }
 
                                 syncProjectionMatrices()
-                                cacheHolder.ensureViewportSize(vpCacheW, vpCacheH, vpScale, vpMarginPx)
+                                cacheHolder.ensureViewportSize(
+                                    liveEnv.vpCacheW,
+                                    liveEnv.vpCacheH,
+                                    liveEnv.vpScale,
+                                    liveEnv.vpMarginPx
+                                )
                                 if (curSelectedTool == ToolType.ERASER) {
                                     cacheHolder.beginEraserSession(
                                         sessionMatrix = projToScreenMatrix,
-                                        sessionVpScale = vpScale,
-                                        sessionMarginPx = vpMarginPx,
+                                        sessionVpScale = liveEnv.vpScale,
+                                        sessionMarginPx = liveEnv.vpMarginPx,
                                         activeLayers = curEffectiveActiveSlice,
-                                        projWidth = project.resolution.width,
-                                        projHeight = project.resolution.height,
-                                        containerWidth = containerWidth,
-                                        containerHeight = containerHeight,
+                                        projWidth = liveEnv.projResWidthInt,
+                                        projHeight = liveEnv.projResHeightInt,
+                                        containerWidth = liveEnv.containerWidth,
+                                        containerHeight = liveEnv.containerHeight,
                                         zoom = liveTf.zoom,
                                         activeSelection = curActiveSel,
-                                        densityMult = densityMult
+                                        densityMult = liveEnv.densityMult
                                     )
                                 } else {
                                     cacheHolder.beginActiveStrokeSession(
                                         sessionMatrix = projToScreenMatrix,
-                                        sessionVpScale = vpScale,
-                                        sessionMarginPx = vpMarginPx
+                                        sessionVpScale = liveEnv.vpScale,
+                                        sessionMarginPx = liveEnv.vpMarginPx
                                     )
                                 }
 
@@ -2987,22 +3105,34 @@ fun CanvasView(
                                             customBrushParams = if (curSelectedTool == ToolType.ERASER) null else curBrushParamsJson,
                                             clipPolygon = curActiveSelClip,
                                             clipInverted = curActiveSelClip != null && curActiveSel.isInverted,
-                                            clipBoundsWidth = projWidth,
-                                            clipBoundsHeight = projHeight
+                                            clipBoundsWidth = liveEnv.projWidth,
+                                            clipBoundsHeight = liveEnv.projHeight
                                         )
-                                        val canCommitLocally = curActiveLayer?.isLocked != true && curActiveLayer?.isVisible != false
+                                        val canCommitLocally = curActiveLayer?.isLocked != true &&
+                                            (curActiveLayer?.isVisible != false || curActiveLayer.isUnallocatedBlankCel())
                                         if (canCommitLocally) {
                                             val prevHash = curActiveSpecHash
                                             val optimisticLayers = if (curEffectiveActiveSlice.isNotEmpty()) {
                                                 val lastIdx = curEffectiveActiveSlice.lastIndex
                                                 curEffectiveActiveSlice.mapIndexed { idx, l ->
-                                                    if (idx == lastIdx) l.copy(strokes = l.strokes + completedStroke) else l
+                                                    if (idx == lastIdx) {
+                                                        l.copy(
+                                                            isVisible = true,
+                                                            opacity = if (l.opacity <= 0f) 1f else l.opacity,
+                                                            strokes = l.strokes + completedStroke
+                                                        )
+                                                    } else l
                                                 }
                                             } else null
                                             val activePlanForStamp = latestTilePlanRef.get() ?: run {
                                                 syncProjectionMatrices()
-                                                val sppNow = (boxW / projWidth) * liveTf.zoom.coerceAtLeast(0.05f)
-                                                tileEngine.computeTilePlan(projToScreenMatrix, containerWidth, containerHeight, sppNow)?.also {
+                                                val sppNow = (liveEnv.boxW / liveEnv.projWidth.coerceAtLeast(1f)) * liveTf.zoom.coerceAtLeast(0.05f)
+                                                tileEngine.computeTilePlan(
+                                                    projToScreenMatrix,
+                                                    liveEnv.containerWidth,
+                                                    liveEnv.containerHeight,
+                                                    sppNow
+                                                )?.also {
                                                     latestTilePlanRef.set(it)
                                                 }
                                             }
@@ -3010,10 +3140,10 @@ fun CanvasView(
                                                 sliceTag = "active",
                                                 contentHash = prevHash,
                                                 stroke = completedStroke,
-                                                densityMult = densityMult,
+                                                densityMult = liveEnv.densityMult,
                                                 layers = optimisticLayers,
-                                                projWidth = project.resolution.width,
-                                                projHeight = project.resolution.height,
+                                                projWidth = liveEnv.projResWidthInt,
+                                                projHeight = liveEnv.projResHeightInt,
                                                 activePlan = activePlanForStamp
                                             )
                                             val prevFb = optimisticActiveFallbackRef.get()
@@ -3041,7 +3171,6 @@ fun CanvasView(
                                 true
                             }
                             MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
-                                curOnFocusActive?.invoke()
                                 val hoverRaw = screenToProjectCoords(motionEvent.x, motionEvent.y)
                                 val hoverProj = applyTabletInversion(hoverRaw.x, hoverRaw.y)
                                 if (!curIsSideView3D) {
@@ -3425,7 +3554,9 @@ fun CanvasView(
                         it.layerId == activeLayerObj?.id
                     }?.fallbackHashes ?: emptyList()
 
-                    if (activeLayerObj?.isVisible != false) {
+                    val activeVisibleForRender = activeLayerObj?.isVisible != false || activeLayerObj.isUnallocatedBlankCel()
+                    val effectiveActiveIsClip = activeIsClip && clipBaseSpec != null
+                    if (activeVisibleForRender) {
                         if (isUsingEraserBuf) {
                             val activeBmp = cacheHolder.eraserWorkBitmap!!
                             val invSess = overlayScratch.invMatrixScratch
@@ -3442,16 +3573,19 @@ fun CanvasView(
                                 activeBmp.height * invVpScale - marginScreen
                             )
 
-                            nativeCanvas.save()
-                            if (hasSessDelta) nativeCanvas.concat(activeMat)
-                            if (!activeIsClip && activeBlend == LayerBlendEffect.NORMAL) {
+                            if (!effectiveActiveIsClip && activeBlend == LayerBlendEffect.NORMAL) {
+                                nativeCanvas.save()
+                                if (hasSessDelta) nativeCanvas.concat(activeMat)
                                 nativeCanvas.drawBitmap(activeBmp, overlayScratch.srcRect, overlayScratch.dstRectF, overlayScratch.bitmapPaint)
-                            } else if (!activeIsClip) {
+                                nativeCanvas.restore()
+                            } else if (!effectiveActiveIsClip) {
+                                nativeCanvas.save()
+                                if (hasSessDelta) nativeCanvas.concat(activeMat)
                                 overlayScratch.layerBlendPaint.alpha = 255
                                 KodanimaGraphicsEngine.applyLayerBlendMode(overlayScratch.layerBlendPaint, activeBlend)
                                 nativeCanvas.drawBitmap(activeBmp, overlayScratch.srcRect, overlayScratch.dstRectF, overlayScratch.layerBlendPaint)
-                            } else if (clipBaseSpec != null && livePlan != null) {
                                 nativeCanvas.restore()
+                            } else if (clipBaseSpec != null && livePlan != null) {
                                 overlayScratch.layerBlendPaint.alpha = 255
                                 KodanimaGraphicsEngine.applyLayerBlendMode(overlayScratch.layerBlendPaint, activeBlend)
                                 val sc = nativeCanvas.saveLayer(0f, 0f, size.width, size.height, overlayScratch.layerBlendPaint)
@@ -3468,11 +3602,9 @@ fun CanvasView(
                                     paintOverride = overlayScratch.clipDstInPaint
                                 )
                                 nativeCanvas.restoreToCount(sc)
-                                nativeCanvas.save()
                             }
-                            nativeCanvas.restore()
                         } else if (livePlan != null && activeSpec.layers.isNotEmpty()) {
-                            if (!activeIsClip && activeBlend == LayerBlendEffect.NORMAL) {
+                            if (!effectiveActiveIsClip && activeBlend == LayerBlendEffect.NORMAL) {
                                 tileEngine.drawSliceTiles(
                                     canvas = nativeCanvas,
                                     liveProjToScreen = liveMat,
@@ -3481,7 +3613,7 @@ fun CanvasView(
                                     contentHash = activeSpec.contentHash,
                                     fallbackContentHashes = activeFallbackHashes
                                 )
-                            } else if (!activeIsClip) {
+                            } else if (!effectiveActiveIsClip) {
                                 overlayScratch.layerBlendPaint.alpha = 255
                                 KodanimaGraphicsEngine.applyLayerBlendMode(overlayScratch.layerBlendPaint, activeBlend)
                                 val sc = nativeCanvas.saveLayer(0f, 0f, size.width, size.height, overlayScratch.layerBlendPaint)
@@ -3688,7 +3820,7 @@ fun CanvasView(
                                     paintOverride = overlayScratch.clipDstInPaint
                                 )
                                 nativeCanvas.restoreToCount(sc)
-                            } else if (!activeIsClip) {
+                            } else {
                                 nativeCanvas.save()
                                 if (hasSessDelta) nativeCanvas.concat(sessDelta)
                                 nativeCanvas.drawBitmap(activeStrokeBmp, overlayScratch.srcRect, overlayScratch.dstRectF, overlayScratch.bitmapPaint)
@@ -3723,7 +3855,7 @@ fun CanvasView(
                                     paintOverride = overlayScratch.clipDstInPaint
                                 )
                                 nativeCanvas.restoreToCount(sc)
-                            } else if (!activeIsClip) {
+                            } else {
                                 nativeCanvas.save()
                                 nativeCanvas.concat(liveMat)
                                 KodanimaGraphicsEngine.drawStrokeToCanvas(previewStroke, nativeCanvas, 1.0f, null, densityMult)
@@ -4444,6 +4576,48 @@ fun CanvasView(
                                 view3DPanY = (-tf.y * focusScale).coerceIn(-900f, 900f)
                             }
                         }
+                    }
+
+                    Stage3DHudPill(
+                        label = "Frente",
+                        icon = Icons.Default.Videocam,
+                        active = abs(view3DYaw) < 2f && abs(view3DPitch) < 2f,
+                        activeColor = Color(0xFF00D2FF),
+                        testTag = "stage_3d_view_front"
+                    ) {
+                        view3DYaw = StageCameraPreset.FRONT.yawDeg
+                        view3DPitch = StageCameraPreset.FRONT.pitchDeg
+                        view3DPanX = 0f
+                        view3DPanY = 0f
+                        view3DZoom = 1f
+                    }
+
+                    Stage3DHudPill(
+                        label = "Topo",
+                        icon = Icons.Default.Explore,
+                        active = view3DPitch > 70f,
+                        activeColor = Color(0xFF00D2FF),
+                        testTag = "stage_3d_view_top"
+                    ) {
+                        view3DYaw = StageCameraPreset.TOP.yawDeg
+                        view3DPitch = StageCameraPreset.TOP.pitchDeg
+                        view3DPanX = 0f
+                        view3DPanY = 0f
+                        view3DZoom = 1f
+                    }
+
+                    Stage3DHudPill(
+                        label = "Lado",
+                        icon = Icons.Default.Loop,
+                        active = abs(view3DYaw - 90f) < 2f && abs(view3DPitch) < 2f,
+                        activeColor = Color(0xFF00D2FF),
+                        testTag = "stage_3d_view_side"
+                    ) {
+                        view3DYaw = StageCameraPreset.SIDE.yawDeg
+                        view3DPitch = StageCameraPreset.SIDE.pitchDeg
+                        view3DPanX = 0f
+                        view3DPanY = 0f
+                        view3DZoom = 1f
                     }
 
                     Stage3DHudPill(

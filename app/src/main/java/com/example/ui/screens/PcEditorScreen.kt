@@ -139,6 +139,7 @@ import com.example.model.AppScreen
 import com.example.model.AppUiMode
 import com.example.model.CameraMode
 import com.example.model.DrawingStroke
+import com.example.model.ExportDestinationMode
 import com.example.model.KodanimaTheme
 import com.example.model.Layer
 import com.example.model.MultiplayerRole
@@ -164,10 +165,12 @@ import com.example.ui.components.FriendBrushOfferBanner
 import com.example.ui.components.InlineNumericPxInput
 import com.example.ui.components.LassoVectorIcon
 import com.example.ui.components.LayersBottomSheet
+import com.example.ui.components.PostRenderExportModal
 import com.example.ui.components.ProjectSettingsDialog
 import com.example.ui.components.QuickCopyPasteGestureMenu
 import com.example.ui.components.QuickPaletteFloatingWindow
 import com.example.ui.components.ReferenceImageChoiceDialog
+import com.example.ui.components.Studio3DOutlinerPanel
 import com.example.ui.components.Studio3DSplitNodesOverlay
 import com.example.ui.components.Studio3DThreeWheelsSheet
 import com.example.ui.components.Studio3DUvEditorScreen
@@ -186,6 +189,7 @@ import com.example.ui.theme.OrangeAccent
 import androidx.compose.foundation.layout.BoxScope
 import com.example.viewmodel.EditorDialog
 import com.example.viewmodel.EditorUiState
+import com.example.viewmodel.ExportState
 import com.example.viewmodel.KodanimaViewModel
 import android.content.Context
 import kotlinx.coroutines.CoroutineScope
@@ -468,6 +472,8 @@ fun PcEditorScreen(
             cameraViewportNavTarget = uiState.cameraViewportNavTarget,
             stageSelection = uiState.stageSelection,
             stageFocusNonce = uiState.stageFocusRequestNonce,
+            stageCameraPreset = uiState.stageCameraPreset,
+            stageCameraPresetNonce = uiState.stageCameraPresetNonce,
             onStageTargetSelected = { viewModel.selectStageTarget(it) },
             onSelectedStageObjectDelta = { dx, dy, dz, rx, ry, rz, sf ->
                 viewModel.applySelectedStageObjectDelta(dx, dy, dz, rx, ry, rz, sf)
@@ -988,6 +994,8 @@ fun PcEditorScreen(
                     onToggleSplitNodes = { viewModel.toggleStudio3DSplitNodes() },
                     isUvEditorOpen = uiState.isStudio3DUvEditorOpen,
                     onOpenUvEditor = { viewModel.openStudio3DUvEditor() },
+                    isOutlinerOpen = uiState.isStudio3DOutlinerOpen,
+                    onToggleOutliner = { viewModel.toggleStudio3DOutliner() },
                     modifier = Modifier
                         .align(Alignment.CenterStart)
                         .padding(start = 12.dp)
@@ -1418,6 +1426,31 @@ fun PcEditorScreen(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .padding(end = 16.dp)
+                )
+            }
+
+            if (uiState.isStudio3DOutlinerOpen && !uiState.isStudio3DSplitNodesOpen && !uiState.isStudio3DUvPaintScreenOpen && !uiState.isStudio3DUvEditorOpen) {
+                Studio3DOutlinerPanel(
+                    sceneObjects = studio3DObjs,
+                    stageSelection = uiState.stageSelection,
+                    shadingMode = uiState.project.camera3D.shadingMode,
+                    activeGizmoMode = uiState.studio3DTransformShortcutMode,
+                    activeAxisLock = uiState.studio3DActiveAxisLock,
+                    theme = currentTheme,
+                    onSelectTarget = { viewModel.selectStageTarget(it) },
+                    onToggleObjectVisibility = { objId ->
+                        viewModel.updateSceneObject3D(objId) { obj -> obj.copy(isVisible = !obj.isVisible) }
+                    },
+                    onUpdateObject = { id, bump, tf -> viewModel.updateSceneObject3D(id, bump, tf) },
+                    onSelectShadingMode = { viewModel.setStageShadingMode(it) },
+                    onSelectCameraPreset = { viewModel.selectStageCameraPreset(it) },
+                    onSelectGizmoMode = { viewModel.setStudio3DTransformGizmoMode(it) },
+                    onSelectAxisLock = { viewModel.setStudio3DAxisLock(it) },
+                    onClose = { viewModel.closeStudio3DOutliner() },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(top = 58.dp, end = 16.dp)
                 )
             }
 
@@ -2709,6 +2742,27 @@ private fun PcEditorDialogsAndModals(
     onLaunchAudioPicker: () -> Unit,
     onLaunchVideoPicker: () -> Unit
 ) {
+    var pendingSafDestMode by remember { mutableStateOf(ExportDestinationMode.UNIVERSAL) }
+    var pendingSafSaveAfterPick by remember { mutableStateOf<Triple<ExportDestinationMode, String, String>?>(null) }
+    val safExportTreePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            if (pendingSafDestMode == ExportDestinationMode.UNIVERSAL) {
+                viewModel.setUniversalExportDirectoryUri(context, uri)
+            } else {
+                viewModel.setProjectExportDirectoryUri(context, uri)
+            }
+            val autoSave = pendingSafSaveAfterPick
+            pendingSafSaveAfterPick = null
+            if (autoSave != null && autoSave.first == pendingSafDestMode && autoSave.second.isNotBlank()) {
+                viewModel.saveExportedFileToSafDirectory(context, autoSave.second, autoSave.third, autoSave.first)
+            }
+        } else {
+            pendingSafSaveAfterPick = null
+        }
+    }
+
     QuickCopyPasteGestureMenu(
         visible = uiState.isQuickGestureMenuOpen,
         theme = currentTheme,
@@ -2784,10 +2838,12 @@ private fun PcEditorDialogsAndModals(
             ExportDialog(
                 exportState = uiState.exportState,
                 onExportMp4 = { viewModel.exportToMp4(context) },
+                onExportWebm = { viewModel.exportToWebm(context) },
                 onExportGif = { viewModel.exportToGif(context) },
                 onExportSpriteSheet = { viewModel.exportToSpriteSheet(context) },
                 onExportPngFrame = { viewModel.exportCurrentFramePng(context) },
                 onExportFramePackZip = { viewModel.exportFramePackZip(context) },
+                onExportTiffPackZip = { viewModel.exportFramePackZip(context, asTiff = true) },
                 onExportProjectFile = { viewModel.exportProjectFile(context) },
                 onDismissState = { viewModel.dismissExportState() },
                 onClose = {
@@ -2796,10 +2852,54 @@ private fun PcEditorDialogsAndModals(
                 },
                 cameraEnabled = uiState.project.camera3D.isEnabled,
                 cameraCropOnly = uiState.exportCameraCropOnly,
-                onToggleCameraCropOnly = { viewModel.setExportCameraCropOnly(it) }
+                onToggleCameraCropOnly = { viewModel.setExportCameraCropOnly(it) },
+                renderEnhancement = uiState.project.renderEnhancement,
+                onApplyRenderEnhancement = { w, h, aa, interp ->
+                    viewModel.applyRenderEnhancement(w, h, aa, interp)
+                },
+                onResetRenderEnhancement = { viewModel.resetRenderEnhancement() }
             )
         }
         else -> {}
+    }
+
+    val exportSuccess = uiState.exportState as? ExportState.Success
+    if (exportSuccess != null && exportSuccess.filePath.isNotBlank()) {
+        PostRenderExportModal(
+            filename = exportSuccess.filename,
+            message = exportSuccess.message,
+            mimeType = exportSuccess.mimeType,
+            destinationMode = uiState.exportDestinationMode,
+            universalTreeUri = uiState.preferences.universalExportTreeUri,
+            projectTreeUri = uiState.project.exportDirectoryUri,
+            onSelectDestinationMode = { viewModel.setExportDestinationMode(it) },
+            onRequestPickDirectory = { mode ->
+                val activeUri = if (mode == ExportDestinationMode.UNIVERSAL) {
+                    uiState.preferences.universalExportTreeUri
+                } else {
+                    uiState.project.exportDirectoryUri
+                }
+                pendingSafDestMode = mode
+                pendingSafSaveAfterPick = if (activeUri.isBlank()) {
+                    Triple(mode, exportSuccess.filePath, exportSuccess.mimeType)
+                } else {
+                    null
+                }
+                safExportTreePicker.launch(null)
+            },
+            onSaveToSelectedDirectory = { mode ->
+                viewModel.saveExportedFileToSafDirectory(
+                    context = context,
+                    filePath = exportSuccess.filePath,
+                    mimeType = exportSuccess.mimeType,
+                    mode = mode
+                )
+            },
+            onShareFile = {
+                viewModel.shareExportedFile(context, exportSuccess.filePath, exportSuccess.mimeType)
+            },
+            onClose = { viewModel.dismissExportState() }
+        )
     }
 
     if (showThemeMenu) {

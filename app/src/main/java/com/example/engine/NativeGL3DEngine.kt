@@ -249,6 +249,7 @@ object NativeGL3DEngine {
 
             val effShaderEnum = when {
                 shadingMode == StageShadingMode.WIREFRAME -> ObjectShaderMode.ARAMADO
+                shadingMode == StageShadingMode.SOLID -> ObjectShaderMode.PADRAO
                 shadingMode == StageShadingMode.TEXTURE -> ObjectShaderMode.SEM_LUZ
                 ng.enabled && brushNode != null && brushNode.paramA > 0.08f -> ObjectShaderMode.CARTOON_BRUSH
                 ng.enabled && celNode != null -> ObjectShaderMode.ANIME_CEL
@@ -864,10 +865,56 @@ object NativeGL3DEngine {
         if (ctx == null || ctx == EGL14.EGL_NO_CONTEXT || !EGL14.eglMakeCurrent(dpy, surf, surf, ctx)) {
             return false
         }
+        val rendererStr = try { GLES20.glGetString(GLES20.GL_RENDERER) } catch (_: Throwable) { null }
+        if (rendererStr.isNullOrBlank()) {
+            EGL14.eglMakeCurrent(dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+            EGL14.eglDestroyContext(dpy, ctx)
+            EGL14.eglDestroySurface(dpy, surf)
+            return false
+        }
         val mp = compileProgram(MESH_VERT_SHADER, MESH_FRAG_SHADER)
         val mkp = compileProgram(MASK_VERT_SHADER, MASK_FRAG_SHADER)
         val op = compileProgram(OUTLINE_VERT_SHADER, OUTLINE_FRAG_SHADER)
-        if (mp == 0 || mkp == 0 || op == 0) return false
+        if (mp == 0 || mkp == 0 || op == 0) {
+            EGL14.eglMakeCurrent(dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+            EGL14.eglDestroyContext(dpy, ctx)
+            EGL14.eglDestroySurface(dpy, surf)
+            return false
+        }
+
+        // Probe real FBO pixel clear/readback (Robolectric shadow GLES returns zeroed bytes or empty renderer)
+        val probeTex = IntArray(1)
+        val probeFbo = IntArray(1)
+        GLES20.glGenTextures(1, probeTex, 0)
+        GLES20.glGenFramebuffers(1, probeFbo, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, probeTex[0])
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, 1, 1, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, probeFbo[0])
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, probeTex[0], 0)
+        val fboOk = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE
+        val probeBuf = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder())
+        if (fboOk) {
+            GLES20.glViewport(0, 0, 1, 1)
+            GLES20.glClearColor(1f, 0f, 1f, 1f)
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+            GLES20.glReadPixels(0, 0, 1, 1, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, probeBuf)
+        }
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        GLES20.glDeleteFramebuffers(1, probeFbo, 0)
+        GLES20.glDeleteTextures(1, probeTex, 0)
+        val rByte = probeBuf.get(0).toInt() and 0xFF
+        val gByte = probeBuf.get(1).toInt() and 0xFF
+        val bByte = probeBuf.get(2).toInt() and 0xFF
+        val aByte = probeBuf.get(3).toInt() and 0xFF
+        if (!fboOk || rByte < 250 || gByte > 5 || bByte < 250 || aByte < 250) {
+            GLES20.glDeleteProgram(mp)
+            GLES20.glDeleteProgram(mkp)
+            GLES20.glDeleteProgram(op)
+            EGL14.eglMakeCurrent(dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+            EGL14.eglDestroyContext(dpy, ctx)
+            EGL14.eglDestroySurface(dpy, surf)
+            return false
+        }
 
         val vbos = IntArray(1)
         GLES20.glGenBuffers(1, vbos, 0)
@@ -964,14 +1011,14 @@ object NativeGL3DEngine {
         void main() {
             if (vClipZ < 24.0) discard;
             float shadeVal = 1.0;
-            if (uShaderMode == 1) {
+            if (uShaderMode == 3) {
                 shadeVal = 1.0;
             } else if (uShaderMode == 4) {
                 shadeVal = clamp(vShade * 0.35 + 0.15, 0.15, 0.55);
-            } else if (uShaderMode == 2) {
+            } else if (uShaderMode == 1) {
                 float q = floor(clamp(vShade, 0.0, 1.15) * uCelSteps) / uCelSteps;
                 shadeVal = clamp(0.32 + q * 0.72 + (vRim > 0.32 ? 0.24 : 0.0), 0.28, 1.25);
-            } else if (uShaderMode == 3) {
+            } else if (uShaderMode == 2) {
                 float q = floor(clamp(vShade, 0.0, 1.15) * uCelSteps) / uCelSteps;
                 float diag = (gl_FragCoord.x + gl_FragCoord.y * 0.65) / uBrushStepPx;
                 float strokeWave = abs(diag - floor(diag) - 0.5) * 2.0;

@@ -190,6 +190,16 @@ object FileImportExportManager {
             }
             root.put("symbolInstances", instArr)
         }
+        if (project.exportDirectoryUri.isNotBlank()) {
+            root.put("exportDirectoryUri", project.exportDirectoryUri)
+        }
+        root.put("renderEnhancement", JSONObject().apply {
+            put("width", project.renderEnhancement.width)
+            put("height", project.renderEnhancement.height)
+            put("antiAliasing", project.renderEnhancement.antiAliasing.name)
+            put("fpsInterpolationEnabled", project.renderEnhancement.fpsInterpolationEnabled)
+            put("targetFps", project.renderEnhancement.targetFps)
+        })
 
         return if (compact) root.toString() else root.toString(2)
     }
@@ -378,6 +388,30 @@ object FileImportExportManager {
             }
         }
 
+        val exportDirectoryUriParsed = root.optString("exportDirectoryUri", "")
+        val reObj = root.optJSONObject("renderEnhancement")
+        val renderEnhancementParsed = if (reObj != null) {
+            val aa = try {
+                com.example.model.AntiAliasingMode.valueOf(
+                    reObj.optString("antiAliasing", com.example.model.AntiAliasingMode.FXAA.name)
+                )
+            } catch (_: Exception) {
+                com.example.model.AntiAliasingMode.FXAA
+            }
+            com.example.model.RenderEnhancementSettings(
+                width = reObj.optInt("width", finalResolution.width).coerceIn(160, 4096),
+                height = reObj.optInt("height", finalResolution.height).coerceIn(160, 4096),
+                antiAliasing = aa,
+                fpsInterpolationEnabled = reObj.optBoolean("fpsInterpolationEnabled", false),
+                targetFps = reObj.optInt("targetFps", 24).coerceIn(12, 60)
+            )
+        } else {
+            com.example.model.RenderEnhancementSettings(
+                width = finalResolution.width,
+                height = finalResolution.height
+            )
+        }
+
         return AnimationProject(
             id = id,
             name = name,
@@ -391,9 +425,23 @@ object FileImportExportManager {
             lastActiveFrameIndex = savedActiveFrame,
             symbols = symbolsParsed,
             symbolInstances = symbolInstancesParsed,
+            exportDirectoryUri = exportDirectoryUriParsed,
+            renderEnhancement = renderEnhancementParsed,
             createdAt = createdAt,
             updatedAt = updatedAt
         )
+    }
+
+    fun writeExportBytesToCache(context: Context, filename: String, data: ByteArray): File {
+        val exportDir = File(context.cacheDir, "exports")
+        if (!exportDir.exists()) exportDir.mkdirs()
+        val file = File(exportDir, filename)
+        FileOutputStream(file).use { it.write(data) }
+        return file
+    }
+
+    fun shareExportedFile(context: Context, file: File, mimeType: String) {
+        SafExportManager.shareFileViaFileProvider(context, file, mimeType)
     }
 
     /**
@@ -401,26 +449,8 @@ object FileImportExportManager {
      */
     fun shareFile(context: Context, filename: String, mimeType: String, data: ByteArray) {
         try {
-            val exportDir = File(context.cacheDir, "exports")
-            if (!exportDir.exists()) exportDir.mkdirs()
-            val file = File(exportDir, filename)
-            FileOutputStream(file).use { it.write(data) }
-
-            val uri: Uri = try {
-                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-            } catch (_: Exception) {
-                Uri.fromFile(file)
-            }
-
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = mimeType
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(Intent.createChooser(shareIntent, "Compartilhar Animação Kodanima 2D").apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            })
+            val file = writeExportBytesToCache(context, filename, data)
+            shareExportedFile(context, file, mimeType)
         } catch (e: Exception) {
             e.printStackTrace()
         }
