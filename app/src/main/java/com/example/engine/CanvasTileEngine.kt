@@ -556,12 +556,9 @@ class CanvasTileCache(
         if (tile.renderNode != null) {
             currentRenderNodes = (currentRenderNodes - 1).coerceAtLeast(0)
         }
+        // Always defer Bitmap/RenderNode release strictly to drainQuarantineOnUiThread() on the UI thread
+        // so background workers NEVER recycle bitmaps still in flight on HWUI RenderThread.
         quarantinedTiles.addLast(safeUptimeMs() to tile)
-        // Safety bound if background evicts many tiles without UI draws
-        while (quarantinedTiles.size > 192) {
-            val oldest = quarantinedTiles.removeFirst().second
-            KodanimaBitmapPool.release(oldest.bitmap)
-        }
     }
 
     private fun enforceLimitsLocked() {
@@ -607,7 +604,7 @@ class CanvasTileCache(
     }
 
     companion object {
-        private const val QUARANTINE_MS = 220L
+        private const val QUARANTINE_MS = 550L
 
         fun defaultBudgetBytes(): Int {
             val poolCap = HardwareCapabilitiesEngine.currentProfile.bitmapPoolMaxBytes
@@ -676,7 +673,8 @@ class CanvasTileEngine(
         screenPxPerProjPx: Float,
         nowMs: Long = SystemClock.uptimeMillis(),
         forceZoomIn: Boolean = false,
-        forceZoomOut: Boolean = false
+        forceZoomOut: Boolean = false,
+        pruneOnZoomIn: Boolean = true
     ): TilePlan? {
         val safeW = containerWidth.coerceAtLeast(1f)
         val safeH = containerHeight.coerceAtLeast(1f)
@@ -786,8 +784,8 @@ class CanvasTileEngine(
             aDistSq.compareTo(bDistSq)
         }
 
-        // Zoom In: aggressively cull out-of-frustum & stale coarse tiles immediately from active cache
-        if (isZoomIn) {
+        // Zoom In: aggressively cull out-of-frustum & stale coarse tiles when called outside DrawScope
+        if (isZoomIn && pruneOnZoomIn) {
             tileCache.pruneForZoomIn(expandedFrustum, lodLevel)
         }
 
@@ -846,7 +844,7 @@ class CanvasTileEngine(
     fun ensureTilesForPlan(
         plan: TilePlan,
         slices: List<TileSliceSpec>,
-        maxTilesPerPass: Int = 64,
+        maxTilesPerPass: Int = 48,
         onBatchReady: (() -> Unit)? = null
     ): Int {
         var builtCount = 0

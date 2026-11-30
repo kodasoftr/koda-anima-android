@@ -6,11 +6,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.NetworkInfo
+import android.net.wifi.WifiManager
 import android.net.wifi.WpsInfo
 import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pDevice
 import android.net.wifi.p2p.WifiP2pManager
 import android.os.Build
+import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -23,14 +25,16 @@ data class WifiDirectPeerItem(
 )
 
 /**
- * Native Android Wi-Fi Direct (`WifiP2pManager`) helper for direct peer-to-peer pairing
- * across devices without requiring a router or internet access.
+ * Native Android Wi-Fi Direct (`WifiP2pManager`) + Local-Only Hotspot (`WifiManager.startLocalOnlyHotspot`)
+ * helper for direct peer-to-peer pairing without requiring a router or internet access.
  */
 class WifiDirectP2pHelper(
     private val context: Context,
     private val onPeersChanged: (List<WifiDirectPeerItem>) -> Unit,
     private val onP2pConnected: (isGroupOwner: Boolean, groupOwnerIp: String) -> Unit,
-    private val onStatusMessage: (String) -> Unit
+    private val onStatusMessage: (String) -> Unit,
+    private val onHotspotStarted: ((ssid: String, passphrase: String, hostIp: String) -> Unit)? = null,
+    private val onHotspotStopped: (() -> Unit)? = null
 ) {
     companion object {
         private const val TAG = "WifiDirectP2pHelper"
@@ -48,6 +52,8 @@ class WifiDirectP2pHelper(
     private var manager: WifiP2pManager? = null
     private var channel: WifiP2pManager.Channel? = null
     private var isRegistered = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var hotspotReservation: WifiManager.LocalOnlyHotspotReservation? = null
 
     private val receiver = object : BroadcastReceiver() {
         @SuppressLint("MissingPermission")
@@ -81,16 +87,26 @@ class WifiDirectP2pHelper(
                         intent.getParcelableExtra(WifiP2pManager.EXTRA_NETWORK_INFO) as? NetworkInfo
                     }
                     if (netInfo?.isConnected == true) {
-                        mgr.requestConnectionInfo(ch) { info ->
-                            val ownerIp = info.groupOwnerAddress?.hostAddress
-                            if (info.groupFormed && !ownerIp.isNullOrBlank()) {
-                                onP2pConnected(info.isGroupOwner, ownerIp)
-                            }
-                        }
+                        requestGroupInfoNow()
                     }
                 }
             }
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun requestGroupInfoNow() {
+        val mgr = manager ?: return
+        val ch = channel ?: return
+        if (!PermissionHelper.hasWifiDirectPermission(context)) return
+        try {
+            mgr.requestConnectionInfo(ch) { info ->
+                val ownerIp = info?.groupOwnerAddress?.hostAddress
+                if (info?.groupFormed == true && !ownerIp.isNullOrBlank()) {
+                    onP2pConnected(info.isGroupOwner, ownerIp)
+                }
+            }
+        } catch (_: Exception) {}
     }
 
     fun start() {
@@ -114,18 +130,7 @@ class WifiDirectP2pHelper(
             ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
             isRegistered = true
         }
-        try {
-            if (PermissionHelper.hasWifiDirectPermission(context)) {
-                channel?.let { ch ->
-                    mgr.requestConnectionInfo(ch) { info ->
-                        val ownerIp = info?.groupOwnerAddress?.hostAddress
-                        if (info?.groupFormed == true && !ownerIp.isNullOrBlank()) {
-                            onP2pConnected(info.isGroupOwner, ownerIp)
-                        }
-                    }
-                }
-            }
-        } catch (_: Exception) {}
+        requestGroupInfoNow()
     }
 
     @SuppressLint("MissingPermission")
@@ -162,16 +167,107 @@ class WifiDirectP2pHelper(
             mgr.createGroup(ch, object : WifiP2pManager.ActionListener {
                 override fun onSuccess() {
                     onStatusMessage("Grupo Wi-Fi Direct criado! Amigos podem parear diretamente.")
+                    mainHandler.postDelayed({ requestGroupInfoNow() }, 300L)
+                    mainHandler.postDelayed({ requestGroupInfoNow() }, 950L)
                 }
 
                 override fun onFailure(reason: Int) {
-                    // Already in a group (BUSY=2) is harmless
-                    if (reason != WifiP2pManager.BUSY) {
+                    if (reason == WifiP2pManager.BUSY) {
+                        requestGroupInfoNow()
+                    } else {
                         Log.w(TAG, "createGroup reason=$reason")
                     }
                 }
             })
         } catch (_: SecurityException) {}
+    }
+
+    @SuppressLint("MissingPermission")
+    fun startLocalOnlyHotspot() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            onStatusMessage("Hotspot Local automático requer Android 8.0+. Ative o Roteador Wi-Fi manualmente.")
+            return
+        }
+        if (!PermissionHelper.hasWifiDirectPermission(context)) {
+            onStatusMessage("Permissão de dispositivos próximos necessária para iniciar o Hotspot Local.")
+            return
+        }
+        val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: run {
+            onStatusMessage("Serviço Wi-Fi indisponível neste dispositivo.")
+            return
+        }
+        if (hotspotReservation != null) {
+            onStatusMessage("Hotspot Local já está ativo!")
+            return
+        }
+        try {
+            wm.startLocalOnlyHotspot(object : WifiManager.LocalOnlyHotspotCallback() {
+                override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation?) {
+                    if (reservation == null) return
+                    hotspotReservation = reservation
+                    val ssid = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        reservation.softApConfiguration.ssid ?: "KodanimaAP"
+                    } else {
+                        @Suppress("DEPRECATION")
+                        reservation.wifiConfiguration?.SSID?.trim('"') ?: "KodanimaAP"
+                    }
+                    val pass = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        reservation.softApConfiguration.passphrase ?: ""
+                    } else {
+                        @Suppress("DEPRECATION")
+                        reservation.wifiConfiguration?.preSharedKey?.trim('"') ?: ""
+                    }
+                    val apIp = resolveLocalApIpAddress() ?: "192.168.43.1"
+                    onStatusMessage("Hotspot Local ativo: $ssid")
+                    onHotspotStarted?.invoke(ssid, pass, apIp)
+                }
+
+                override fun onStopped() {
+                    hotspotReservation = null
+                    onHotspotStopped?.invoke()
+                }
+
+                override fun onFailed(reason: Int) {
+                    hotspotReservation = null
+                    onStatusMessage("Não foi possível abrir o Hotspot Local (cód. $reason). Desative o roteador externo e tente novamente.")
+                    onHotspotStopped?.invoke()
+                }
+            }, mainHandler)
+        } catch (e: SecurityException) {
+            onStatusMessage("Permissão negada ao iniciar Hotspot Local.")
+        } catch (e: Exception) {
+            onStatusMessage("Hotspot Local indisponível: ${e.localizedMessage ?: "erro interno"}")
+        }
+    }
+
+    fun stopLocalOnlyHotspot() {
+        try {
+            hotspotReservation?.close()
+        } catch (_: Exception) {}
+        hotspotReservation = null
+        onHotspotStopped?.invoke()
+    }
+
+    private fun resolveLocalApIpAddress(): String? {
+        return try {
+            val interfaces = java.net.NetworkInterface.getNetworkInterfaces()
+            while (interfaces != null && interfaces.hasMoreElements()) {
+                val intf = interfaces.nextElement()
+                if (intf.isLoopback || !intf.isUp) continue
+                val n = intf.name.lowercase()
+                if (n.contains("ap") || n.contains("swlan") || n.contains("wlan")) {
+                    for (ia in intf.interfaceAddresses) {
+                        val addr = ia.address
+                        if (addr is java.net.Inet4Address && !addr.isLoopbackAddress) {
+                            return addr.hostAddress
+                        }
+                    }
+                }
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -202,6 +298,7 @@ class WifiDirectP2pHelper(
 
     @SuppressLint("MissingPermission")
     fun stop() {
+        stopLocalOnlyHotspot()
         if (isRegistered) {
             try { context.unregisterReceiver(receiver) } catch (_: Exception) {}
             isRegistered = false

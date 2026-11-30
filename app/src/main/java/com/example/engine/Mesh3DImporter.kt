@@ -136,6 +136,24 @@ enum class BuiltIn3DPrimitive(val uriKey: String, val labelPt: String) {
     PLATFORM("builtin://platform", "Palco / Chão 3D")
 }
 
+sealed class Batch3DImportResult {
+    data class Success(val items: List<Imported3DPackageRecord>) : Batch3DImportResult()
+    data class PartialSuccess(
+        val items: List<Imported3DPackageRecord>,
+        val failures: List<String>
+    ) : Batch3DImportResult()
+    data class Error(val message: String) : Batch3DImportResult()
+}
+
+data class Imported3DPackageRecord(
+    val assetPath: String,
+    val sceneData: Mesh3DSceneData,
+    val meshCount: Int,
+    val materialCount: Int,
+    val textureCount: Int,
+    val sourceName: String
+)
+
 object Mesh3DImporter {
 
     private val sceneCache = ConcurrentHashMap<String, Mesh3DSceneData>()
@@ -175,6 +193,46 @@ object Mesh3DImporter {
         return primitive.uriKey to data
     }
 
+    fun importMultipleFromUris(context: Context, uris: List<Uri>): Batch3DImportResult {
+        if (uris.isEmpty()) {
+            return Batch3DImportResult.Error("Nenhum arquivo 3D selecionado.")
+        }
+        val imported = mutableListOf<Imported3DPackageRecord>()
+        val failures = mutableListOf<String>()
+
+        for (uri in uris) {
+            val rawName = queryDisplayName(context, uri) ?: "cena_3d_${System.currentTimeMillis()}"
+            val decodedName = safeUrlDecode(rawName)
+            val ext = decodedName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+            val bytes = try {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            } catch (e: Exception) {
+                failures.add("$decodedName: ${e.localizedMessage ?: "erro de leitura"}")
+                continue
+            }
+            if (bytes == null || bytes.isEmpty()) {
+                failures.add("$decodedName: arquivo vazio ou inacessível")
+                continue
+            }
+            when (val res = importPackageFromBytes(context, decodedName, ext, bytes)) {
+                is Batch3DImportResult.Success -> imported.addAll(res.items)
+                is Batch3DImportResult.PartialSuccess -> {
+                    imported.addAll(res.items)
+                    failures.addAll(res.failures)
+                }
+                is Batch3DImportResult.Error -> failures.add("$decodedName: ${res.message}")
+            }
+        }
+
+        return when {
+            imported.isEmpty() -> Batch3DImportResult.Error(
+                failures.firstOrNull() ?: "Nenhum modelo 3D válido encontrado nos arquivos."
+            )
+            failures.isEmpty() -> Batch3DImportResult.Success(imported)
+            else -> Batch3DImportResult.PartialSuccess(imported, failures)
+        }
+    }
+
     fun importFromUri(context: Context, uri: Uri): Pair<String, Mesh3DSceneData>? {
         val rawName = queryDisplayName(context, uri) ?: "cena_3d_${System.currentTimeMillis()}"
         val decodedName = safeUrlDecode(rawName)
@@ -184,39 +242,164 @@ object Mesh3DImporter {
         return importFromBytes(context, decodedName, ext, bytes)
     }
 
-    fun importFromBytes(
+    fun importPackageFromBytes(
         context: Context,
         displayName: String,
         extensionHint: String,
         bytes: ByteArray
-    ): Pair<String, Mesh3DSceneData>? {
+    ): Batch3DImportResult {
+        if (bytes.isEmpty()) return Batch3DImportResult.Error("Pacote 3D vazio.")
         val vaultRoot = File(context.filesDir, "scenes3d/${UUID.randomUUID()}")
         vaultRoot.mkdirs()
 
         val ext = extensionHint.lowercase(Locale.ROOT).ifBlank {
             detectFormatByHeader(bytes, displayName)
         }
-        return if (ext == "zip" || isZipHeader(bytes)) {
-            extractZipToVault(bytes, vaultRoot)
-            val mainFile = findPrimarySceneFile(vaultRoot) ?: return null
-            val scene = parseSceneFile(mainFile, vaultRoot, displayName.substringBeforeLast('.')) ?: return null
-            sceneCache[mainFile.absolutePath] = scene
-            mainFile.absolutePath to scene
-        } else if (ext == "rar" || isRarHeader(bytes)) {
-            extractRarToVault(bytes, vaultRoot)
-            val mainFile = findPrimarySceneFile(vaultRoot) ?: return null
-            val scene = parseSceneFile(mainFile, vaultRoot, displayName.substringBeforeLast('.')) ?: return null
-            sceneCache[mainFile.absolutePath] = scene
-            mainFile.absolutePath to scene
+        val cleanDisplay = displayName.substringBeforeLast('.').ifBlank { "Cena 3D" }
+        val isArchive = ext == "zip" || ext == "rar" || isZipHeader(bytes) || isRarHeader(bytes)
+
+        if (isArchive) {
+            // Try high-performance Rust archive_batch crate extractor first (`zip` + `unrar`)
+            val rustManifestJson = NativeRustBridge.importArchivePackageOrNull(bytes, ext, vaultRoot.absolutePath)
+            var mainFile: File? = null
+            var meshCount = 1
+            var matCount = 0
+            var texCount = 0
+
+            if (rustManifestJson != null) {
+                try {
+                    val mObj = JSONObject(rustManifestJson)
+                    val abs = mObj.optString("primary_mesh_abs_path", "")
+                    if (abs.isNotBlank() && File(abs).exists()) {
+                        mainFile = File(abs)
+                    }
+                    meshCount = mObj.optJSONArray("mesh_files")?.length() ?: 1
+                    matCount = mObj.optJSONArray("material_files")?.length() ?: 0
+                    texCount = mObj.optJSONArray("texture_files")?.length() ?: 0
+                } catch (_: Exception) {
+                }
+            }
+
+            if (mainFile == null) {
+                if (ext == "zip" || isZipHeader(bytes)) {
+                    extractZipToVault(bytes, vaultRoot)
+                } else {
+                    extractRarToVault(bytes, vaultRoot)
+                }
+                mainFile = findPrimarySceneFile(vaultRoot)
+                val allExtracted = vaultRoot.walkTopDown().filter { it.isFile }.toList()
+                val meshExts = setOf("glb", "gltf", "fbx", "obj", "3ds", "max", "ply", "stl")
+                val texExts = setOf("png", "jpg", "jpeg", "webp", "tif", "tiff", "tga", "dds", "bmp", "hdr")
+                meshCount = allExtracted.count { it.extension.lowercase(Locale.ROOT) in meshExts }
+                matCount = allExtracted.count { it.extension.equals("mtl", ignoreCase = true) }
+                texCount = allExtracted.count { it.extension.lowercase(Locale.ROOT) in texExts }
+            }
+
+            if (mainFile == null) {
+                vaultRoot.deleteRecursively()
+                return Batch3DImportResult.Error("Nenhuma malha 3D (.glb, .gltf, .fbx, .obj, .3ds, .max, .ply, .stl) encontrada dentro do arquivo compactado.")
+            }
+
+            // Also discover all secondary meshes in the same archive when user drops a multi-model bundle
+            val meshFiles = vaultRoot.walkTopDown()
+                .filter { it.isFile && !it.name.startsWith(".") && it.extension.lowercase(Locale.ROOT) in setOf("glb", "gltf", "fbx", "obj", "3ds", "max", "ply", "stl") }
+                .sortedBy { if (it.absolutePath == mainFile.absolutePath) 0 else 1 }
+                .toList()
+
+            val records = mutableListOf<Imported3DPackageRecord>()
+            val parseErrors = mutableListOf<String>()
+            val targets = if (meshFiles.isNotEmpty()) meshFiles else listOf(mainFile)
+            for (mf in targets) {
+                val sceneName = if (targets.size == 1) cleanDisplay else mf.nameWithoutExtension.ifBlank { cleanDisplay }
+                val scene = parseSceneFile(mf, vaultRoot, sceneName)
+                if (scene != null) {
+                    sceneCache[mf.absolutePath] = scene
+                    records.add(
+                        Imported3DPackageRecord(
+                            assetPath = mf.absolutePath,
+                            sceneData = scene,
+                            meshCount = meshCount,
+                            materialCount = matCount,
+                            textureCount = texCount,
+                            sourceName = displayName
+                        )
+                    )
+                } else {
+                    parseErrors.add("${mf.name}: falha ao decodificar geometria")
+                }
+            }
+            persistPackageIndex(vaultRoot, displayName, records)
+            return when {
+                records.isEmpty() -> {
+                    vaultRoot.deleteRecursively()
+                    Batch3DImportResult.Error(parseErrors.firstOrNull() ?: "Falha ao processar malha 3D.")
+                }
+                parseErrors.isEmpty() -> Batch3DImportResult.Success(records)
+                else -> Batch3DImportResult.PartialSuccess(records, parseErrors)
+            }
         } else {
             val safeFileName = sanitizeFileName(displayName.ifBlank { "cena_3d.$ext" }).let {
                 if (it.contains('.')) it else "$it.$ext"
             }
             val destFile = File(vaultRoot, safeFileName)
             FileOutputStream(destFile).use { it.write(bytes) }
-            val scene = parseSceneFile(destFile, vaultRoot, displayName.substringBeforeLast('.')) ?: return null
+            val scene = parseSceneFile(destFile, vaultRoot, cleanDisplay)
+            if (scene == null) {
+                vaultRoot.deleteRecursively()
+                return Batch3DImportResult.Error("Formato 3D inválido ou corrompido: $displayName")
+            }
             sceneCache[destFile.absolutePath] = scene
-            destFile.absolutePath to scene
+            val rec = Imported3DPackageRecord(
+                assetPath = destFile.absolutePath,
+                sceneData = scene,
+                meshCount = 1,
+                materialCount = 0,
+                textureCount = scene.subMeshes.count { it.texturePixels != null },
+                sourceName = displayName
+            )
+            persistPackageIndex(vaultRoot, displayName, listOf(rec))
+            return Batch3DImportResult.Success(listOf(rec))
+        }
+    }
+
+    private fun persistPackageIndex(
+        vaultRoot: File,
+        sourceName: String,
+        records: List<Imported3DPackageRecord>
+    ) {
+        try {
+            val arr = JSONArray()
+            records.forEach { r ->
+                arr.put(
+                    JSONObject().apply {
+                        put("assetPath", r.assetPath)
+                        put("name", r.sceneData.name)
+                        put("meshCount", r.meshCount)
+                        put("materialCount", r.materialCount)
+                        put("textureCount", r.textureCount)
+                    }
+                )
+            }
+            val rootJson = JSONObject().apply {
+                put("sourceName", sourceName)
+                put("importedAt", System.currentTimeMillis())
+                put("models", arr)
+            }
+            File(vaultRoot, "package_manifest.json").writeText(rootJson.toString(2))
+        } catch (_: Exception) {
+        }
+    }
+
+    fun importFromBytes(
+        context: Context,
+        displayName: String,
+        extensionHint: String,
+        bytes: ByteArray
+    ): Pair<String, Mesh3DSceneData>? {
+        return when (val res = importPackageFromBytes(context, displayName, extensionHint, bytes)) {
+            is Batch3DImportResult.Success -> res.items.firstOrNull()?.let { it.assetPath to it.sceneData }
+            is Batch3DImportResult.PartialSuccess -> res.items.firstOrNull()?.let { it.assetPath to it.sceneData }
+            is Batch3DImportResult.Error -> null
         }
     }
 
@@ -456,6 +639,20 @@ object Mesh3DImporter {
         }
     }
 
+    private fun readRar5Vint(bytes: ByteArray, startIdx: Int): Pair<Long, Int> {
+        var result = 0L
+        var shift = 0
+        var idx = startIdx
+        while (idx < bytes.size && shift < 63) {
+            val b = bytes[idx].toInt() and 0xFF
+            result = result or ((b and 0x7F).toLong() shl shift)
+            idx++
+            if ((b and 0x80) == 0) break
+            shift += 7
+        }
+        return result to idx
+    }
+
     fun extractRarArchiveMap(rarBytes: ByteArray): Map<String, ByteArray> {
         val result = LinkedHashMap<String, ByteArray>()
         if (rarBytes.size < 14 || !isRarHeader(rarBytes)) return result
@@ -494,6 +691,53 @@ object Mesh3DImporter {
                 } else 0
                 val step = (headSize + max(0, addSize)).coerceAtLeast(7)
                 pos += step
+            }
+        } else {
+            // RAR5 block walker (8-byte marker, followed by CRC32 + headerSize(vint) + headerType(vint) + flags(vint))
+            var pos = 8
+            while (pos + 8 <= rarBytes.size) {
+                var p = pos + 4 // skip CRC32
+                val (headSize, afterSize) = readRar5Vint(rarBytes, p)
+                val bodyEnd = (afterSize + headSize.toInt()).coerceAtMost(rarBytes.size)
+                if (headSize <= 0 || bodyEnd <= afterSize) break
+                val (headType, p1) = readRar5Vint(rarBytes, afterSize)
+                val (flags, p2) = readRar5Vint(rarBytes, p1)
+                var cur = p2
+                if ((flags and 0x0001L) != 0L) {
+                    val (_, pExtra) = readRar5Vint(rarBytes, cur)
+                    cur = pExtra
+                }
+                val dataSize = if ((flags and 0x0002L) != 0L) {
+                    val (ds, pData) = readRar5Vint(rarBytes, cur)
+                    cur = pData
+                    ds
+                } else 0L
+
+                if (headType == 2L && cur < bodyEnd) { // File header
+                    val (fileFlags, pf1) = readRar5Vint(rarBytes, cur)
+                    val (_, pf2) = readRar5Vint(rarBytes, pf1) // unpacked size
+                    val (_, pf3) = readRar5Vint(rarBytes, pf2) // attrs
+                    var fc = pf3
+                    if ((fileFlags and 0x0002L) != 0L) fc += 4 // mtime
+                    if ((fileFlags and 0x0004L) != 0L) fc += 4 // data CRC
+                    val (compInfo, pc1) = readRar5Vint(rarBytes, fc)
+                    val (_, pc2) = readRar5Vint(rarBytes, pc1) // host OS
+                    val (nameLen, pn) = readRar5Vint(rarBytes, pc2)
+                    val safeNameLen = nameLen.toInt().coerceIn(0, max(0, bodyEnd - pn))
+                    val rawName = if (safeNameLen > 0) {
+                        String(rarBytes, pn, safeNameLen, Charsets.UTF_8).replace('\\', '/')
+                    } else ""
+                    val method = (compInfo ushr 7) and 0x07
+                    val isDir = (fileFlags and 0x0001) != 0L
+                    val dataStart = bodyEnd
+                    val dataLen = dataSize.coerceIn(0L, (rarBytes.size - dataStart).toLong()).toInt()
+                    if (!isDir && rawName.isNotBlank() && method == 0L && dataLen > 0) {
+                        result[rawName] = rarBytes.copyOfRange(dataStart, dataStart + dataLen)
+                    }
+                    pos = dataStart + dataLen
+                    continue
+                }
+                pos = bodyEnd + dataSize.coerceIn(0L, (rarBytes.size - bodyEnd).toLong()).toInt()
             }
         }
         // Fallback signature scan inside stored/uncompressed RAR blocks if no stored files matched

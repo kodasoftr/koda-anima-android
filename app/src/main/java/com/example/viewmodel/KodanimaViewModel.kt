@@ -50,10 +50,11 @@ import com.example.engine.CursorHelper
 import com.example.engine.HardwareCapabilitiesEngine
 import com.example.engine.KodanimaBitmapPool
 import com.example.engine.KodanimaDispatchers
-import com.example.engine.KritaBrushImporter
+import com.example.engine.RustKritaBrushEngine
 import com.example.engine.LocalServerBridge
 import com.example.engine.LocalServerForegroundService
 import com.example.engine.BuiltIn3DPrimitive
+import com.example.engine.Batch3DImportResult
 import com.example.engine.Camera3DEngine
 import com.example.engine.Mesh3DImporter
 import com.example.engine.MultiplayerStudioEngine
@@ -210,6 +211,9 @@ data class EditorUiState(
     val hostShutdownAlertMessage: String? = null,
     val wifiDirectPeers: List<WifiDirectPeerItem> = emptyList(),
     val bluetoothPeers: List<BluetoothPeerItem> = emptyList(),
+    val hotspotActive: Boolean = false,
+    val hotspotSsid: String? = null,
+    val hotspotPassphrase: String? = null,
     val gridRulerSettings: GridRulerSettings = GridRulerSettings(),
     val perspectiveRulerSettings: PerspectiveRulerSettings = PerspectiveRulerSettings(),
     val pendingFriendBrushOffer: FriendBrushOffer? = null,
@@ -311,6 +315,7 @@ class KodanimaViewModel : ViewModel() {
     private var debouncedHostSaveJob: Job? = null
     private var debouncedCamera3DSyncJob: Job? = null
     private var debouncedObjTexSyncJob: Job? = null
+    private var presenceReaperJob: Job? = null
     private var appContext: Context? = null
     private var clipboardStrokes: List<DrawingStroke> = emptyList()
     private var isContextInitialized = false
@@ -334,6 +339,25 @@ class KodanimaViewModel : ViewModel() {
                 stopMultiplayerSession()
             }
         }
+        presenceReaperJob = viewModelScope.launch {
+            while (isActive) {
+                delay(5_000L)
+                val expired = multiplayerEngine.getExpiredKnownPeerIds(ttlMs = 15_000L)
+                if (expired.isNotEmpty()) {
+                    _uiState.update { state ->
+                        val connectedIds = state.connectedFriends.map { it.id }.toSet()
+                        var changed = false
+                        val updated = state.friendsList.map { f ->
+                            if (f.id in expired && f.id !in connectedIds && f.status != com.example.model.FriendStatus.OFFLINE) {
+                                changed = true
+                                f.copy(status = com.example.model.FriendStatus.OFFLINE, currentRoomId = null)
+                            } else f
+                        }
+                        if (changed) state.copy(friendsList = updated) else state
+                    }
+                }
+            }
+        }
     }
 
     override fun onCleared() {
@@ -343,6 +367,7 @@ class KodanimaViewModel : ViewModel() {
         debouncedHostSaveJob?.cancel()
         debouncedCamera3DSyncJob?.cancel()
         debouncedObjTexSyncJob?.cancel()
+        presenceReaperJob?.cancel()
         MediaAssetManager.releaseAll()
         wifiDirectHelper?.stop()
         bluetoothCoopManager?.stopAll()
@@ -797,8 +822,12 @@ class KodanimaViewModel : ViewModel() {
                 },
                 onP2pConnected = { isGroupOwner, groupOwnerIp ->
                     if (isGroupOwner) {
-                        _uiState.update {
-                            it.copy(statusMessage = "Grupo Wi-Fi Direct pronto ($groupOwnerIp). Aguardando amigo!")
+                        val refreshedIp = multiplayerEngine.refreshHostedHostIp(groupOwnerIp)
+                        _uiState.update { state ->
+                            state.copy(
+                                activeRoomInfo = state.activeRoomInfo?.copy(hostIp = refreshedIp),
+                                statusMessage = "Grupo Wi-Fi Direct pronto ($refreshedIp). Aguardando amigo!"
+                            )
                         }
                         multiplayerEngine.startDiscovery(_uiState.value.userAccount, forceSubnetScan = false)
                     } else {
@@ -829,6 +858,29 @@ class KodanimaViewModel : ViewModel() {
                 },
                 onStatusMessage = { msg ->
                     _uiState.update { it.copy(statusMessage = msg) }
+                },
+                onHotspotStarted = { ssid, passphrase, hostIp ->
+                    val refreshedIp = multiplayerEngine.refreshHostedHostIp(hostIp)
+                    _uiState.update { state ->
+                        state.copy(
+                            hotspotActive = true,
+                            hotspotSsid = ssid,
+                            hotspotPassphrase = passphrase,
+                            activeRoomInfo = state.activeRoomInfo?.copy(hostIp = refreshedIp),
+                            statusMessage = "Hotspot Local ativo ($ssid). Conecte o amigo e entre na sala!"
+                        )
+                    }
+                },
+                onHotspotStopped = {
+                    val refreshedIp = multiplayerEngine.refreshHostedHostIp(null)
+                    _uiState.update { state ->
+                        state.copy(
+                            hotspotActive = false,
+                            hotspotSsid = null,
+                            hotspotPassphrase = null,
+                            activeRoomInfo = state.activeRoomInfo?.copy(hostIp = refreshedIp)
+                        )
+                    }
                 }
             )
         }
@@ -916,9 +968,11 @@ class KodanimaViewModel : ViewModel() {
         val loadedAccount = PreferencesStorageManager.loadUserAccount(ctx)
         multiplayerEngine.updateLocalUser(loadedAccount)
 
-        val loadedFriends = PreferencesStorageManager.loadFriendsList(ctx)
+        val loadedFriends = PreferencesStorageManager.loadFriendsList(ctx).map {
+            it.copy(status = com.example.model.FriendStatus.OFFLINE, currentRoomId = null)
+        }
         val loadedRequests = PreferencesStorageManager.loadFriendRequests(ctx)
-        val loadedKritaBrushes = com.example.engine.KritaBrushImporter.loadImportedBrushes(ctx)
+        val loadedKritaBrushes = RustKritaBrushEngine.loadImportedBrushes(ctx)
         val overrides = PreferencesStorageManager.loadBrushOverrides(ctx)
         val effectiveNativePresets = BrushPreset.ALL_12_PRESETS.map { BrushPreset.applyOverride(it, overrides[it.id]) }
         val activePresetNow = effectiveNativePresets.firstOrNull { it.id == _uiState.value.activeBrushPreset.id }
@@ -1158,9 +1212,9 @@ class KodanimaViewModel : ViewModel() {
         val currState = _uiState.value
         val isFromSelf = senderId.equals(currState.userAccount.id, ignoreCase = true)
         if (!isFromSelf && currState.preferences.autoPromptFriendBrushes) {
-            val fp = KritaBrushImporter.brushFingerprint(preset)
+            val fp = RustKritaBrushEngine.brushFingerprint(preset)
             val alreadyOwned = currState.importedKritaBrushes.any {
-                KritaBrushImporter.brushFingerprint(it) == fp
+                RustKritaBrushEngine.brushFingerprint(it) == fp
             }
             val dismissKey = "$senderId|$fp"
             if (!alreadyOwned && dismissKey !in dismissedFriendBrushKeys) {
@@ -1180,7 +1234,7 @@ class KodanimaViewModel : ViewModel() {
     fun acceptFriendBrushOffer(context: Context) {
         val offer = _uiState.value.pendingFriendBrushOffer ?: return
         val currentImported = _uiState.value.importedKritaBrushes
-        val (updatedList, savedPreset) = KritaBrushImporter.saveSingleImportedBrush(context, offer.brushPreset, currentImported)
+        val (updatedList, savedPreset) = RustKritaBrushEngine.saveSingleImportedBrush(context, offer.brushPreset, currentImported)
         _uiState.update { state ->
             state.copy(
                 importedKritaBrushes = updatedList,
@@ -1192,7 +1246,7 @@ class KodanimaViewModel : ViewModel() {
 
     fun declineFriendBrushOffer() {
         val offer = _uiState.value.pendingFriendBrushOffer ?: return
-        val fp = KritaBrushImporter.brushFingerprint(offer.brushPreset)
+        val fp = RustKritaBrushEngine.brushFingerprint(offer.brushPreset)
         dismissedFriendBrushKeys.add("${offer.senderId}|$fp")
         _uiState.update { it.copy(pendingFriendBrushOffer = null) }
     }
@@ -1291,7 +1345,7 @@ class KodanimaViewModel : ViewModel() {
         val state = _uiState.value
         if (!preset.isImportedKrita) return
         if (state.multiplayerRole == com.example.model.MultiplayerRole.NONE) return
-        val fp = KritaBrushImporter.brushFingerprint(preset)
+        val fp = RustKritaBrushEngine.brushFingerprint(preset)
         if (sentBrushFingerprints.add(fp)) {
             multiplayerEngine.sendBrushDefinition(
                 senderId = state.userAccount.id,
@@ -1335,7 +1389,7 @@ class KodanimaViewModel : ViewModel() {
             dynamicParams = newParams
         )
         if (preset.isImportedKrita) {
-            val updatedList = com.example.engine.KritaBrushImporter.updateImportedBrush(context, updatedPreset)
+            val updatedList = RustKritaBrushEngine.updateImportedBrush(context, updatedPreset)
             _uiState.update { state ->
                 val isCurrent = state.activeBrushPreset.id == updatedPreset.id
                 state.copy(
@@ -1371,7 +1425,7 @@ class KodanimaViewModel : ViewModel() {
 
     fun resetBrushCustomization(context: Context, preset: BrushPreset): BrushPreset {
         if (preset.isImportedKrita) {
-            val (updatedList, restored) = com.example.engine.KritaBrushImporter.resetImportedBrushToFactory(context, preset.id)
+            val (updatedList, restored) = RustKritaBrushEngine.resetImportedBrushToFactory(context, preset.id)
             val finalPreset = restored ?: preset
             _uiState.update { state ->
                 val isCurrent = state.activeBrushPreset.id == preset.id
@@ -1405,14 +1459,14 @@ class KodanimaViewModel : ViewModel() {
     fun importKritaBrushesFromUri(context: Context, uri: Uri) {
         viewModelScope.launch {
             val imported = withContext(Dispatchers.IO) {
-                com.example.engine.KritaBrushImporter.importFromUri(
+                RustKritaBrushEngine.importFromUri(
                     context,
                     uri,
                     _uiState.value.importedKritaBrushes
                 )
             }
             val updatedList = withContext(Dispatchers.IO) {
-                com.example.engine.KritaBrushImporter.loadImportedBrushes(context)
+                RustKritaBrushEngine.loadImportedBrushes(context)
             }
             if (imported.isNotEmpty()) {
                 val first = imported.first()
@@ -1439,7 +1493,7 @@ class KodanimaViewModel : ViewModel() {
     }
 
     fun deleteImportedKritaBrush(context: Context, brushId: Int) {
-        val remaining = com.example.engine.KritaBrushImporter.deleteImportedBrush(context, brushId)
+        val remaining = RustKritaBrushEngine.deleteImportedBrush(context, brushId)
         _uiState.update { state ->
             val fallbackPreset = if (state.activeBrushPreset.id == brushId) BrushPreset.ALL_12_PRESETS.first() else state.activeBrushPreset
             state.copy(
@@ -4106,10 +4160,8 @@ class KodanimaViewModel : ViewModel() {
                 startDiscoveringRooms()
             }
             NetworkTransportMode.WIFI_DIRECT -> {
+                wifiDirectHelper?.createGroupForHosting()
                 wifiDirectHelper?.discoverPeers()
-                if (_uiState.value.isLocalServerActive) {
-                    wifiDirectHelper?.createGroupForHosting()
-                }
             }
             NetworkTransportMode.BLUETOOTH -> {
                 bluetoothCoopManager?.refreshPairedAndScan()
@@ -4117,6 +4169,23 @@ class KodanimaViewModel : ViewModel() {
                     bluetoothCoopManager?.startRfcommServer()
                 }
             }
+        }
+    }
+
+    fun toggleLocalOnlyHotspot() {
+        val helper = wifiDirectHelper ?: return
+        if (_uiState.value.hotspotActive) {
+            helper.stopLocalOnlyHotspot()
+            _uiState.update {
+                it.copy(
+                    hotspotActive = false,
+                    hotspotSsid = null,
+                    hotspotPassphrase = null,
+                    statusMessage = "Hotspot Local encerrado."
+                )
+            }
+        } else {
+            helper.startLocalOnlyHotspot()
         }
     }
 
@@ -4213,28 +4282,25 @@ class KodanimaViewModel : ViewModel() {
         val target = targetInput.trim()
         if (target.isEmpty()) return
         val myAccount = _uiState.value.userAccount
-        val targetId = if (target.startsWith("KD-", ignoreCase = true)) target.uppercase() else ""
-        val targetName = if (targetId.isEmpty()) target else ""
+        val idMatch = Regex("#?(KD-[A-Z0-9]{2,12})", RegexOption.IGNORE_CASE).find(target)
+        val targetId = idMatch?.groupValues?.getOrNull(1)?.uppercase().orEmpty()
+        val targetName = if (idMatch != null) {
+            target.replace(idMatch.value, "").trim(' ', '-', '#', ',', ';')
+        } else {
+            target
+        }
 
+        multiplayerEngine.triggerActiveSubnetPeerScan()
         multiplayerEngine.broadcastFriendRequest(myAccount, targetId, targetName)
 
-        val targetFriend = com.example.model.FriendEntry(
-            id = if (targetId.isNotEmpty()) targetId else "KD-${(1000..9999).random()}",
-            name = target,
-            avatarColor = 0xFFBE699A,
-            status = com.example.model.FriendStatus.ONLINE
-        )
-
-        val updatedFriends = _uiState.value.friendsList.filterNot {
-            it.name.equals(target, ignoreCase = true) || (targetId.isNotEmpty() && it.id.equals(targetId, ignoreCase = true))
-        } + targetFriend
-        appContext?.let { ctx ->
-            PreferencesStorageManager.saveFriendsList(ctx, updatedFriends)
+        val displayTarget = when {
+            targetName.isNotBlank() && targetId.isNotBlank() -> "$targetName (#$targetId)"
+            targetId.isNotBlank() -> "#$targetId"
+            else -> targetName
         }
         _uiState.update {
             it.copy(
-                friendsList = updatedFriends,
-                statusMessage = "Pedido de amizade transmitido na rede para $target!"
+                statusMessage = "Pedido de amizade transmitido na rede para $displayTarget! Aguardando confirmação."
             )
         }
     }
@@ -7943,50 +8009,117 @@ class KodanimaViewModel : ViewModel() {
         scheduleCamera3DSyncIfCoop()
     }
 
-    fun import3DSceneFromUri(context: Context, uri: Uri) {
+    fun importMultiple3DScenesFromUris(context: Context, uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        if (uris.size == 1) {
+            import3DSceneFromUri(context, uris.first())
+            return
+        }
         viewModelScope.launch {
-            _uiState.update { it.copy(statusMessage = "Importando cena 3D e texturas UV...") }
-            val imported = withContext(KodanimaDispatchers.networkIo) {
-                runCatching { Mesh3DImporter.importFromUri(context, uri) }.getOrNull()
+            _uiState.update { it.copy(statusMessage = "Extraindo lote de ${uris.size} pacotes 3D (.zip/.rar) e texturas...") }
+            val result = withContext(KodanimaDispatchers.networkIo) {
+                runCatching { Mesh3DImporter.importMultipleFromUris(context, uris) }
+                    .getOrElse { Batch3DImportResult.Error(it.localizedMessage ?: "Erro na importação em lote") }
             }
-            if (imported == null) {
-                _uiState.update {
-                    it.copy(statusMessage = "Não foi possível ler a cena 3D. Use .glb, .gltf, .obj, .fbx, .max, .3ds, .zip ou .rar.")
+            val records = when (result) {
+                is Batch3DImportResult.Success -> result.items
+                is Batch3DImportResult.PartialSuccess -> result.items
+                is Batch3DImportResult.Error -> {
+                    _uiState.update { it.copy(statusMessage = result.message) }
+                    return@launch
                 }
-                return@launch
             }
+            if (records.isEmpty()) return@launch
             pushCamera3DUndoSnapshot(coalesceMs = 0L)
-            val (assetPath, sceneData) = imported
-            val fmt = assetPath.substringAfterLast('.', "3D").uppercase().take(6)
-            val newObj = SceneObject3D(
-                name = sceneData.name.ifBlank { "Objeto 3D" },
-                meshAssetPath = assetPath,
-                formatTag = fmt,
-                keyframes = listOf(ObjectTransformKeyframe(frameIndex = 0, z = -40f))
-            )
+            val createdObjects = records.mapIndexed { idx, rec ->
+                val fmt = rec.assetPath.substringAfterLast('.', "3D").uppercase().take(6)
+                val xOffset = if (records.size > 1) (idx - (records.size - 1) * 0.5f) * 90f else 0f
+                SceneObject3D(
+                    name = rec.sceneData.name.ifBlank { "Objeto 3D ${idx + 1}" },
+                    meshAssetPath = rec.assetPath,
+                    formatTag = fmt,
+                    keyframes = listOf(ObjectTransformKeyframe(frameIndex = 0, x = xOffset, z = -40f))
+                )
+            }
+            val lastObj = createdObjects.last()
+            val warnSuffix = if (result is Batch3DImportResult.PartialSuccess) {
+                " (${result.failures.size} ignorado(s))"
+            } else ""
             _uiState.update { state ->
                 val cam = state.project.camera3D
                 state.copy(
                     isCameraSideView3D = true,
-                    stageSelection = StageSelection(StageTargetType.OBJECT_3D, newObj.id),
+                    stageSelection = StageSelection(StageTargetType.OBJECT_3D, lastObj.id),
                     stageFocusRequestNonce = state.stageFocusRequestNonce + 1,
                     project = state.project.copy(
                         camera3D = cam.copy(
                             isEnabled = true,
                             cameraMode = CameraMode.MODE_3D,
-                            scene3DObjects = cam.scene3DObjects + newObj
+                            scene3DObjects = cam.scene3DObjects + createdObjects
+                        ),
+                        updatedAt = System.currentTimeMillis()
+                    ),
+                    statusMessage = "${createdObjects.size} objeto(s) 3D importado(s) em lote!$warnSuffix"
+                )
+            }
+            scheduleCamera3DSyncIfCoop(includeTextures = true)
+        }
+    }
+
+    fun import3DSceneFromUri(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(statusMessage = "Importando cena 3D e texturas UV...") }
+            val result = withContext(KodanimaDispatchers.networkIo) {
+                runCatching { Mesh3DImporter.importMultipleFromUris(context, listOf(uri)) }
+                    .getOrElse { Batch3DImportResult.Error(it.localizedMessage ?: "Falha na leitura") }
+            }
+            val records = when (result) {
+                is Batch3DImportResult.Success -> result.items
+                is Batch3DImportResult.PartialSuccess -> result.items
+                is Batch3DImportResult.Error -> {
+                    _uiState.update {
+                        it.copy(statusMessage = "Não foi possível ler a cena 3D: ${result.message}")
+                    }
+                    return@launch
+                }
+            }
+            pushCamera3DUndoSnapshot(coalesceMs = 0L)
+            val createdObjects = records.mapIndexed { idx, rec ->
+                val fmt = rec.assetPath.substringAfterLast('.', "3D").uppercase().take(6)
+                val xOffset = if (records.size > 1) (idx - (records.size - 1) * 0.5f) * 90f else 0f
+                SceneObject3D(
+                    name = rec.sceneData.name.ifBlank { "Objeto 3D" },
+                    meshAssetPath = rec.assetPath,
+                    formatTag = fmt,
+                    keyframes = listOf(ObjectTransformKeyframe(frameIndex = 0, x = xOffset, z = -40f))
+                )
+            }
+            val primaryRecord = records.first()
+            val primaryObj = createdObjects.first()
+            val sceneData = primaryRecord.sceneData
+            _uiState.update { state ->
+                val cam = state.project.camera3D
+                state.copy(
+                    isCameraSideView3D = true,
+                    stageSelection = StageSelection(StageTargetType.OBJECT_3D, primaryObj.id),
+                    stageFocusRequestNonce = state.stageFocusRequestNonce + 1,
+                    project = state.project.copy(
+                        camera3D = cam.copy(
+                            isEnabled = true,
+                            cameraMode = CameraMode.MODE_3D,
+                            scene3DObjects = cam.scene3DObjects + createdObjects
                         ),
                         updatedAt = System.currentTimeMillis()
                     ),
                     statusMessage = buildString {
-                        append("Cena 3D '${newObj.name}' (${sceneData.totalTriangles} triângulos")
-                        if (sceneData.hasBones) {
-                            append(" • ${sceneData.bones.size} ossos")
+                        if (createdObjects.size > 1) {
+                            append("${createdObjects.size} objetos do pacote '${primaryObj.name}' importados!")
+                        } else {
+                            append("Cena 3D '${primaryObj.name}' (${sceneData.totalTriangles} triângulos")
+                            if (sceneData.hasBones) append(" • ${sceneData.bones.size} ossos")
+                            if (sceneData.hasAnimations) append(" • ${sceneData.animData?.clips?.size ?: 1} anim.")
+                            append(") importada!")
                         }
-                        if (sceneData.hasAnimations) {
-                            append(" • ${sceneData.animData?.clips?.size ?: 1} anim.")
-                        }
-                        append(") importada!")
                     }
                 )
             }
@@ -7994,11 +8127,11 @@ class KodanimaViewModel : ViewModel() {
             if (_uiState.value.multiplayerRole != com.example.model.MultiplayerRole.NONE) {
                 withContext(KodanimaDispatchers.networkIo) {
                     runCatching {
-                        val f = java.io.File(assetPath)
+                        val f = java.io.File(primaryRecord.assetPath)
                         if (f.exists() && f.length() in 1L..(6L * 1024L * 1024L)) {
                             multiplayerEngine.sendScene3DAsset(
                                 senderId = _uiState.value.userAccount.id,
-                                objectId = newObj.id,
+                                objectId = primaryObj.id,
                                 fileName = f.name,
                                 rawBytes = f.readBytes()
                             )

@@ -170,10 +170,10 @@ fun AnimationEditorScreen(
     }
 
     val scene3DPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            viewModel.import3DSceneFromUri(context, uri)
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            viewModel.importMultiple3DScenesFromUris(context, uris)
         }
     }
 

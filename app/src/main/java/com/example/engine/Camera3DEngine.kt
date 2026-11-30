@@ -1571,6 +1571,8 @@ object Camera3DEngine {
                 val camera = scratch.camera
                 val camMatrix = scratch.camMatrix
 
+                val camLocZ = (-8f * fovFactor).coerceIn(-30f, -2.5f)
+                val minSafePlaneZ = camLocZ * -72f * 0.72f
                 try {
                     // Canvas Background Paper Plane as backmost 3D plane (unless transparent or show3DInCanvas)
                     if (!background.show3DInCanvas && background.style != CanvasBackgroundStyle.TRANSPARENTE) {
@@ -1578,9 +1580,9 @@ object Camera3DEngine {
                         KodanimaGraphicsEngine.drawProjectBackgroundToCanvas(
                             bgCanvas, projectWidth.toFloat(), projectHeight.toFloat(), background, drawSkyWhenTransparent = false
                         )
-                        val bgZ = (midLayer + 1f) * kf.depthSeparation
+                        val bgZ = ((midLayer + 1f) * kf.depthSeparation).coerceAtLeast(-minSafePlaneZ)
                         camera.save()
-                        camera.setLocation(0f, 0f, (-8f * fovFactor).coerceIn(-30f, -2.5f))
+                        camera.setLocation(0f, 0f, camLocZ)
                         camera.translate(0f, 0f, bgZ)
                         camera.rotateX(kf.pitchX)
                         camera.rotateY(-kf.yawY)
@@ -1608,11 +1610,17 @@ object Camera3DEngine {
                         if (!layer.isVisible || layer.opacity <= 0f || layerTf.opacity <= 0.01f) continue
                         val lc = Canvas(layerBmp)
                         lc.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-                        KodanimaGraphicsEngine.drawLayerToCanvas(layer, lc, projectWidth, projectHeight)
+                        KodanimaGraphicsEngine.drawLayerToCanvas(
+                            layer = layer,
+                            canvas = lc,
+                            targetWidth = projectWidth,
+                            targetHeight = projectHeight,
+                            allowOutOfBounds = false
+                        )
 
-                        val zDepth = (midLayer - idx) * kf.depthSeparation + layerTf.z
+                        val zDepth = ((midLayer - idx) * kf.depthSeparation + layerTf.z).coerceAtLeast(-minSafePlaneZ)
                         camera.save()
-                        camera.setLocation(0f, 0f, (-8f * fovFactor).coerceIn(-30f, -2.5f))
+                        camera.setLocation(0f, 0f, camLocZ)
                         camera.translate(0f, 0f, zDepth)
                         camera.rotateX(kf.pitchX + layerTf.rotX)
                         camera.rotateY(-kf.yawY + layerTf.rotY)

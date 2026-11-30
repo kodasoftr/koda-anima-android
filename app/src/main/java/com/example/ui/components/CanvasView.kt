@@ -91,6 +91,7 @@ import com.example.engine.KodanimaDispatchers
 import com.example.engine.KodanimaGraphicsEngine
 import com.example.engine.MediaAssetManager
 import com.example.engine.NativeGL3DEngine
+import com.example.engine.NativeRustBridge
 import com.example.engine.PredictiveViewportTracker
 import com.example.engine.Studio3DPaintEngine
 import com.example.engine.ProjectedObjectBounds
@@ -98,6 +99,9 @@ import com.example.engine.SelectionGeometryHelper
 import com.example.engine.TilePlan
 import com.example.engine.TileSliceSpec
 import com.example.engine.TimelineTrackEngine
+import com.example.engine.UnifiedLayerSurface
+import com.example.engine.UnifiedLayerWorldBounds
+import com.example.engine.UnifiedRenderEngine
 import com.example.model.AnimationProject
 import com.example.model.BezierNode
 import com.example.model.Camera3DKeyframe
@@ -177,11 +181,8 @@ private class CanvasBitmapCache {
     var activeStrokeCanvas: AndroidCanvas? = null
     var lastRenderedStrokeIdx: Int = 0
 
-    // Per-layer cached transparent bitmaps for real 3D Stage viewport
-    val stage3DLayerBitmaps: MutableMap<String, Bitmap> = mutableMapOf()
-    val stage3DLayerKeys: MutableMap<String, LayerSliceCacheKey> = mutableMapOf()
-    val stage3DOffCanvasBitmaps: MutableMap<String, Bitmap> = mutableMapOf()
-    val stage3DOffCanvasKeys: MutableMap<String, LayerSliceCacheKey> = mutableMapOf()
+    // Unified 2D + 3D layer surface engine (single canonical bitmap per layer — zero duplicate maps or ghosting)
+    val unifiedEngine: UnifiedRenderEngine = UnifiedRenderEngine()
     val stage3DObjectEntries: MutableMap<String, Stage3DObjectCacheEntry> = mutableMapOf()
     var stage3DBgBitmap: Bitmap? = null
     var stage3DBgKey: Any? = null
@@ -326,12 +327,7 @@ private class CanvasBitmapCache {
     }
 
     fun releaseStage3D() {
-        stage3DLayerBitmaps.values.forEach { KodanimaBitmapPool.release(it) }
-        stage3DLayerBitmaps.clear()
-        stage3DLayerKeys.clear()
-        stage3DOffCanvasBitmaps.values.forEach { KodanimaBitmapPool.release(it) }
-        stage3DOffCanvasBitmaps.clear()
-        stage3DOffCanvasKeys.clear()
+        unifiedEngine.releaseAll()
         stage3DObjectEntries.values.forEach { KodanimaBitmapPool.release(it.bitmap) }
         stage3DObjectEntries.clear()
         KodanimaBitmapPool.release(stage3DBgBitmap)
@@ -517,6 +513,11 @@ private class CanvasOverlayScratch {
     val srcCopyPaint = AndroidPaint().apply {
         xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC)
     }
+    val paperShadowPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        style = AndroidPaint.Style.FILL
+        color = AndroidColor.argb(64, 0, 0, 0)
+    }
+    val paperMatrixScratch = AndroidMatrix()
     val pixelGridPaint = AndroidPaint().apply {
         color = 0x3A7A869E
         style = AndroidPaint.Style.STROKE
@@ -1030,69 +1031,15 @@ fun CanvasView(
             }
 
             val validLayerIds = combinedLayers.map { it.id }.toSet()
-            val staleIds = cacheHolder.stage3DLayerBitmaps.keys.filter { it !in validLayerIds }
-            staleIds.forEach { staleId ->
-                KodanimaBitmapPool.release(cacheHolder.stage3DLayerBitmaps.remove(staleId))
-                cacheHolder.stage3DLayerKeys.remove(staleId)
-                KodanimaBitmapPool.release(cacheHolder.stage3DOffCanvasBitmaps.remove(staleId))
-                cacheHolder.stage3DOffCanvasKeys.remove(staleId)
-            }
-
-            val projWf = project.resolution.width.toFloat()
-            val projHf = project.resolution.height.toFloat()
-            val offW = (cacheW * 2).coerceAtLeast(2)
-            val offH = (cacheH * 2).coerceAtLeast(2)
-
+            cacheHolder.unifiedEngine.pruneExcept(validLayerIds)
             for (layer in combinedLayers) {
-                val lKey = LayerSliceCacheKey(listOf(layer), cacheW, cacheH, densityMult)
-                val existing = cacheHolder.stage3DLayerBitmaps[layer.id]
-                if (existing == null || existing.isRecycled || cacheHolder.stage3DLayerKeys[layer.id] != lKey) {
-                    val bmp = if (existing != null && !existing.isRecycled && existing.width == cacheW && existing.height == cacheH) {
-                        existing.also { it.eraseColor(AndroidColor.TRANSPARENT) }
-                    } else {
-                        KodanimaBitmapPool.release(existing)
-                        KodanimaBitmapPool.acquire(cacheW, cacheH, Bitmap.Config.ARGB_8888, AndroidColor.TRANSPARENT)
-                    }
-                    if (layer.isVisible && layer.opacity > 0f) {
-                        val c = AndroidCanvas(bmp)
-                        c.scale(cacheScale, cacheScale)
-                        KodanimaGraphicsEngine.drawLayerToCanvas(
-                            layer, c, project.resolution.width, project.resolution.height,
-                            1.0f, null, null, null, densityMult
-                        )
-                    }
-                    cacheHolder.stage3DLayerBitmaps[layer.id] = bmp
-                    cacheHolder.stage3DLayerKeys[layer.id] = lKey
-                }
-
-                // Detect off-canvas artwork beyond defined project resolution without expanding the main layer card
-                val hasOffCanvas = layer.isVisible && layer.opacity > 0f && layer.strokes.any { st ->
-                    st.points.isNotEmpty() && (st.minX < -2f || st.minY < -2f || st.maxX > projWf + 2f || st.maxY > projHf + 2f)
-                }
-                if (!hasOffCanvas) {
-                    cacheHolder.stage3DOffCanvasBitmaps.remove(layer.id)?.let { KodanimaBitmapPool.release(it) }
-                    cacheHolder.stage3DOffCanvasKeys.remove(layer.id)
-                } else {
-                    val offKey = LayerSliceCacheKey(listOf(layer), offW, offH, densityMult)
-                    val existingOff = cacheHolder.stage3DOffCanvasBitmaps[layer.id]
-                    if (existingOff == null || existingOff.isRecycled || cacheHolder.stage3DOffCanvasKeys[layer.id] != offKey) {
-                        val offBmp = if (existingOff != null && !existingOff.isRecycled && existingOff.width == offW && existingOff.height == offH) {
-                            existingOff.also { it.eraseColor(AndroidColor.TRANSPARENT) }
-                        } else {
-                            KodanimaBitmapPool.release(existingOff)
-                            KodanimaBitmapPool.acquire(offW, offH, Bitmap.Config.ARGB_8888, AndroidColor.TRANSPARENT)
-                        }
-                        val oc = AndroidCanvas(offBmp)
-                        oc.translate(cacheW * 0.5f, cacheH * 0.5f)
-                        oc.scale(cacheScale, cacheScale)
-                        KodanimaGraphicsEngine.drawLayerToCanvas(
-                            layer, oc, project.resolution.width, project.resolution.height,
-                            1.0f, null, null, null, densityMult, allowOutOfBounds = true
-                        )
-                        cacheHolder.stage3DOffCanvasBitmaps[layer.id] = offBmp
-                        cacheHolder.stage3DOffCanvasKeys[layer.id] = offKey
-                    }
-                }
+                cacheHolder.unifiedEngine.acquireOrUpdateLayerSurface(
+                    layer = layer,
+                    projWidth = project.resolution.width,
+                    projHeight = project.resolution.height,
+                    cacheScale = cacheScale,
+                    densityMult = densityMult
+                )
             }
 
             // Live Camera POV preview bitmap when viewing through the 3D camera lens
@@ -1392,6 +1339,7 @@ fun CanvasView(
             currentTimelineTick,
             onionSkinEnabled,
             project.onionSkin,
+            project.frames,
             project.resolution,
             densityMult
         ) {
@@ -1502,7 +1450,34 @@ fun CanvasView(
             }
         }
 
+        var prevOnionHash by remember { mutableIntStateOf(onionSlicesData.contentHash) }
+        var curSeenOnionHash by remember { mutableIntStateOf(onionSlicesData.contentHash) }
+        var prevBelowHash by remember { mutableIntStateOf(belowSpec.contentHash) }
+        var curSeenBelowHash by remember { mutableIntStateOf(belowSpec.contentHash) }
+        var prevClipBaseHash by remember { mutableIntStateOf(clipBaseSpec?.contentHash ?: 0) }
+        var curSeenClipBaseHash by remember { mutableIntStateOf(clipBaseSpec?.contentHash ?: 0) }
+        var prevAboveHash by remember { mutableIntStateOf(aboveSimpleSpec?.contentHash ?: 0) }
+        var curSeenAboveHash by remember { mutableIntStateOf(aboveSimpleSpec?.contentHash ?: 0) }
+
         SideEffect {
+            if (onionSlicesData.contentHash != curSeenOnionHash) {
+                prevOnionHash = curSeenOnionHash
+                curSeenOnionHash = onionSlicesData.contentHash
+            }
+            if (belowSpec.contentHash != curSeenBelowHash) {
+                prevBelowHash = curSeenBelowHash
+                curSeenBelowHash = belowSpec.contentHash
+            }
+            val cbHash = clipBaseSpec?.contentHash ?: 0
+            if (cbHash != curSeenClipBaseHash) {
+                prevClipBaseHash = curSeenClipBaseHash
+                curSeenClipBaseHash = cbHash
+            }
+            val abHash = aboveSimpleSpec?.contentHash ?: 0
+            if (abHash != curSeenAboveHash) {
+                prevAboveHash = curSeenAboveHash
+                curSeenAboveHash = abHash
+            }
             latestTileSlicesRef.set(allTileSlices)
             val fb = optimisticActiveFallbackRef.get()
             if (fb != null) {
@@ -1543,7 +1518,7 @@ fun CanvasView(
         LaunchedEffect(Unit) {
             for (ignored in tileBuildTrigger) {
                 var pass = 0
-                while (pass < 32) {
+                while (pass < 16) {
                     val plan = latestTilePlanRef.get() ?: break
                     val slices = latestTileSlicesRef.get()
                     if (slices.isEmpty()) break
@@ -1551,7 +1526,7 @@ fun CanvasView(
                         tileEngine.ensureTilesForPlan(
                             plan = plan,
                             slices = slices,
-                            maxTilesPerPass = 8,
+                            maxTilesPerPass = 48,
                             onBatchReady = null
                         )
                     }
@@ -1560,7 +1535,7 @@ fun CanvasView(
                     }
                     val latestPlan = latestTilePlanRef.get() ?: plan
                     val latestSlices = latestTileSlicesRef.get()
-                    if (built < 8 && !tileEngine.hasMissingTiles(latestPlan, latestSlices)) break
+                    if (built < 48 && !tileEngine.hasMissingTiles(latestPlan, latestSlices)) break
                     pass++
                 }
             }
@@ -1814,6 +1789,23 @@ fun CanvasView(
             projToScreenMatrix.postRotate(liveTf.rotation)
             projToScreenMatrix.postTranslate(liveEnv.halfContainerW + liveTf.panX, liveEnv.halfContainerH + liveTf.panY)
             projToScreenMatrix.invert(screenToProjMatrix)
+        }
+
+        fun refreshTilePlanFromLiveTransform(triggerBuild: Boolean = true) {
+            syncProjectionMatrices()
+            val spp = (liveEnv.boxW / liveEnv.projWidth.coerceAtLeast(1f)) * liveTf.zoom.coerceAtLeast(0.05f)
+            tileEngine.computeTilePlan(
+                projToScreenMatrix = projToScreenMatrix,
+                containerWidth = liveEnv.containerWidth,
+                containerHeight = liveEnv.containerHeight,
+                screenPxPerProjPx = spp,
+                pruneOnZoomIn = true
+            )?.let { plan ->
+                latestTilePlanRef.set(plan)
+                if (triggerBuild && tileEngine.hasMissingTiles(plan, latestTileSlicesRef.get())) {
+                    tileBuildTrigger.trySend(Unit)
+                }
+            }
         }
 
         fun screenToProjectCoords(screenX: Float, screenY: Float): Offset {
@@ -2261,6 +2253,7 @@ fun CanvasView(
                                                 liveTf.panY += compensatedPanY
                                                 liveTf.rotation += angleDiff
                                                 tileEngine.recordTransformDelta(compensatedPanX, compensatedPanY, effZoomFactor)
+                                                refreshTilePlanFromLiveTransform(triggerBuild = true)
                                                 curOnTransformChange(effZoomFactor, compensatedPanX, compensatedPanY, angleDiff)
                                             }
                                         }
@@ -2833,6 +2826,7 @@ fun CanvasView(
                                     liveTf.panX += dx
                                     liveTf.panY += dy
                                     tileEngine.recordTransformDelta(dx, dy, 1f)
+                                    refreshTilePlanFromLiveTransform(triggerBuild = true)
                                     curOnTransformChange(1.0f, dx, dy, 0f)
                                     lastMiddlePanPos = Offset(motionEvent.x, motionEvent.y)
                                     return@pointerInteropFilter true
@@ -2843,6 +2837,7 @@ fun CanvasView(
                                     liveTf.panX += dx
                                     liveTf.panY += dy
                                     tileEngine.recordTransformDelta(dx, dy, 1f)
+                                    refreshTilePlanFromLiveTransform(triggerBuild = true)
                                     curOnTransformChange(1.0f, dx, dy, 0f)
                                     lastCamCanvasPanPos = Offset(motionEvent.x, motionEvent.y)
                                     return@pointerInteropFilter true
@@ -3240,6 +3235,7 @@ fun CanvasView(
                                         liveTf.panX += compX
                                         liveTf.panY += compY
                                         tileEngine.recordTransformDelta(compX, compY, effFactor)
+                                        refreshTilePlanFromLiveTransform(triggerBuild = true)
                                         curOnTransformChange(effFactor, compX, compY, 0f)
                                         return@pointerInteropFilter true
                                     }
@@ -3278,6 +3274,7 @@ fun CanvasView(
                             scratch = overlayScratch
                         )
                     } else {
+                        cacheHolder.unifiedEngine.drainQuarantineOnUiThread()
                         drawInteractive3DStageViewport(
                             nativeCanvas = nativeCanvas,
                             canvasW = size.width,
@@ -3290,8 +3287,7 @@ fun CanvasView(
                             bgSettings = project.canvasBackground,
                             bgBitmap = cacheHolder.stage3DBgBitmap,
                             layers = combinedLayers,
-                            layerBitmaps = cacheHolder.stage3DLayerBitmaps,
-                            offCanvasLayerBitmaps = cacheHolder.stage3DOffCanvasBitmaps,
+                            unifiedLayerEntries = cacheHolder.unifiedEngine.snapshotSurfaces(),
                             objectEntries = cacheHolder.stage3DObjectEntries,
                             view3DYaw = view3DYaw,
                             view3DPitch = view3DPitch,
@@ -3339,25 +3335,24 @@ fun CanvasView(
                     }
                 }
 
-                // Layer 0: Paper sheet backdrop (shadow, paper tint/texture/3D backdrop & synced video reference)
-                Box(
-                    modifier = Modifier
-                        .graphicsLayer {
-                            translationX = panX
-                            translationY = panY
-                            scaleX = if (mirrorHorizontal) -zoom else zoom
-                            scaleY = zoom
-                            this.rotationZ = rotation
-                        }
-                        .size(
-                            width = with(density) { boxWidthPx.toDp() },
-                            height = with(density) { boxHeightPx.toDp() }
-                        )
-                        .shadow(if (isCameraModeActive) 6.dp else 16.dp, RectangleShape)
-                        .clip(RectangleShape)
-                        .background(Color.Transparent)
-                ) {
-                    if (referenceImage.isVisible && !referenceImage.renderAboveCanvas) {
+                // Optional floating reference surface placed below canvas when enabled
+                if (referenceImage.isVisible && !referenceImage.renderAboveCanvas) {
+                    Box(
+                        modifier = Modifier
+                            .graphicsLayer {
+                                translationX = panX
+                                translationY = panY
+                                scaleX = if (mirrorHorizontal) -zoom else zoom
+                                scaleY = zoom
+                                this.rotationZ = rotation
+                            }
+                            .size(
+                                width = with(density) { boxWidthPx.toDp() },
+                                height = with(density) { boxHeightPx.toDp() }
+                            )
+                            .clip(RectangleShape)
+                            .background(Color.Transparent)
+                    ) {
                         FloatingReferenceImageSurface(
                             refState = referenceImage,
                             theme = theme,
@@ -3366,82 +3361,9 @@ fun CanvasView(
                             }
                         )
                     }
-
-                    Canvas(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .testTag("drawing_canvas_paper")
-                    ) {
-                        val trigger = activeStrokeVersion
-                        val nativeCanvas = drawContext.canvas.nativeCanvas
-                        val screenPxPerProjPx = (size.width / projWidth) * zoom
-                        overlayScratch.bitmapPaint.isFilterBitmap = screenPxPerProjPx < 4.0f
-                        overlayScratch.dstRectF.set(0f, 0f, size.width, size.height)
-
-                        val isBgTransparent = project.canvasBackground.style == CanvasBackgroundStyle.TRANSPARENTE
-                        val show3DBg = project.canvasBackground.show3DInCanvas
-                        if (!effectiveFloatingRefBelow) {
-                            if (show3DBg) {
-                                val bg3DBmp = when (project.canvasBackground.canvas3DRenderMode) {
-                                    Canvas3DBackgroundRenderMode.STATIC_2D_CACHE -> cacheHolder.canvas3DBgStaticBitmap
-                                    Canvas3DBackgroundRenderMode.PRE_RENDER_ON_PLAY ->
-                                        cacheHolder.canvas3DBgPlayFrames[currentTimelineTick]
-                                            ?: cacheHolder.canvas3DBgStaticBitmap
-                                            ?: cacheHolder.canvas3DBgPlayFrames.values.lastOrNull()
-                                    Canvas3DBackgroundRenderMode.REALTIME_3D ->
-                                        cacheHolder.canvas3DBgRealtimeBitmap ?: cacheHolder.canvas3DBgStaticBitmap
-                                }
-                                if (bg3DBmp != null && !bg3DBmp.isRecycled && bg3DBmp.width > 0 && bg3DBmp.height > 0) {
-                                    overlayScratch.srcRect.set(0, 0, bg3DBmp.width, bg3DBmp.height)
-                                    nativeCanvas.drawBitmap(bg3DBmp, overlayScratch.srcRect, overlayScratch.dstRectF, overlayScratch.bitmapPaint)
-                                } else {
-                                    KodanimaGraphicsEngine.drawSkyBackdropToCanvas(
-                                        nativeCanvas, size.width, size.height, project.canvasBackground
-                                    )
-                                }
-                            } else if (isBgTransparent) {
-                                if (!isCameraModeActive && !camSettings.isEnabled) {
-                                    drawTransparencyCheckerboard(nativeCanvas, size.width, size.height, density.density, overlayScratch)
-                                }
-                            } else {
-                                KodanimaGraphicsEngine.drawProjectBackgroundToCanvas(
-                                    canvas = nativeCanvas,
-                                    width = size.width,
-                                    height = size.height,
-                                    bgSettings = project.canvasBackground,
-                                    drawSkyWhenTransparent = false
-                                )
-                            }
-                        }
-
-                        // Video / GIF Reference Layer synchronized to current frame / scrub timestamp
-                        val vBmp = videoFrameBitmap
-                        if (videoAsset != null && vBmp != null && !vBmp.isRecycled && vBmp.width > 0 && vBmp.height > 0) {
-                            val scaleFactor = (videoAsset.scalePercent / 100.0).toFloat().coerceIn(0.1f, 5f)
-                            val fitScale = min(size.width / vBmp.width.toFloat(), size.height / vBmp.height.toFloat())
-                            val drawW = vBmp.width * fitScale * scaleFactor
-                            val drawH = vBmp.height * fitScale * scaleFactor
-                            val cx = size.width * 0.5f + videoAsset.offsetX.toFloat() * (size.width / projWidth)
-                            val cy = size.height * 0.5f + videoAsset.offsetY.toFloat() * (size.height / projHeight)
-
-                            nativeCanvas.save()
-                            nativeCanvas.translate(cx, cy)
-                            if (videoAsset.rotationDegrees != 0.0) {
-                                nativeCanvas.rotate(videoAsset.rotationDegrees.toFloat())
-                            }
-                            overlayScratch.srcRect.set(0, 0, vBmp.width, vBmp.height)
-                            overlayScratch.dstRectF.set(-drawW * 0.5f, -drawH * 0.5f, drawW * 0.5f, drawH * 0.5f)
-                            overlayScratch.videoBitmapPaint.alpha =
-                                ((videoAsset.opacityPercent.coerceIn(0, 100) / 100f) * 255f).roundToInt()
-                            nativeCanvas.drawBitmap(vBmp, overlayScratch.srcRect, overlayScratch.dstRectF, overlayScratch.videoBitmapPaint)
-                            nativeCanvas.restore()
-                        }
-                        @Suppress("UNUSED_EXPRESSION")
-                        trigger
-                    }
                 }
 
-                // Layer 1: GPU-Accelerated World-Space Tile Compositing (RenderNode DisplayLists + Predictive Pan + Zoom Culling)
+                // Layer 1: Unified Paper Sheet + GPU-Accelerated World-Space Tile Compositing (0-frame desync!)
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
@@ -3458,23 +3380,93 @@ fun CanvasView(
                         postRotate(rotation)
                         postTranslate(halfContainerW + panX, halfContainerH + panY)
                     }
+                    val paperToScreen = overlayScratch.paperMatrixScratch.apply {
+                        reset()
+                        postTranslate(-boxW * 0.5f, -boxH * 0.5f)
+                        postScale(if (mirrorHorizontal) -safeZ else safeZ, safeZ)
+                        postRotate(rotation)
+                        postTranslate(halfContainerW + panX, halfContainerH + panY)
+                    }
                     val screenPxPerProjPx = (boxW / projWidth) * safeZ
                     overlayScratch.bitmapPaint.isFilterBitmap = screenPxPerProjPx < 4.0f
+
+                    val isBgTransparent = project.canvasBackground.style == CanvasBackgroundStyle.TRANSPARENTE
+                    val show3DBg = project.canvasBackground.show3DInCanvas
+
+                    // Draw Paper Backdrop & Synced Video under exact live paperToScreen matrix (eliminates 1-frame Paper vs Stroke desync)
+                    nativeCanvas.save()
+                    nativeCanvas.concat(paperToScreen)
+                    val shadowOff = (if (isCameraModeActive) 3f else 7f) * density.density / safeZ
+                    overlayScratch.paperShadowPaint.color = AndroidColor.argb(36, 0, 0, 0)
+                    nativeCanvas.drawRect(-shadowOff * 0.35f, shadowOff * 0.35f, boxW + shadowOff * 0.7f, boxH + shadowOff, overlayScratch.paperShadowPaint)
+                    overlayScratch.paperShadowPaint.color = AndroidColor.argb(56, 0, 0, 0)
+                    nativeCanvas.drawRect(-shadowOff * 0.12f, shadowOff * 0.15f, boxW + shadowOff * 0.35f, boxH + shadowOff * 0.5f, overlayScratch.paperShadowPaint)
+                    nativeCanvas.clipRect(0f, 0f, boxW, boxH)
+                    overlayScratch.dstRectF.set(0f, 0f, boxW, boxH)
+                    if (!effectiveFloatingRefBelow) {
+                        if (show3DBg) {
+                            val bg3DBmp = when (project.canvasBackground.canvas3DRenderMode) {
+                                Canvas3DBackgroundRenderMode.STATIC_2D_CACHE -> cacheHolder.canvas3DBgStaticBitmap
+                                Canvas3DBackgroundRenderMode.PRE_RENDER_ON_PLAY ->
+                                    cacheHolder.canvas3DBgPlayFrames[currentTimelineTick]
+                                        ?: cacheHolder.canvas3DBgStaticBitmap
+                                        ?: cacheHolder.canvas3DBgPlayFrames.values.lastOrNull()
+                                Canvas3DBackgroundRenderMode.REALTIME_3D ->
+                                    cacheHolder.canvas3DBgRealtimeBitmap ?: cacheHolder.canvas3DBgStaticBitmap
+                            }
+                            if (bg3DBmp != null && !bg3DBmp.isRecycled && bg3DBmp.width > 0 && bg3DBmp.height > 0) {
+                                overlayScratch.srcRect.set(0, 0, bg3DBmp.width, bg3DBmp.height)
+                                nativeCanvas.drawBitmap(bg3DBmp, overlayScratch.srcRect, overlayScratch.dstRectF, overlayScratch.bitmapPaint)
+                            } else {
+                                KodanimaGraphicsEngine.drawSkyBackdropToCanvas(
+                                    nativeCanvas, boxW, boxH, project.canvasBackground
+                                )
+                            }
+                        } else if (isBgTransparent) {
+                            if (!isCameraModeActive && !camSettings.isEnabled) {
+                                drawTransparencyCheckerboard(nativeCanvas, boxW, boxH, density.density, overlayScratch)
+                            }
+                        } else {
+                            KodanimaGraphicsEngine.drawProjectBackgroundToCanvas(
+                                canvas = nativeCanvas,
+                                width = boxW,
+                                height = boxH,
+                                bgSettings = project.canvasBackground,
+                                drawSkyWhenTransparent = false
+                            )
+                        }
+                    }
+                    val vBmp = videoFrameBitmap
+                    if (videoAsset != null && vBmp != null && !vBmp.isRecycled && vBmp.width > 0 && vBmp.height > 0) {
+                        val scaleFactor = (videoAsset.scalePercent / 100.0).toFloat().coerceIn(0.1f, 5f)
+                        val fitScale = min(boxW / vBmp.width.toFloat(), boxH / vBmp.height.toFloat())
+                        val drawW = vBmp.width * fitScale * scaleFactor
+                        val drawH = vBmp.height * fitScale * scaleFactor
+                        val vCx = boxW * 0.5f + videoAsset.offsetX.toFloat() * (boxW / projWidth)
+                        val vCy = boxH * 0.5f + videoAsset.offsetY.toFloat() * (boxH / projHeight)
+                        nativeCanvas.save()
+                        nativeCanvas.translate(vCx, vCy)
+                        if (videoAsset.rotationDegrees != 0.0) {
+                            nativeCanvas.rotate(videoAsset.rotationDegrees.toFloat())
+                        }
+                        overlayScratch.srcRect.set(0, 0, vBmp.width, vBmp.height)
+                        overlayScratch.dstRectF.set(-drawW * 0.5f, -drawH * 0.5f, drawW * 0.5f, drawH * 0.5f)
+                        overlayScratch.videoBitmapPaint.alpha =
+                            ((videoAsset.opacityPercent.coerceIn(0, 100) / 100f) * 255f).roundToInt()
+                        nativeCanvas.drawBitmap(vBmp, overlayScratch.srcRect, overlayScratch.dstRectF, overlayScratch.videoBitmapPaint)
+                        nativeCanvas.restore()
+                    }
+                    nativeCanvas.restore()
+
+                    // Read-only tile plan lookup inside DrawScope (no tile cache mutation or side-effect channels!)
                     val livePlan = tileEngine.computeTilePlan(
                         projToScreenMatrix = liveMat,
                         containerWidth = size.width,
                         containerHeight = size.height,
-                        screenPxPerProjPx = screenPxPerProjPx
-                    )
-                    if (livePlan != null) {
-                        latestTilePlanRef.set(livePlan)
-                        if (tileEngine.hasMissingTiles(livePlan, latestTileSlicesRef.get())) {
-                            tileBuildTrigger.trySend(Unit)
-                        }
-                    }
+                        screenPxPerProjPx = screenPxPerProjPx,
+                        pruneOnZoomIn = false
+                    ) ?: latestTilePlanRef.get()
 
-                    val isBgTransparent = project.canvasBackground.style == CanvasBackgroundStyle.TRANSPARENTE
-                    val show3DBg = project.canvasBackground.show3DInCanvas
                     val activeIsClip = activeLayerObj?.isClippingMask == true
                     val activeBlend = activeLayerObj?.blendEffect ?: LayerBlendEffect.NORMAL
                     val needsLayerStackBlend = activeIsClip ||
@@ -3493,7 +3485,8 @@ fun CanvasView(
                                 liveProjToScreen = liveMat,
                                 plan = livePlan,
                                 sliceTag = "onion",
-                                contentHash = onionSlicesData.contentHash
+                                contentHash = onionSlicesData.contentHash,
+                                fallbackContentHash = prevOnionHash
                             )
                         }
                         if (belowSpec.layers.isNotEmpty()) {
@@ -3502,7 +3495,8 @@ fun CanvasView(
                                 liveProjToScreen = liveMat,
                                 plan = livePlan,
                                 sliceTag = "below",
-                                contentHash = belowSpec.contentHash
+                                contentHash = belowSpec.contentHash,
+                                fallbackContentHash = prevBelowHash
                             )
                         }
                     }
@@ -3644,6 +3638,7 @@ fun CanvasView(
                                     plan = livePlan,
                                     sliceTag = "clipBase",
                                     contentHash = clipBaseSpec.contentHash,
+                                    fallbackContentHash = prevClipBaseHash,
                                     paintOverride = overlayScratch.clipDstInPaint
                                 )
                                 nativeCanvas.restoreToCount(sc)
@@ -3659,7 +3654,8 @@ fun CanvasView(
                                 liveProjToScreen = liveMat,
                                 plan = livePlan,
                                 sliceTag = "above",
-                                contentHash = aboveSimpleSpec.contentHash
+                                contentHash = aboveSimpleSpec.contentHash,
+                                fallbackContentHash = prevAboveHash
                             )
                         } else if (aboveNeedsAdvanced) {
                             var lastNonClippedSpec: TileSliceSpec.LayersSlice? = when {
@@ -4923,7 +4919,7 @@ private fun drawGridRulerCanvas(
     nativeCanvas.restore()
 }
 
-private data class Projected3DPt(val x: Float, val y: Float, val zDepth: Float)
+internal data class Projected3DPt(val x: Float, val y: Float, val zDepth: Float)
 
 private fun projectPoint3D(
     wx: Float,
@@ -5152,17 +5148,136 @@ internal fun computeStage3DZPositions(
     )
 }
 
-private data class Stage3DPlaneItem(
+internal fun computeUnifiedLayerWorldBounds(
+    layer: Layer,
+    projW: Float,
+    projH: Float
+): UnifiedLayerWorldBounds {
+    return UnifiedRenderEngine.computeUnifiedLayerWorldBounds(layer, projW, projH)
+}
+
+internal data class Stage3DPlaneItem(
+    val layerId: String?,
     val zOrder: Float,
     val label: String?,
     val bitmap: Bitmap?,
     val opacity: Float,
     val isBackground: Boolean,
+    val hasOffCanvas: Boolean,
+    val worldQuadXyzuv: FloatArray,
+    val paperFrameQuadXyzuv: FloatArray?,
     val pTL: Projected3DPt,
     val pTR: Projected3DPt,
     val pBR: Projected3DPt,
     val pBL: Projected3DPt
 )
+
+internal fun buildUnifiedStage3DLayerPlanes(
+    layers: List<Layer>,
+    cardW: Float,
+    cardH: Float,
+    projWidth: Float,
+    projHeight: Float,
+    stageProjScale: Float,
+    zLayout: Stage3DZPositions,
+    camSettings: Camera3DSettings,
+    tickFloat: Float,
+    cosY: Float,
+    sinY: Float,
+    cosP: Float,
+    sinP: Float,
+    focal: Float,
+    vpCx: Float,
+    vpCy: Float,
+    unifiedLayerEntries: Map<String, UnifiedLayerSurface>,
+    stageSelection: StageSelection,
+    layerBoundsOut: MutableMap<String, RectF>,
+    onSelectedCenter: (Triple<Float, Float, Float>) -> Unit
+): List<Stage3DPlaneItem> {
+    val result = ArrayList<Stage3DPlaneItem>(layers.size)
+    val safeProjW = projWidth.coerceAtLeast(1f)
+    val safeProjH = projHeight.coerceAtLeast(1f)
+
+    layers.forEachIndexed { idx, layer ->
+        if (!layer.isVisible || layer.opacity <= 0f) return@forEachIndexed
+        val lTf = Camera3DEngine.evaluateLayerTransformAtTick(
+            camSettings.layerTransformTracks,
+            layer.id,
+            tickFloat,
+            camSettings.autoInterpolate
+        )
+        val lOffX = lTf.x * stageProjScale
+        val lOffY = lTf.y * stageProjScale
+        val wz = zLayout.layerZs[idx] + lTf.z * stageProjScale
+        val lw = cardW * lTf.scaleX
+        val lh = cardH * lTf.scaleY
+
+        val entry = unifiedLayerEntries[layer.id]
+        val bounds = if (entry != null) {
+            UnifiedLayerWorldBounds(
+                minX = entry.worldMinX,
+                minY = entry.worldMinY,
+                maxX = entry.worldMinX + entry.worldWidth,
+                maxY = entry.worldMinY + entry.worldHeight,
+                hasOffCanvas = entry.hasOffCanvas
+            )
+        } else {
+            UnifiedRenderEngine.computeUnifiedLayerWorldBounds(layer, safeProjW, safeProjH)
+        }
+
+        // Map [worldMinX..worldMaxX] linearly onto the unified 3D card space where [0..projW] -> [-lw..+lw]
+        val leftX = lOffX + ((bounds.minX / safeProjW) * 2f - 1f) * lw
+        val rightX = lOffX + ((bounds.maxX / safeProjW) * 2f - 1f) * lw
+        val topY = lOffY + ((bounds.minY / safeProjH) * 2f - 1f) * lh
+        val bottomY = lOffY + ((bounds.maxY / safeProjH) * 2f - 1f) * lh
+
+        val pTL = projectPoint3D(leftX, topY, wz, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
+        val pTR = projectPoint3D(rightX, topY, wz, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
+        val pBR = projectPoint3D(rightX, bottomY, wz, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
+        val pBL = projectPoint3D(leftX, bottomY, wz, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
+        val centerZ = (pTL.zDepth + pTR.zDepth + pBR.zDepth + pBL.zDepth) * 0.25f
+
+        val isSel = stageSelection.type == StageTargetType.LAYER && stageSelection.id == layer.id
+        if (isSel) onSelectedCenter(Triple(lOffX, lOffY, wz))
+        layerBoundsOut[layer.id] = RectF(
+            min(min(pTL.x, pTR.x), min(pBR.x, pBL.x)),
+            min(min(pTL.y, pTR.y), min(pBR.y, pBL.y)),
+            max(max(pTL.x, pTR.x), max(pBR.x, pBL.x)),
+            max(max(pTL.y, pTR.y), max(pBR.y, pBL.y))
+        )
+        val showLabel = isSel || idx == layers.lastIndex || layers.size <= 3
+        val worldQuad = floatArrayOf(
+            leftX, topY, wz, 0f, 0f,
+            rightX, topY, wz, 1f, 0f,
+            rightX, bottomY, wz, 1f, 1f,
+            leftX, bottomY, wz, 0f, 1f
+        )
+        val paperFrameQuad = if (bounds.hasOffCanvas) {
+            floatArrayOf(
+                lOffX - lw, lOffY - lh, wz, 0f, 0f,
+                lOffX + lw, lOffY - lh, wz, 1f, 0f,
+                lOffX + lw, lOffY + lh, wz, 1f, 1f,
+                lOffX - lw, lOffY + lh, wz, 0f, 1f
+            )
+        } else null
+
+        result.add(
+            Stage3DPlaneItem(
+                layerId = layer.id,
+                zOrder = centerZ,
+                label = if (showLabel) (if (isSel) "★ ${layer.name}" else layer.name) else null,
+                bitmap = entry?.bitmap,
+                opacity = (layer.opacity * lTf.opacity).coerceIn(0f, 1f),
+                isBackground = false,
+                hasOffCanvas = bounds.hasOffCanvas,
+                worldQuadXyzuv = worldQuad,
+                paperFrameQuadXyzuv = paperFrameQuad,
+                pTL = pTL, pTR = pTR, pBR = pBR, pBL = pBL
+            )
+        )
+    }
+    return result
+}
 
 private fun drawCameraPovStageViewport(
     nativeCanvas: AndroidCanvas,
@@ -5239,8 +5354,7 @@ private fun drawInteractive3DStageViewport(
     bgSettings: CanvasBackgroundSettings,
     bgBitmap: Bitmap?,
     layers: List<Layer>,
-    layerBitmaps: Map<String, Bitmap>,
-    offCanvasLayerBitmaps: Map<String, Bitmap>,
+    unifiedLayerEntries: Map<String, UnifiedLayerSurface>,
     objectEntries: Map<String, CanvasBitmapCache.Stage3DObjectCacheEntry>,
     view3DYaw: Float,
     view3DPitch: Float,
@@ -5279,6 +5393,7 @@ private fun drawInteractive3DStageViewport(
     val focal = max(canvasW, canvasH) * 0.85f * fovScale
     val vpCx = canvasW * 0.5f + view3DPanX
     val vpCy = canvasH * 0.50f + view3DPanY
+    val nearClipZ = max(48f, focal * 0.14f)
 
     // 2. Studio Floor 3D Perspective XZ Grid (optional visibility so final renders/previews stay clean)
     val floorY = min(canvasW, canvasH) * 0.25f * view3DZoom
@@ -5296,20 +5411,26 @@ private fun drawInteractive3DStageViewport(
             gridPaint.strokeWidth = if (i == 0) 1.6f * screenDensity else 0.9f * screenDensity
             val a1 = projectPoint3D(-gridHalf, floorY, pos, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
             val b1 = projectPoint3D(gridHalf, floorY, pos, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
-            nativeCanvas.drawLine(a1.x, a1.y, b1.x, b1.y, gridPaint)
+            if (focal + a1.zDepth >= nearClipZ && focal + b1.zDepth >= nearClipZ) {
+                nativeCanvas.drawLine(a1.x, a1.y, b1.x, b1.y, gridPaint)
+            }
 
             gridPaint.color = if (i == 0) AndroidColor.argb(190, 86, 189, 98) else AndroidColor.argb(minorAlpha, 210, 218, 232)
             gridPaint.strokeWidth = if (i == 0) 1.6f * screenDensity else 0.9f * screenDensity
             val a2 = projectPoint3D(pos, floorY, -gridHalf, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
             val b2 = projectPoint3D(pos, floorY, gridHalf, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
-            nativeCanvas.drawLine(a2.x, a2.y, b2.x, b2.y, gridPaint)
+            if (focal + a2.zDepth >= nearClipZ && focal + b2.zDepth >= nearClipZ) {
+                nativeCanvas.drawLine(a2.x, a2.y, b2.x, b2.y, gridPaint)
+            }
         }
         val originPt = projectPoint3D(0f, floorY, 0f, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
-        scratch.stageOriginPaint.strokeWidth = 1.4f * screenDensity
-        nativeCanvas.drawCircle(originPt.x, originPt.y, 4.5f * screenDensity, scratch.stageOriginPaint)
+        if (focal + originPt.zDepth >= nearClipZ) {
+            scratch.stageOriginPaint.strokeWidth = 1.4f * screenDensity
+            nativeCanvas.drawCircle(originPt.x, originPt.y, 4.5f * screenDensity, scratch.stageOriginPaint)
+        }
     }
 
-    // 3. Collect Background Plane (+Z) + Transparent Layer Planes (unified projection scale)
+    // 3. Collect Background Plane (+Z) + ONE Unified Plane per Visible Layer (zero dual off-canvas ghosts!)
     val cardW = min(canvasW, canvasH) * 0.28f * view3DZoom
     val cardH = cardW * (projHeight / projWidth.coerceAtLeast(1f)).coerceIn(0.42f, 1.55f)
     val stageProjScale = (2f * cardW) / projWidth.coerceAtLeast(1f)
@@ -5327,68 +5448,53 @@ private fun drawInteractive3DStageViewport(
         val pBR = projectPoint3D(cardW, cardH, bgZ, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
         val pBL = projectPoint3D(-cardW, cardH, bgZ, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
         val centerZ = (pTL.zDepth + pTR.zDepth + pBR.zDepth + pBL.zDepth) * 0.25f
-        planes.add(Stage3DPlaneItem(centerZ, "Fundo (${bgSettings.style.labelPt})", bgBitmap, 1f, true, pTL, pTR, pBR, pBL))
-    }
-
-    var selectedTargetCenter3D: Triple<Float, Float, Float>? = null
-
-    layers.forEachIndexed { idx, layer ->
-        if (!layer.isVisible || layer.opacity <= 0f) return@forEachIndexed
-        val lTf = Camera3DEngine.evaluateLayerTransformAtTick(
-            camSettings.layerTransformTracks,
-            layer.id,
-            tickFloat,
-            camSettings.autoInterpolate
+        val bgQuad = floatArrayOf(
+            -cardW, -cardH, bgZ, 0f, 0f,
+            cardW, -cardH, bgZ, 1f, 0f,
+            cardW, cardH, bgZ, 1f, 1f,
+            -cardW, cardH, bgZ, 0f, 1f
         )
-        val lOffX = lTf.x * stageProjScale
-        val lOffY = lTf.y * stageProjScale
-        val wz = zLayout.layerZs[idx] + lTf.z * stageProjScale
-        val lw = cardW * lTf.scaleX
-        val lh = cardH * lTf.scaleY
-        val pTL = projectPoint3D(lOffX - lw, lOffY - lh, wz, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
-        val pTR = projectPoint3D(lOffX + lw, lOffY - lh, wz, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
-        val pBR = projectPoint3D(lOffX + lw, lOffY + lh, wz, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
-        val pBL = projectPoint3D(lOffX - lw, lOffY + lh, wz, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
-        val centerZ = (pTL.zDepth + pTR.zDepth + pBR.zDepth + pBL.zDepth) * 0.25f
-        val isSel = stageSelection.type == StageTargetType.LAYER && stageSelection.id == layer.id
-        if (isSel) selectedTargetCenter3D = Triple(lOffX, lOffY, wz)
-        layerBoundsOut[layer.id] = RectF(
-            min(min(pTL.x, pTR.x), min(pBR.x, pBL.x)),
-            min(min(pTL.y, pTR.y), min(pBR.y, pBL.y)),
-            max(max(pTL.x, pTR.x), max(pBR.x, pBL.x)),
-            max(max(pTL.y, pTR.y), max(pBR.y, pBL.y))
-        )
-        val showLabel = isSel || idx == layers.lastIndex || layers.size <= 3
-        val offBmp = offCanvasLayerBitmaps[layer.id]
-        if (offBmp != null && !offBmp.isRecycled) {
-            val ow = lw * 2f
-            val oh = lh * 2f
-            val oTL = projectPoint3D(lOffX - ow, lOffY - oh, wz + 0.8f, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
-            val oTR = projectPoint3D(lOffX + ow, lOffY - oh, wz + 0.8f, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
-            val oBR = projectPoint3D(lOffX + ow, lOffY + oh, wz + 0.8f, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
-            val oBL = projectPoint3D(lOffX - ow, lOffY + oh, wz + 0.8f, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
-            planes.add(
-                Stage3DPlaneItem(
-                    zOrder = centerZ + 0.6f,
-                    label = "Fora do Canvas (${layer.name})",
-                    bitmap = offBmp,
-                    opacity = (layer.opacity * lTf.opacity * 0.92f).coerceIn(0f, 1f),
-                    isBackground = true,
-                    pTL = oTL, pTR = oTR, pBR = oBR, pBL = oBL
-                )
-            )
-        }
         planes.add(
             Stage3DPlaneItem(
+                layerId = null,
                 zOrder = centerZ,
-                label = if (showLabel) (if (isSel) "★ ${layer.name}" else layer.name) else null,
-                bitmap = layerBitmaps[layer.id],
-                opacity = (layer.opacity * lTf.opacity).coerceIn(0f, 1f),
-                isBackground = false,
+                label = "Fundo (${bgSettings.style.labelPt})",
+                bitmap = bgBitmap,
+                opacity = 1f,
+                isBackground = true,
+                hasOffCanvas = false,
+                worldQuadXyzuv = bgQuad,
+                paperFrameQuadXyzuv = null,
                 pTL = pTL, pTR = pTR, pBR = pBR, pBL = pBL
             )
         )
     }
+
+    var selectedTargetCenter3D: Triple<Float, Float, Float>? = null
+    planes.addAll(
+        buildUnifiedStage3DLayerPlanes(
+            layers = layers,
+            cardW = cardW,
+            cardH = cardH,
+            projWidth = projWidth,
+            projHeight = projHeight,
+            stageProjScale = stageProjScale,
+            zLayout = zLayout,
+            camSettings = camSettings,
+            tickFloat = tickFloat,
+            cosY = cosY,
+            sinY = sinY,
+            cosP = cosP,
+            sinP = sinP,
+            focal = focal,
+            vpCx = vpCx,
+            vpCy = vpCy,
+            unifiedLayerEntries = unifiedLayerEntries,
+            stageSelection = stageSelection,
+            layerBoundsOut = layerBoundsOut,
+            onSelectedCenter = { selectedTargetCenter3D = it }
+        )
+    )
 
     // 4. Camera Frustum Cone (aim matches Camera yaw/pitch/roll/zoom/x/y identically)
     val camDistZ = zLayout.cameraApexZ
@@ -5451,32 +5557,54 @@ private fun drawInteractive3DStageViewport(
     val dstPts = scratch.stageDstPts
 
     fun drawPlane(plane: Stage3DPlaneItem) {
+        // Near-plane 3D Sutherland-Hodgman frustum clipping via Rust JNI / pure-Kotlin math
+        val clipped = NativeRustBridge.clipAndProjectStageQuad(
+            quadXyzuv = plane.worldQuadXyzuv,
+            yawDeg = view3DYaw,
+            pitchDeg = view3DPitch,
+            focal = focal,
+            vpCx = vpCx,
+            vpCy = vpCy,
+            nearZ = nearClipZ
+        )
+        if (clipped.size < 3) return
+
+        cardPath.reset()
+        cardPath.moveTo(clipped[0].sx, clipped[0].sy)
+        for (i in 1 until clipped.size) {
+            cardPath.lineTo(clipped[i].sx, clipped[i].sy)
+        }
+        cardPath.close()
+
         val bmp = plane.bitmap
         if (bmp != null && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
             val bw = bmp.width.toFloat()
             val bh = bmp.height.toFloat()
-            srcPts[0] = 0f; srcPts[1] = 0f
-            srcPts[2] = bw; srcPts[3] = 0f
-            srcPts[4] = bw; srcPts[5] = bh
-            srcPts[6] = 0f; srcPts[7] = bh
-            dstPts[0] = plane.pTL.x; dstPts[1] = plane.pTL.y
-            dstPts[2] = plane.pTR.x; dstPts[3] = plane.pTR.y
-            dstPts[4] = plane.pBR.x; dstPts[5] = plane.pBR.y
-            dstPts[6] = plane.pBL.x; dstPts[7] = plane.pBL.y
-            if (polyMatrix.setPolyToPoly(srcPts, 0, dstPts, 0, 4)) {
+            // Sample 4 well-conditioned vertices (or 3 for triangle) strictly inside camZ >= nearClipZ
+            val sampleIndices = when {
+                clipped.size == 4 -> intArrayOf(0, 1, 2, 3)
+                clipped.size > 4 -> intArrayOf(0, 1, clipped.size / 2, clipped.lastIndex)
+                else -> intArrayOf(0, 1, 2)
+            }
+            val ptCount = sampleIndices.size
+            for (k in 0 until ptCount) {
+                val cv = clipped[sampleIndices[k]]
+                srcPts[k * 2] = cv.u * bw
+                srcPts[k * 2 + 1] = cv.v * bh
+                dstPts[k * 2] = cv.sx
+                dstPts[k * 2 + 1] = cv.sy
+            }
+            if (polyMatrix.setPolyToPoly(srcPts, 0, dstPts, 0, ptCount)) {
                 layerBmpPaint.alpha = (plane.opacity.coerceIn(0f, 1f) * 255f).roundToInt()
                 nativeCanvas.save()
+                nativeCanvas.clipPath(cardPath)
                 nativeCanvas.concat(polyMatrix)
                 nativeCanvas.drawBitmap(bmp, 0f, 0f, layerBmpPaint)
                 nativeCanvas.restore()
             }
         }
-        cardPath.reset()
-        cardPath.moveTo(plane.pTL.x, plane.pTL.y)
-        cardPath.lineTo(plane.pTR.x, plane.pTR.y)
-        cardPath.lineTo(plane.pBR.x, plane.pBR.y)
-        cardPath.lineTo(plane.pBL.x, plane.pBL.y)
-        cardPath.close()
+
+        // Draw single border outline around clipped 3D layer plane
         cardStrokePaint.color = when {
             plane.label?.startsWith("★ ") == true -> AndroidColor.rgb(0, 230, 118)
             plane.isBackground -> AndroidColor.argb(185, 165, 185, 220)
@@ -5484,9 +5612,36 @@ private fun drawInteractive3DStageViewport(
         }
         cardStrokePaint.strokeWidth = if (plane.label?.startsWith("★ ") == true) 2.4f * screenDensity else 1.4f * screenDensity
         nativeCanvas.drawPath(cardPath, cardStrokePaint)
+
+        // If layer artwork extends continuously off-canvas, show a subtle inner canvas paper frame without duplicating any pixels
+        plane.paperFrameQuadXyzuv?.let { frameQuad ->
+            val paperClipped = NativeRustBridge.clipAndProjectStageQuad(
+                quadXyzuv = frameQuad,
+                yawDeg = view3DYaw,
+                pitchDeg = view3DPitch,
+                focal = focal,
+                vpCx = vpCx,
+                vpCy = vpCy,
+                nearZ = nearClipZ
+            )
+            if (paperClipped.size >= 3) {
+                cardPath.reset()
+                cardPath.moveTo(paperClipped[0].sx, paperClipped[0].sy)
+                for (i in 1 until paperClipped.size) {
+                    cardPath.lineTo(paperClipped[i].sx, paperClipped[i].sy)
+                }
+                cardPath.close()
+                cardStrokePaint.color = AndroidColor.argb(130, 255, 255, 255)
+                cardStrokePaint.strokeWidth = 1.0f * screenDensity
+                nativeCanvas.drawPath(cardPath, cardStrokePaint)
+            }
+        }
+
         plane.label?.let { lbl ->
-            val lx = plane.pTL.x + 4f * screenDensity
-            val ly = if (plane.isBackground) plane.pBL.y + 13f * screenDensity else plane.pTL.y - 6f * screenDensity
+            val anchor = clipped[0]
+            val bottomAnchor = clipped[clipped.lastIndex]
+            val lx = anchor.sx + 4f * screenDensity
+            val ly = if (plane.isBackground) bottomAnchor.sy + 13f * screenDensity else anchor.sy - 6f * screenDensity
             val tw = labelPaint.measureText(lbl)
             nativeCanvas.drawRoundRect(
                 lx - 4f * screenDensity,

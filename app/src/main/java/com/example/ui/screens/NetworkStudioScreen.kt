@@ -735,6 +735,7 @@ private fun DiscoveredRoomsTab(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
     val colorScheme = MaterialTheme.colorScheme
     val isLightTheme = colorScheme.background.luminance() > 0.5f
     val successAccent = if (isLightTheme) Color(0xFF008744) else NeonGreen
@@ -987,6 +988,104 @@ private fun DiscoveredRoomsTab(
                                 )
                             ) {
                                 Text(if (peer.isConnected) "Conectado" else "Parear", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                // Local-Only Hotspot (zero router, works across any Android phones)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colorScheme.surfaceVariant.copy(alpha = 0.65f))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Hotspot Local (Ponto de Acesso)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Cria uma rede Wi-Fi direta entre os celulares sem roteador ou internet",
+                                fontSize = 10.sp,
+                                color = colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                if (PermissionHelper.hasWifiDirectPermission(context)) {
+                                    viewModel.toggleLocalOnlyHotspot()
+                                } else {
+                                    wifiDirectPermLauncher.launch(PermissionHelper.getWifiDirectPermissions())
+                                }
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("toggle_local_hotspot_button"),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (uiState.hotspotActive) NeonPink else colorScheme.primary,
+                                contentColor = Color.White
+                            )
+                        ) {
+                            Icon(Icons.Default.WifiTethering, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (uiState.hotspotActive) "Parar Hotspot" else "Ativar Hotspot",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    if (uiState.hotspotActive && !uiState.hotspotSsid.isNullOrBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(colorScheme.surface)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Rede Wi-Fi: ${uiState.hotspotSsid}",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colorScheme.primary
+                                )
+                                Text(
+                                    text = "Senha: ${uiState.hotspotPassphrase.orEmpty()}",
+                                    fontSize = 11.sp,
+                                    color = colorScheme.onSurface
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    val creds = "Rede: ${uiState.hotspotSsid} | Senha: ${uiState.hotspotPassphrase.orEmpty()}"
+                                    clipboardManager.setText(AnnotatedString(creds))
+                                    Toast.makeText(context, "Dados do Hotspot copiados!", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("copy_hotspot_passphrase_button")
+                            ) {
+                                Icon(
+                                    Icons.Default.ContentCopy,
+                                    contentDescription = "Copiar senha do Hotspot",
+                                    tint = colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
                     }

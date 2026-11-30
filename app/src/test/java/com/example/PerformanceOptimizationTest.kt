@@ -443,7 +443,7 @@ class PerformanceOptimizationTest {
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun `KritaBrushImporter parses kpp PNG preset chunk and bundle archive`() {
+    fun `RustKritaBrushEngine parses kpp PNG preset chunk and bundle archive`() {
         // Build a minimal valid 8x8 PNG with a tEXt "preset" Krita XML chunk
         val baseBmp = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.CYAN) }
         val baseOut = java.io.ByteArrayOutputStream()
@@ -468,7 +468,7 @@ class PerformanceOptimizationTest {
         kppOut.write(pngBytes, pngBytes.size - 12, 12)
         val kppBytes = kppOut.toByteArray()
 
-        val parsedKpp = com.example.engine.KritaBrushImporter.parseKppBytes(kppBytes, "neon_ink.kpp", presetId = 1005)
+        val parsedKpp = com.example.engine.RustKritaBrushEngine.parseKppBytes(kppBytes, "neon_ink.kpp", presetId = 1005)
         assertTrue(parsedKpp != null)
         assertEquals(1005, parsedKpp!!.id)
         assertEquals("Krita Neon GPen", parsedKpp.namePt)
@@ -482,7 +482,7 @@ class PerformanceOptimizationTest {
             zos.write(kppBytes)
             zos.closeEntry()
         }
-        val bundlePresets = com.example.engine.KritaBrushImporter.parseBundleBytes(zipOut.toByteArray(), startingId = 1010)
+        val bundlePresets = com.example.engine.RustKritaBrushEngine.parseBundleBytes(zipOut.toByteArray(), startingId = 1010)
         assertEquals(1, bundlePresets.size)
         assertEquals(1010, bundlePresets.first().id)
         assertEquals("Krita Neon GPen", bundlePresets.first().namePt)

@@ -8,7 +8,7 @@ import com.example.engine.BuiltIn3DPrimitive
 import com.example.engine.Camera3DEngine
 import com.example.engine.FileImportExportManager
 import com.example.engine.KodanimaGraphicsEngine
-import com.example.engine.KritaBrushImporter
+import com.example.engine.RustKritaBrushEngine
 import com.example.engine.Mesh3DImporter
 import com.example.engine.MultiplayerStudioEngine
 import com.example.engine.PreferencesStorageManager
@@ -155,7 +155,7 @@ class StudioUpgradesTest {
         """.trimIndent()
 
         val kppBytes = buildSyntheticKppPngWithPresetXml(xml)
-        val parsed = KritaBrushImporter.parseKppBytes(kppBytes, "gpen.kpp", 1010)
+        val parsed = RustKritaBrushEngine.parseKppBytes(kppBytes, "gpen.kpp", 1010)
         assertNotNull("Krita .kpp preset with CDATA & entities must parse cleanly", parsed)
         parsed!!
         assertEquals("G-Pen & Nanquim", parsed.namePt)
@@ -164,24 +164,24 @@ class StudioUpgradesTest {
         assertTrue("Diameter from MaskGenerator radius=15*2 (~30px) should reflect parsed size", parsed.defaultSize in 25f..35f)
 
         // JSON serialization roundtrip for LAN BRUSH_DEF transfer
-        val json = KritaBrushImporter.brushPresetToJson(parsed)
-        val roundtripped = KritaBrushImporter.jsonToBrushPreset(json)
+        val json = RustKritaBrushEngine.brushPresetToJson(parsed)
+        val roundtripped = RustKritaBrushEngine.jsonToBrushPreset(json)
         assertNotNull(roundtripped)
         assertEquals(parsed.namePt, roundtripped!!.namePt)
         assertEquals(parsed.engineKind, roundtripped.engineKind)
-        assertEquals(KritaBrushImporter.brushFingerprint(parsed), KritaBrushImporter.brushFingerprint(roundtripped))
+        assertEquals(RustKritaBrushEngine.brushFingerprint(parsed), RustKritaBrushEngine.brushFingerprint(roundtripped))
 
         // .gbr parser verification
         val gbrBytes = buildSyntheticGbrBytes("Carvao Textura", 40, 40, 22)
-        val gbrPreset = KritaBrushImporter.parseGbrBytes(gbrBytes, "carvao.gbr", 1011)
+        val gbrPreset = RustKritaBrushEngine.parseGbrBytes(gbrBytes, "carvao.gbr", 1011)
         assertNotNull("GIMP .gbr v2 brush tip must parse cleanly", gbrPreset)
         assertEquals("Carvao Textura", gbrPreset!!.namePt)
         assertEquals(0.22f, gbrPreset.dynamicParams.spacing, 0.01f)
 
         // Saving same fingerprint twice must NOT duplicate, while different fingerprint with same name adds " (2)"
-        val (firstList, firstSaved) = KritaBrushImporter.saveSingleImportedBrush(context, parsed, emptyList())
+        val (firstList, firstSaved) = RustKritaBrushEngine.saveSingleImportedBrush(context, parsed, emptyList())
         assertEquals(1, firstList.size)
-        val (dupSameFpList, _) = KritaBrushImporter.saveSingleImportedBrush(context, parsed.copy(id = 9999), firstList)
+        val (dupSameFpList, _) = RustKritaBrushEngine.saveSingleImportedBrush(context, parsed.copy(id = 9999), firstList)
         assertEquals("Identical brush fingerprint must not be duplicated", 1, dupSameFpList.size)
 
         val variantSameName = parsed.copy(
@@ -189,7 +189,7 @@ class StudioUpgradesTest {
             engineKind = KritaBrushEngineKind.INK_ROUGH,
             dynamicParams = parsed.dynamicParams.copy(engineKind = KritaBrushEngineKind.INK_ROUGH, spacing = 0.25f)
         )
-        val (renamedList, renamedSaved) = KritaBrushImporter.saveSingleImportedBrush(context, variantSameName, dupSameFpList)
+        val (renamedList, renamedSaved) = RustKritaBrushEngine.saveSingleImportedBrush(context, variantSameName, dupSameFpList)
         assertEquals(2, renamedList.size)
         assertEquals("${firstSaved.namePt} (2)", renamedSaved.namePt)
     }
@@ -320,7 +320,7 @@ class StudioUpgradesTest {
             zos.closeEntry()
         }
 
-        val imported = KritaBrushImporter.parseBundleBytes(zipOut.toByteArray(), 3000)
+        val imported = RustKritaBrushEngine.parseBundleBytes(zipOut.toByteArray(), 3000)
         val linkedPreset = imported.firstOrNull { preset -> preset.namePt == "Carvao Bundle Tip" }
         assertNotNull("Preset inside .bundle must be imported", linkedPreset)
         linkedPreset!!
@@ -332,8 +332,8 @@ class StudioUpgradesTest {
         assertTrue(linkedPreset.dynamicParams.angularJitter >= 0.3f)
 
         // Ensure JSON roundtrip preserves tipStampBase64 for LAN transfer
-        val json = KritaBrushImporter.brushPresetToJson(linkedPreset)
-        val decoded = KritaBrushImporter.jsonToBrushPreset(json)
+        val json = RustKritaBrushEngine.brushPresetToJson(linkedPreset)
+        val decoded = RustKritaBrushEngine.jsonToBrushPreset(json)
         assertNotNull(decoded)
         assertEquals(linkedPreset.dynamicParams.tipStampBase64, decoded!!.dynamicParams.tipStampBase64)
 
@@ -583,7 +583,7 @@ class StudioUpgradesTest {
             </Preset>
         """.trimIndent()
         val kppBytes = buildSyntheticKppPngWithPresetXml(kppXml)
-        val parsed = KritaBrushImporter.parseKppBytes(kppBytes, "dual.kpp", 4001)
+        val parsed = RustKritaBrushEngine.parseKppBytes(kppBytes, "dual.kpp", 4001)
         assertNotNull(parsed)
         parsed!!
         assertTrue("MaskingBrush enabled must set dualShapeEnabled", parsed.dynamicParams.dualShapeEnabled)
@@ -1413,7 +1413,7 @@ class StudioUpgradesTest {
             </Preset>
         """.trimIndent().toByteArray(Charsets.UTF_8)
 
-        val rawParsed = KritaBrushImporter.parseRawPresetXmlBytes(rawPresetXml, "raw_test.kpp", presetId = 2001)
+        val rawParsed = RustKritaBrushEngine.parseRawPresetXmlBytes(rawPresetXml, "raw_test.kpp", presetId = 2001)
         assertNotNull("Raw XML .kpp without PNG wrapper must parse", rawParsed)
         assertEquals("Pincel \"Pro\"", rawParsed!!.namePt)
         assertEquals(24.5f, rawParsed.defaultSize, 0.05f)
@@ -1441,7 +1441,7 @@ class StudioUpgradesTest {
             gbrOut.write(lum)
         }
         val gbr3Bytes = gbrOut.toByteArray()
-        val parsedGbr3 = KritaBrushImporter.parseGbrBytes(gbr3Bytes, "rgb_tip.gbr", presetId = 2002)
+        val parsedGbr3 = RustKritaBrushEngine.parseGbrBytes(gbr3Bytes, "rgb_tip.gbr", presetId = 2002)
         assertNotNull("3-bpp .gbr must parse", parsedGbr3)
         assertNotNull("3-bpp .gbr must produce a valid tipStampBase64", parsedGbr3!!.dynamicParams.tipStampBase64)
 
@@ -1451,7 +1451,7 @@ class StudioUpgradesTest {
             System.arraycopy(gihHeader, 0, this, 0, gihHeader.size)
             System.arraycopy(gbr3Bytes, 0, this, gihHeader.size, gbr3Bytes.size)
         }
-        val parsedGih = KritaBrushImporter.parseGihPresetBytes(gihBytes, "hose_test.gih", presetId = 2003)
+        val parsedGih = RustKritaBrushEngine.parseGihPresetBytes(gihBytes, "hose_test.gih", presetId = 2003)
         assertNotNull("Standalone .gih must parse", parsedGih)
         assertNotNull(parsedGih!!.dynamicParams.tipStampBase64)
 
@@ -1462,7 +1462,7 @@ class StudioUpgradesTest {
             tipBmp.compress(Bitmap.CompressFormat.PNG, 100, this)
         }.toByteArray()
         tipBmp.recycle()
-        val parsedPngTip = KritaBrushImporter.parsePngTipPresetBytes(pngBytes, "soft_dot.png", presetId = 2004)
+        val parsedPngTip = RustKritaBrushEngine.parsePngTipPresetBytes(pngBytes, "soft_dot.png", presetId = 2004)
         assertNotNull("Standalone .png tip must parse", parsedPngTip)
         assertNotNull(parsedPngTip!!.dynamicParams.tipStampBase64)
 
@@ -1481,7 +1481,7 @@ class StudioUpgradesTest {
             zos.write(rawPresetXml)
             zos.closeEntry()
         }
-        val bundleResults = KritaBrushImporter.parseBundleBytes(zipOut.toByteArray(), startingId = 3000)
+        val bundleResults = RustKritaBrushEngine.parseBundleBytes(zipOut.toByteArray(), startingId = 3000)
         assertEquals("Bundle must still import valid presets even when another .kpp is corrupt", 1, bundleResults.size)
         val linkedBrush = bundleResults.first()
         assertEquals("Pincel \"Pro\"", linkedBrush.namePt)
@@ -1928,7 +1928,7 @@ class StudioUpgradesTest {
         for (i in 0 until patW * patH) {
             patBuf.put(((i % 2) * 200 + 30).toByte())
         }
-        val patPreset = KritaBrushImporter.parsePatPresetBytes(patBuf.array(), "quad_grain.pat", 1201)
+        val patPreset = RustKritaBrushEngine.parsePatPresetBytes(patBuf.array(), "quad_grain.pat", 1201)
         assertNotNull(patPreset)
         assertNotNull(patPreset!!.dynamicParams.tipStampBase64)
 
@@ -1945,8 +1945,8 @@ class StudioUpgradesTest {
         gbrBuf.put("leaf".toByteArray(Charsets.US_ASCII))
         repeat(16) { gbrBuf.put(220.toByte()) }
 
-        KritaBrushImporter.saveSharedTips(context, mapOf("leaf_tip.gbr" to gbrBuf.array()))
-        val loadedTips = KritaBrushImporter.loadSharedTipMap(context)
+        RustKritaBrushEngine.saveSharedTips(context, mapOf("leaf_tip.gbr" to gbrBuf.array()))
+        val loadedTips = RustKritaBrushEngine.loadSharedTipMap(context)
         assertTrue(loadedTips.containsKey("leaf_tip.gbr"))
 
         val xml = """
@@ -1956,7 +1956,7 @@ class StudioUpgradesTest {
               <param name="brush_definition"><![CDATA[<Brush type="gbr_brush" filename="leaf_tip.gbr" spacing="0.12"><MaskGenerator radius="12" fade="0.2" ratio="0.8"/></Brush>]]></param>
             </Preset>
         """.trimIndent()
-        val parsed = KritaBrushImporter.parseRawPresetXmlBytes(
+        val parsed = RustKritaBrushEngine.parseRawPresetXmlBytes(
             rawBytes = xml.toByteArray(Charsets.UTF_8),
             fileName = "aquarela_leaf.xml",
             presetId = 1202,

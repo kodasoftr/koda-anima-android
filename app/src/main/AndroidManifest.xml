@@ -52,6 +52,7 @@
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x400003" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen.multitouch.distinct" android:required="false" />
     <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
     <uses-feature android:name="android.hardware.wifi.direct" android:required="false" />
 
     <!-- allowBackup=false & fullBackupContent=false garantem que ao desinstalar todos os arquivos locais sejam apagados sem restauração residual -->

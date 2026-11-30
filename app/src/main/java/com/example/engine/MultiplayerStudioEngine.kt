@@ -72,6 +72,9 @@ class MultiplayerStudioEngine(
         const val NSD_SERVICE_TYPE = "_kodanima._tcp."
         private const val BEACON_MAGIC = "KODANIMA_ROOM_BEACON_V2"
         private const val GZIP_LINE_PREFIX = "GZ1:"
+        private const val BINARY_LINE_PREFIX = "KDB1:"
+        private const val BINARY_WIRE_MAGIC = 0x4B444231 // "KDB1"
+        private const val SYNC_CHUNK_CHAR_SIZE = 24_000
 
         private fun base64EncodeNoWrap(bytes: ByteArray): String {
             return try {
@@ -89,12 +92,138 @@ class MultiplayerStudioEngine(
             }
         }
 
+        private fun crc32Hex(bytes: ByteArray): Long {
+            val crc = java.util.zip.CRC32()
+            crc.update(bytes)
+            return crc.value
+        }
+
+        /**
+         * Encodes high-frequency pure-vector delta packets into compact binary (`KDB1:<b64>`),
+         * prioritizing Rust `NativeRustBridge.encodeLanDeltaBinaryOrNull` with a pure-Kotlin binary fallback.
+         */
+        fun encodeVectorDeltaWire(rawJsonLine: String): String {
+            if (rawJsonLine.startsWith(BINARY_LINE_PREFIX) || rawJsonLine.startsWith(GZIP_LINE_PREFIX)) {
+                return rawJsonLine
+            }
+            for (forbidden in DISALLOWED_RASTER_KEYS) {
+                if (rawJsonLine.contains(forbidden)) return rawJsonLine
+            }
+            val nativeBytes = NativeRustBridge.encodeLanDeltaBinaryOrNull(rawJsonLine)
+            if (nativeBytes != null && nativeBytes.isNotEmpty()) {
+                val wire = BINARY_LINE_PREFIX + base64EncodeNoWrap(nativeBytes)
+                if (wire.length < rawJsonLine.length) return wire
+            }
+            return try {
+                val obj = JSONObject(rawJsonLine)
+                val type = obj.optString("type", "")
+                if (type !in setOf("STROKE", "STROKE_PREVIEW", "CURSOR", "UNDO_STROKE", "ADD_LAYER", "MOVE_LAYER", "PING", "PONG")) {
+                    return rawJsonLine
+                }
+                val baos = java.io.ByteArrayOutputStream(256)
+                java.io.DataOutputStream(baos).use { dos ->
+                    dos.writeInt(BINARY_WIRE_MAGIC)
+                    dos.writeByte(1) // schema v1
+                    dos.writeUTF(type)
+                    when (type) {
+                        "CURSOR" -> {
+                            dos.writeUTF(obj.optString("peerId", ""))
+                            dos.writeUTF(obj.optString("peerName", ""))
+                            dos.writeLong(obj.optLong("color", 0xFF00E5FF))
+                            dos.writeInt(obj.optInt("frameIndex", 0))
+                            dos.writeFloat(obj.optDouble("x", 0.0).toFloat())
+                            dos.writeFloat(obj.optDouble("y", 0.0).toFloat())
+                            dos.writeBoolean(obj.optBoolean("isDrawing", false))
+                        }
+                        "PING", "PONG" -> {
+                            dos.writeLong(obj.optLong("timestamp", 0L))
+                        }
+                        "ADD_LAYER" -> {
+                            dos.writeUTF(obj.optString("layerName", "Camada"))
+                        }
+                        "MOVE_LAYER" -> {
+                            dos.writeInt(obj.optInt("fromIndex", -1))
+                            dos.writeInt(obj.optInt("toIndex", -1))
+                        }
+                        else -> {
+                            // Compress compact JSON body cleanly with DEFLATE inside KDB1 framing
+                            val rawUtf = rawJsonLine.toByteArray(Charsets.UTF_8)
+                            val def = java.util.zip.Deflater(java.util.zip.Deflater.BEST_SPEED)
+                            val compOut = java.io.ByteArrayOutputStream(rawUtf.size)
+                            java.util.zip.DeflaterOutputStream(compOut, def).use { it.write(rawUtf) }
+                            val compBytes = compOut.toByteArray()
+                            dos.writeInt(compBytes.size)
+                            dos.write(compBytes)
+                        }
+                    }
+                    dos.flush()
+                }
+                val encoded = BINARY_LINE_PREFIX + base64EncodeNoWrap(baos.toByteArray())
+                if (encoded.length < rawJsonLine.length) encoded else rawJsonLine
+            } catch (_: Exception) {
+                rawJsonLine
+            }
+        }
+
+        fun decodeVectorDeltaWire(rawLine: String): String {
+            if (!rawLine.startsWith(BINARY_LINE_PREFIX)) return rawLine
+            val payloadBytes = try {
+                base64Decode(rawLine.removePrefix(BINARY_LINE_PREFIX))
+            } catch (_: Exception) {
+                return rawLine
+            }
+            NativeRustBridge.decodeLanDeltaBinaryOrNull(payloadBytes)?.let { return it }
+            return try {
+                java.io.DataInputStream(java.io.ByteArrayInputStream(payloadBytes)).use { dis ->
+                    val magic = dis.readInt()
+                    if (magic != BINARY_WIRE_MAGIC) return rawLine
+                    dis.readByte() // version
+                    val type = dis.readUTF()
+                    when (type) {
+                        "CURSOR" -> JSONObject().apply {
+                            put("type", "CURSOR")
+                            put("peerId", dis.readUTF())
+                            put("peerName", dis.readUTF())
+                            put("color", dis.readLong())
+                            put("frameIndex", dis.readInt())
+                            put("x", dis.readFloat().toDouble())
+                            put("y", dis.readFloat().toDouble())
+                            put("isDrawing", dis.readBoolean())
+                        }.toString()
+                        "PING", "PONG" -> JSONObject().apply {
+                            put("type", type)
+                            put("timestamp", dis.readLong())
+                        }.toString()
+                        "ADD_LAYER" -> JSONObject().apply {
+                            put("type", "ADD_LAYER")
+                            put("layerName", dis.readUTF())
+                        }.toString()
+                        "MOVE_LAYER" -> JSONObject().apply {
+                            put("type", "MOVE_LAYER")
+                            put("fromIndex", dis.readInt())
+                            put("toIndex", dis.readInt())
+                        }.toString()
+                        else -> {
+                            val len = dis.readInt().coerceIn(0, 2 * 1024 * 1024)
+                            val buf = ByteArray(len)
+                            dis.readFully(buf)
+                            java.util.zip.InflaterInputStream(java.io.ByteArrayInputStream(buf)).use { inf ->
+                                inf.readBytes().toString(Charsets.UTF_8)
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                rawLine
+            }
+        }
+
         /**
          * Lossless line framing compression ("GZ1:<b64>") for heavy 3D, UV texture & off-canvas sync payloads.
          * Keeps small low-latency packets (cursor/ping) uncompressed and is idempotent if already framed.
          */
         fun encodeFrameLine(rawLine: String): String {
-            if (rawLine.startsWith(GZIP_LINE_PREFIX) || rawLine.length <= 768) return rawLine
+            if (rawLine.startsWith(GZIP_LINE_PREFIX) || rawLine.startsWith(BINARY_LINE_PREFIX) || rawLine.length <= 768) return rawLine
             return try {
                 val baos = java.io.ByteArrayOutputStream(rawLine.length / 2)
                 java.util.zip.GZIPOutputStream(baos).use { gz ->
@@ -108,6 +237,7 @@ class MultiplayerStudioEngine(
         }
 
         fun decodeFrameLine(line: String): String {
+            if (line.startsWith(BINARY_LINE_PREFIX)) return decodeVectorDeltaWire(line)
             if (!line.startsWith(GZIP_LINE_PREFIX)) return line
             return try {
                 val compressed = base64Decode(line.removePrefix(GZIP_LINE_PREFIX))
@@ -161,10 +291,15 @@ class MultiplayerStudioEngine(
 
         /**
          * Verifies that high-frequency LAN canvas sync packets carry pure vector geometry / layer ops
-         * and zero heavy raster bitmap blobs.
+         * (either JSON or KDB1 binary vector delta framing) and zero heavy raster bitmap blobs.
          */
-        fun isVectorOnlySyncPayload(jsonLine: String): Boolean {
-            if (jsonLine.isBlank()) return false
+        fun isVectorOnlySyncPayload(wireOrJsonLine: String): Boolean {
+            if (wireOrJsonLine.isBlank()) return false
+            val jsonLine = if (wireOrJsonLine.startsWith(BINARY_LINE_PREFIX) || wireOrJsonLine.startsWith(GZIP_LINE_PREFIX)) {
+                decodeFrameLine(wireOrJsonLine)
+            } else {
+                wireOrJsonLine
+            }
             for (forbidden in DISALLOWED_RASTER_KEYS) {
                 if (jsonLine.contains(forbidden)) return false
             }
@@ -991,22 +1126,23 @@ class MultiplayerStudioEngine(
                     }
                 }
 
-                if (peerAvatarB64 != null) {
-                    val savedUri = appContext?.let { AvatarTransferHelper.savePeerAvatarFromBase64(it, peerId, peerAvatarB64) }
-                    val updatedFriend = FriendEntry(
-                        id = peerId,
-                        name = peerName.ifBlank { peerId },
-                        avatarUri = savedUri,
-                        avatarBase64 = peerAvatarB64,
-                        avatarColor = peerColor,
-                        status = if (json.has("roomId")) FriendStatus.IN_ROOM else FriendStatus.ONLINE,
-                        currentRoomId = json.optString("roomId", "").ifEmpty { null },
-                        lastKnownIp = resolvedIp,
-                        lastKnownControlPort = peerCtrlPort
-                    )
-                    withContext(Dispatchers.Main) {
-                        onPeerInfoUpdated?.invoke(updatedFriend)
-                    }
+                // Always emit peer presence update even if the peer has no custom avatar photo yet!
+                val savedUri = if (mergedAvatar != null) {
+                    appContext?.let { AvatarTransferHelper.savePeerAvatarFromBase64(it, peerId, mergedAvatar) }
+                } else null
+                val updatedFriend = FriendEntry(
+                    id = peerId,
+                    name = peerName.ifBlank { peerId },
+                    avatarUri = savedUri,
+                    avatarBase64 = mergedAvatar,
+                    avatarColor = peerColor,
+                    status = if (json.has("roomId")) FriendStatus.IN_ROOM else FriendStatus.ONLINE,
+                    currentRoomId = json.optString("roomId", "").ifEmpty { null },
+                    lastKnownIp = resolvedIp,
+                    lastKnownControlPort = peerCtrlPort
+                )
+                withContext(Dispatchers.Main) {
+                    onPeerInfoUpdated?.invoke(updatedFriend)
                 }
 
                 // If peer hello also announces a room, surface it cleanly
@@ -1379,15 +1515,25 @@ class MultiplayerStudioEngine(
         )
         refreshNsdRegistration()
 
-        // Start Low-Latency TCP Server
+        // Start Low-Latency TCP Server with deterministic port fallback (handles TIME_WAIT gracefully)
         serverJob = scope.launch(KodanimaDispatchers.networkIo) {
             try {
-                val ss = ServerSocket().apply {
-                    reuseAddress = true
-                    bind(InetSocketAddress(port))
+                var boundSocket: ServerSocket? = null
+                for (candidatePort in port..(port + 5)) {
+                    try {
+                        boundSocket = ServerSocket().apply {
+                            reuseAddress = true
+                            bind(InetSocketAddress(candidatePort))
+                        }
+                        break
+                    } catch (_: Exception) {
+                    }
                 }
+                val ss = boundSocket ?: ServerSocket(0)
                 serverSocket = ss
-                Log.d(TAG, "Coop TCP server started on port $port")
+                activeRoomInfo = activeRoomInfo?.copy(hostPort = ss.localPort)
+                refreshNsdRegistration()
+                Log.d(TAG, "Coop TCP server started on port ${ss.localPort}")
                 while (isActive && !ss.isClosed) {
                     val socket = ss.accept() ?: break
                     tuneLowLatencySocket(socket)
@@ -1421,15 +1567,16 @@ class MultiplayerStudioEngine(
                 udpSocket = DatagramSocket().apply { broadcast = true }
                 while (isActive) {
                     val currProj = latestHostProject ?: project
+                    val currentRoom = activeRoomInfo ?: roomInfo
                     val beaconPayload = JSONObject().apply {
                         put("magic", BEACON_MAGIC)
-                        put("roomId", roomInfo.roomId)
+                        put("roomId", currentRoom.roomId)
                         put("roomName", currProj.name)
                         put("hostId", localUser.id)
                         put("hostName", localUser.name)
                         put("hostAvatarColor", localUser.avatarColor)
-                        put("hostIp", localIp)
-                        put("hostPort", port)
+                        put("hostIp", currentRoom.hostIp)
+                        put("hostPort", currentRoom.hostPort)
                         put("controlPort", controlPort)
                         put("frameCount", currProj.frames.size)
                         put("fps", currProj.fps)
@@ -1447,6 +1594,35 @@ class MultiplayerStudioEngine(
         }
 
         return roomInfo
+    }
+
+    /**
+     * Re-resolves the local Wi-Fi/P2P/Hotspot host IP when a Wi-Fi Direct group or Local-Only Hotspot
+     * becomes active, updating NSD and room beacons seamlessly.
+     */
+    fun refreshHostedHostIp(preferredIp: String? = null): String {
+        val resolved = preferredIp?.takeIf { it.isNotBlank() && it != "127.0.0.1" } ?: getLocalIpAddress()
+        activeRoomInfo = activeRoomInfo?.copy(hostIp = resolved)
+        refreshNsdRegistration()
+        return resolved
+    }
+
+    /**
+     * Returns peer user IDs whose presence heartbeat has expired past [ttlMs] so UI friends lists
+     * accurately fall back from ONLINE to OFFLINE.
+     */
+    fun getExpiredKnownPeerIds(ttlMs: Long = 15_000L): Set<String> {
+        val now = System.currentTimeMillis()
+        val expired = HashSet<String>()
+        val iter = knownPeers.entries.iterator()
+        while (iter.hasNext()) {
+            val entry = iter.next()
+            if (now - entry.value.lastSeenMs > ttlMs) {
+                expired.add(entry.key)
+                iter.remove()
+            }
+        }
+        return expired
     }
 
     fun broadcastAccountPresence(user: UserAccount) {
@@ -1566,17 +1742,51 @@ class MultiplayerStudioEngine(
 
                 if (allow) {
                     val projectJson = FileImportExportManager.projectToJson(currentProject, compact = true)
+                    val gzOut = java.io.ByteArrayOutputStream()
+                    java.util.zip.GZIPOutputStream(gzOut).use { gz ->
+                        gz.write(projectJson.toByteArray(Charsets.UTF_8))
+                    }
+                    val gzBytes = gzOut.toByteArray()
+                    val crc = crc32Hex(gzBytes)
+                    val b64 = base64EncodeNoWrap(gzBytes)
+                    val chunks = if (b64.isEmpty()) listOf("") else b64.chunked(SYNC_CHUNK_CHAR_SIZE)
+
                     val resp = JSONObject().apply {
                         put("type", "KNOCK_RESPONSE")
                         put("accepted", true)
+                        put("syncMode", "CHUNKED_V2")
                         put("hostId", hostUser.id)
                         put("hostName", hostUser.name)
                         put("hostAvatarBase64", hostUser.avatarBase64 ?: "")
                         put("hostAvatarColor", hostUser.avatarColor)
                         put("hostCustomCursorBase64", hostUser.customCursorBase64 ?: "")
-                        put("projectJson", projectJson)
                     }.toString()
                     writeLineThreadSafe(writer, resp)
+
+                    val beginPkt = JSONObject().apply {
+                        put("type", "PROJECT_SYNC_BEGIN")
+                        put("totalChunks", chunks.size)
+                        put("totalBytes", gzBytes.size)
+                        put("crc32", crc)
+                    }.toString()
+                    writeLineThreadSafe(writer, beginPkt)
+
+                    chunks.forEachIndexed { idx, slice ->
+                        val chunkPkt = JSONObject().apply {
+                            put("type", "PROJECT_SYNC_CHUNK")
+                            put("index", idx)
+                            put("total", chunks.size)
+                            put("data", slice)
+                        }.toString()
+                        writeLineThreadSafe(writer, chunkPkt)
+                    }
+
+                    val endPkt = JSONObject().apply {
+                        put("type", "PROJECT_SYNC_END")
+                        put("totalChunks", chunks.size)
+                        put("crc32", crc)
+                    }.toString()
+                    writeLineThreadSafe(writer, endPkt)
 
                     hostClientWriters[connId] = writer
                     hostClientCloseHandles[connId] = client.closeHandle
@@ -1736,7 +1946,7 @@ class MultiplayerStudioEngine(
                         val senderId = packet.optString("senderId", "")
                         val senderName = packet.optString("senderName", "Amigo")
                         val brushObj = packet.optJSONObject("brush")
-                        val preset = brushObj?.let { KritaBrushImporter.jsonToBrushPreset(it) }
+                        val preset = brushObj?.let { RustKritaBrushEngine.jsonToBrushPreset(it) }
                         if (preset != null && senderId.isNotBlank()) {
                             withContext(Dispatchers.Main) {
                                 onBrushDefinitionReceived?.invoke(senderId, senderName, preset)
@@ -1953,25 +2163,40 @@ class MultiplayerStudioEngine(
         acquireWifiLocks(highPerf = true)
         clientListenerJob?.cancel()
         clientListenerJob = scope.launch(KodanimaDispatchers.networkIo) {
-            var socket: Socket? = null
-            try {
-                socket = Socket()
-                tuneLowLatencySocket(socket)
-                socket.connect(InetSocketAddress(hostIp, hostPort), 6000)
-                clientSocket = socket
-                val closeAction: () -> Unit = { try { socket.close() } catch (_: Exception) {} }
-                clientCloseHandle = closeAction
-                runClientSessionStreams(
-                    inputStream = socket.getInputStream(),
-                    outputStream = socket.getOutputStream(),
-                    user = user,
-                    roomId = roomId,
-                    closeHandle = closeAction
-                )
-            } catch (e: Exception) {
-                try { socket?.close() } catch (_: Exception) {}
-                withContext(Dispatchers.Main) {
-                    onDisconnected?.invoke("Erro ao conectar: ${e.localizedMessage ?: "Tempo esgotado"}")
+            var attempt = 0
+            while (isActive) {
+                var socket: Socket? = null
+                try {
+                    socket = Socket()
+                    tuneLowLatencySocket(socket)
+                    socket.soTimeout = 30_000 // generous timeout during initial KNOCK + project state sync
+                    socket.connect(InetSocketAddress(hostIp, hostPort), 6000)
+                    clientSocket = socket
+                    val closeAction: () -> Unit = { try { socket.close() } catch (_: Exception) {} }
+                    clientCloseHandle = closeAction
+                    val shouldRetry = runClientSessionStreams(
+                        inputStream = socket.getInputStream(),
+                        outputStream = socket.getOutputStream(),
+                        user = user,
+                        roomId = roomId,
+                        closeHandle = closeAction,
+                        onHandshakeComplete = {
+                            try { socket.soTimeout = 20_000 } catch (_: Exception) {}
+                        }
+                    )
+                    if (!shouldRetry || !isActive || attempt >= 2) break
+                    attempt++
+                    delay(800L * attempt)
+                } catch (e: Exception) {
+                    try { socket?.close() } catch (_: Exception) {}
+                    if (!isActive || attempt >= 2) {
+                        withContext(Dispatchers.Main) {
+                            onDisconnected?.invoke("Erro ao conectar: ${e.localizedMessage ?: "Tempo esgotado"}")
+                        }
+                        break
+                    }
+                    attempt++
+                    delay(800L * attempt)
                 }
             }
         }
@@ -1992,15 +2217,24 @@ class MultiplayerStudioEngine(
         }
     }
 
-    private suspend fun runClientSessionStreams(
+    /**
+     * Runs the guest handshake (`KNOCK` -> `KNOCK_RESPONSE` + `CHUNKED_V2` project chunks),
+     * buffers any real-time canvas deltas arriving mid-transfer, invokes `onProjectSynced`,
+     * replays buffered deltas, and loops reading live room updates.
+     *
+     * Returns `true` only on an unexpected transient drop where auto-reconnect makes sense.
+     */
+    suspend fun runClientSessionStreams(
         inputStream: java.io.InputStream,
         outputStream: java.io.OutputStream,
         user: UserAccount,
         roomId: String,
-        closeHandle: () -> Unit
-    ) {
+        closeHandle: () -> Unit,
+        onHandshakeComplete: (() -> Unit)? = null
+    ): Boolean {
         var writer: BufferedWriter? = null
         var reader: BufferedReader? = null
+        var shouldAttemptReconnect = false
         try {
             writer = BufferedWriter(OutputStreamWriter(outputStream, Charsets.UTF_8), 65536)
             reader = BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8), 65536)
@@ -2023,10 +2257,67 @@ class MultiplayerStudioEngine(
             val resp = JSONObject(respLine)
 
             if (resp.optBoolean("accepted", false)) {
-                val projectJson = resp.optString("projectJson").ifEmpty {
+                val bufferedRealtimePackets = ArrayList<JSONObject>()
+                val inlineProjectJson = resp.optString("projectJson").ifEmpty {
                     resp.optJSONObject("project")?.toString() ?: ""
                 }
+                val projectJson = if (resp.optString("syncMode") == "CHUNKED_V2" || inlineProjectJson.isBlank()) {
+                    var chunkSlots: Array<String?>? = null
+                    var expectedTotalChunks = 0
+                    var expectedCrc = -1L
+                    var syncedProjectJson: String? = null
+                    while (syncedProjectJson == null) {
+                        val rawChunkLine = reader.readLine()
+                            ?: throw IllegalStateException("Transferência do projeto interrompida pelo anfitrião")
+                        val decodedLine = decodeFrameLine(rawChunkLine)
+                        val pkt = JSONObject(decodedLine)
+                        when (pkt.optString("type")) {
+                            "PROJECT_SYNC_BEGIN" -> {
+                                expectedTotalChunks = pkt.optInt("totalChunks", 0).coerceAtLeast(1)
+                                expectedCrc = pkt.optLong("crc32", -1L)
+                                chunkSlots = arrayOfNulls(expectedTotalChunks)
+                            }
+                            "PROJECT_SYNC_CHUNK" -> {
+                                val idx = pkt.optInt("index", -1)
+                                val tot = pkt.optInt("total", expectedTotalChunks)
+                                if (chunkSlots == null && tot > 0) {
+                                    expectedTotalChunks = tot
+                                    chunkSlots = arrayOfNulls(tot)
+                                }
+                                val arr = chunkSlots
+                                if (arr != null && idx in arr.indices) {
+                                    arr[idx] = pkt.optString("data", "")
+                                }
+                            }
+                            "PROJECT_SYNC_END" -> {
+                                val arr = chunkSlots ?: throw IllegalStateException("Cabeçalho de projeto ausente")
+                                val sb = StringBuilder(arr.size * SYNC_CHUNK_CHAR_SIZE)
+                                for (s in arr) {
+                                    if (s == null) throw IllegalStateException("Fragmento de projeto perdido")
+                                    sb.append(s)
+                                }
+                                val gzBytes = base64Decode(sb.toString())
+                                val endCrc = pkt.optLong("crc32", expectedCrc)
+                                if (endCrc >= 0L && crc32Hex(gzBytes) != endCrc) {
+                                    throw IllegalStateException("Falha de integridade CRC32 no projeto recebido")
+                                }
+                                syncedProjectJson = java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(gzBytes)).use { gz ->
+                                    gz.readBytes().toString(Charsets.UTF_8)
+                                }
+                            }
+                            else -> {
+                                // Buffer concurrent canvas operations received while chunks are in flight!
+                                bufferedRealtimePackets.add(pkt)
+                            }
+                        }
+                    }
+                    syncedProjectJson
+                } else {
+                    inlineProjectJson
+                }
+
                 val project = FileImportExportManager.projectFromJson(projectJson)
+                onHandshakeComplete?.invoke()
 
                 val hostId = resp.optString("hostId", "")
                 val hostName = resp.optString("hostName", "Anfitrião")
@@ -2053,6 +2344,11 @@ class MultiplayerStudioEngine(
                     onProjectSynced?.invoke(project)
                 }
 
+                // Replay any deltas received mid-sync strictly AFTER onProjectSynced
+                for (buffered in bufferedRealtimePackets) {
+                    if (dispatchClientSessionPacket(buffered, writer)) break
+                }
+
                 val pingJob = scope.launch(KodanimaDispatchers.networkIo) {
                     while (isActive && clientWriter != null) {
                         delay(2000)
@@ -2074,250 +2370,13 @@ class MultiplayerStudioEngine(
                         val rawLine = reader.readLine() ?: break
                         val line = decodeFrameLine(rawLine)
                         val packet = JSONObject(line)
-                        when (packet.optString("type")) {
-                            "STROKE" -> {
-                                val frameIndex = packet.getInt("frameIndex")
-                                val layerIndex = packet.getInt("layerIndex")
-                                val isLocalLayer = packet.optBoolean("isLocalLayer", false)
-                                val stroke = parseStrokeFromJson(packet.getJSONObject("stroke"))
-                                committedStrokeIds.add(stroke.id)
-                                if (committedStrokeIds.size > 4096) committedStrokeIds.clear()
-                                if (stroke.authorId.isNotBlank()) {
-                                    pendingIncomingLiveStrokes.remove(stroke.authorId)
-                                }
-                                withContext(Dispatchers.Main) {
-                                    onStrokeReceived?.invoke(frameIndex, layerIndex, stroke, isLocalLayer)
-                                }
-                            }
-                            "CLEAR_FRAME" -> {
-                                val frameIndex = packet.getInt("frameIndex")
-                                withContext(Dispatchers.Main) {
-                                    onClearFrameReceived?.invoke(frameIndex)
-                                }
-                            }
-                            "ADD_FRAME" -> {
-                                val insertAt = packet.getInt("insertAt")
-                                withContext(Dispatchers.Main) {
-                                    onAddFrameReceived?.invoke(insertAt)
-                                }
-                            }
-                            "ADD_LAYER" -> {
-                                val layerName = packet.optString("layerName", "Camada")
-                                withContext(Dispatchers.Main) {
-                                    onAddLayerReceived?.invoke(layerName)
-                                }
-                            }
-                            "MOVE_LAYER" -> {
-                                val fromIndex = packet.optInt("fromIndex", -1)
-                                val toIndex = packet.optInt("toIndex", -1)
-                                if (fromIndex >= 0 && toIndex >= 0) {
-                                    withContext(Dispatchers.Main) {
-                                        onMoveLayerReceived?.invoke(fromIndex, toIndex)
-                                    }
-                                }
-                            }
-                            "SYNC_FRAME_LOCAL_LAYERS" -> {
-                                val frameIndex = packet.optInt("frameIndex", 0)
-                                val arr = packet.optJSONArray("localLayers")
-                                val list = if (arr != null) {
-                                    (0 until arr.length()).mapNotNull { i ->
-                                        arr.optJSONObject(i)?.let {
-                                            FileImportExportManager.jsonToLayer(it, i, "Subcamada")
-                                        }
-                                    }
-                                } else emptyList()
-                                withContext(Dispatchers.Main) {
-                                    onFrameLocalLayersReceived?.invoke(frameIndex, list)
-                                }
-                            }
-                            "CURSOR" -> {
-                                val cursor = RemotePeerCursor(
-                                    peerId = packet.getString("peerId"),
-                                    peerName = packet.getString("peerName"),
-                                    color = packet.getLong("color"),
-                                    frameIndex = packet.getInt("frameIndex"),
-                                    x = packet.getDouble("x").toFloat(),
-                                    y = packet.getDouble("y").toFloat(),
-                                    isDrawing = packet.optBoolean("isDrawing", false)
-                                )
-                                ensureIncomingCoalescerStarted()
-                                pendingIncomingCursors[cursor.peerId] = cursor
-                                incomingCoalesceSignal.trySend(Unit)
-                            }
-                            "STROKE_PREVIEW" -> {
-                                val peerId = packet.optString("peerId", "")
-                                val frameIndex = packet.optInt("frameIndex", 0)
-                                val layerIndex = packet.optInt("layerIndex", 0)
-                                val isLocalLayer = packet.optBoolean("isLocalLayer", false)
-                                val seq = packet.optLong("seq", 0L)
-                                val strokeObj = packet.optJSONObject("stroke")
-                                val stroke = strokeObj?.let { parseStrokeFromJson(it) }
-                                if (peerId.isNotBlank()) {
-                                    val prevSeq = lastPeerPreviewSeq[peerId] ?: 0L
-                                    val isOutOfOrder = seq > 0L && seq < prevSeq
-                                    val isAlreadyCommitted = stroke != null && stroke.id in committedStrokeIds
-                                    if (!isOutOfOrder && !isAlreadyCommitted) {
-                                        if (seq > 0L) lastPeerPreviewSeq[peerId] = seq
-                                        ensureIncomingCoalescerStarted()
-                                        pendingIncomingLiveStrokes[peerId] = IncomingLiveStroke(
-                                            peerId = peerId,
-                                            frameIndex = frameIndex,
-                                            layerIndex = layerIndex,
-                                            stroke = stroke,
-                                            isLocalLayer = isLocalLayer
-                                        )
-                                        incomingCoalesceSignal.trySend(Unit)
-                                    }
-                                }
-                            }
-                            "BRUSH_DEF" -> {
-                                val senderId = packet.optString("senderId", "")
-                                val senderName = packet.optString("senderName", "Amigo")
-                                val brushObj = packet.optJSONObject("brush")
-                                val preset = brushObj?.let { KritaBrushImporter.jsonToBrushPreset(it) }
-                                if (preset != null && senderId.isNotBlank()) {
-                                    withContext(Dispatchers.Main) {
-                                        onBrushDefinitionReceived?.invoke(senderId, senderName, preset)
-                                    }
-                                }
-                            }
-                            "UNDO_STROKE", "REDO_STROKE" -> {
-                                val opType = packet.optString("type")
-                                val authorId = packet.optString("authorId", "")
-                                val frameIndex = packet.optInt("frameIndex", 0)
-                                val layerIndex = packet.optInt("layerIndex", 0)
-                                val isLocalLayer = packet.optBoolean("isLocalLayer", false)
-                                val strokeIds = mutableListOf<String>()
-                                val idArr = packet.optJSONArray("strokeIds")
-                                if (idArr != null) {
-                                    for (i in 0 until idArr.length()) {
-                                        strokeIds.add(idArr.getString(i))
-                                    }
-                                }
-                                val strokesList = mutableListOf<DrawingStroke>()
-                                val stArr = packet.optJSONArray("strokes")
-                                if (stArr != null) {
-                                    for (i in 0 until stArr.length()) {
-                                        strokesList.add(parseStrokeFromJson(stArr.getJSONObject(i)))
-                                    }
-                                }
-                                withContext(Dispatchers.Main) {
-                                    onRemoteUndoRedoOpReceived?.invoke(opType, authorId, frameIndex, layerIndex, strokeIds, strokesList, isLocalLayer)
-                                }
-                            }
-                            "CURSOR_ICON_UPDATE" -> {
-                                val peerId = packet.optString("peerId", "")
-                                val cursorB64 = packet.optString("customCursorBase64", "").ifEmpty { null }
-                                if (peerId.isNotBlank()) {
-                                    withContext(Dispatchers.Main) {
-                                        onPeerCursorIconUpdated?.invoke(peerId, cursorB64)
-                                    }
-                                }
-                            }
-                            "PEER_LEFT" -> {
-                                val leftPeerId = packet.optString("peerId", "")
-                                if (leftPeerId.isNotBlank()) {
-                                    withContext(Dispatchers.Main) {
-                                        onPeerLeft?.invoke(leftPeerId)
-                                    }
-                                }
-                            }
-                            "PEERS_LIST" -> {
-                                val arr = packet.optJSONArray("peers")
-                                if (arr != null) {
-                                    val list = mutableListOf<ConnectedFriendInfo>()
-                                    for (i in 0 until arr.length()) {
-                                        val pObj = arr.getJSONObject(i)
-                                        val pid = pObj.optString("id", "")
-                                        val b64 = pObj.optString("avatarBase64", "").ifEmpty { null }
-                                        val cursorB64 = pObj.optString("customCursorBase64", "").ifEmpty { null }
-                                        val savedAvatarUri = if (b64 != null) {
-                                            appContext?.let { AvatarTransferHelper.savePeerAvatarFromBase64(it, pid, b64) }
-                                        } else null
-                                        list.add(
-                                            ConnectedFriendInfo(
-                                                id = pid,
-                                                name = pObj.optString("name", "Amigo"),
-                                                avatarUri = savedAvatarUri,
-                                                avatarBase64 = b64,
-                                                avatarColor = pObj.optLong("avatarColor", 0xFF00E5FF),
-                                                customCursorBase64 = cursorB64,
-                                                isHost = pObj.optBoolean("isHost", false),
-                                                pingMs = pObj.optInt("pingMs", 12)
-                                            )
-                                        )
-                                    }
-                                    withContext(Dispatchers.Main) {
-                                        onConnectedPeersUpdated?.invoke(list)
-                                    }
-                                }
-                            }
-                            "HOST_SHUTDOWN" -> {
-                                val reasonMsg = packet.optString("message", "o dono da casa saiu :(")
-                                shutdownHandled = true
-                                withContext(Dispatchers.Main) {
-                                    onHostShutdown?.invoke(reasonMsg)
-                                }
-                                break
-                            }
-                            "CAMERA3D_SYNC" -> {
-                                val senderId = packet.optString("senderId", "")
-                                val camObj = packet.optJSONObject("camera3D")
-                                if (camObj != null) {
-                                    val parsedCam = FileImportExportManager.jsonToCamera3D(camObj)
-                                    withContext(Dispatchers.Main) {
-                                        onCamera3DSyncReceived?.invoke(senderId, parsedCam)
-                                    }
-                                }
-                            }
-                            "OBJECT3D_TEX_SYNC" -> {
-                                val senderId = packet.optString("senderId", "")
-                                val objectId = packet.optString("objectId", "")
-                                val objJson = packet.optJSONObject("object")
-                                if (objectId.isNotBlank() && objJson != null) {
-                                    val parsedObj = FileImportExportManager.jsonToSceneObject3D(objJson)
-                                    withContext(Dispatchers.Main) {
-                                        onObject3DTexSyncReceived?.invoke(
-                                            senderId,
-                                            objectId,
-                                            parsedObj.uvSlots,
-                                            parsedObj.activeUvSlotIndex,
-                                            parsedObj.paintLayers,
-                                            parsedObj.activePaintLayerIndex,
-                                            parsedObj.bakedTextureBase64
-                                        )
-                                    }
-                                }
-                            }
-                            "SCENE3D_ASSET" -> {
-                                val senderId = packet.optString("senderId", "")
-                                val objectId = packet.optString("objectId", "")
-                                val fileName = packet.optString("fileName", "model.glb")
-                                val bytesB64 = packet.optString("bytesBase64", "")
-                                if (objectId.isNotBlank() && bytesB64.isNotBlank()) {
-                                    withContext(Dispatchers.Main) {
-                                        onScene3DAssetReceived?.invoke(senderId, objectId, fileName, bytesB64)
-                                    }
-                                }
-                            }
-                            "PING" -> {
-                                val ts = packet.getLong("timestamp")
-                                val pong = JSONObject().apply {
-                                    put("type", "PONG")
-                                    put("timestamp", ts)
-                                }.toString()
-                                try { writeLineThreadSafe(writer, pong) } catch (_: Exception) {}
-                            }
-                            "PONG" -> {
-                                val ts = packet.getLong("timestamp")
-                                val rtt = (System.currentTimeMillis() - ts).toInt().coerceAtLeast(1)
-                                withContext(Dispatchers.Main) {
-                                    onPingUpdated?.invoke(rtt)
-                                }
-                            }
+                        if (packet.optString("type") == "HOST_SHUTDOWN") {
+                            shutdownHandled = true
                         }
+                        if (dispatchClientSessionPacket(packet, writer)) break
                     }
                     if (!shutdownHandled) {
+                        shouldAttemptReconnect = true
                         withContext(Dispatchers.Main) {
                             onHostShutdown?.invoke("o dono da casa saiu :(")
                         }
@@ -2333,6 +2392,7 @@ class MultiplayerStudioEngine(
                 closeHandle()
             }
         } catch (e: Exception) {
+            shouldAttemptReconnect = true
             withContext(Dispatchers.Main) {
                 onDisconnected?.invoke("Erro ao conectar: ${e.localizedMessage ?: "Tempo esgotado"}")
             }
@@ -2344,6 +2404,255 @@ class MultiplayerStudioEngine(
             try { closeHandle() } catch (_: Exception) {}
             if (activeRoomInfo == null) releaseWifiLocks(releaseHighPerfOnly = true)
         }
+        return shouldAttemptReconnect
+    }
+
+    private suspend fun dispatchClientSessionPacket(
+        packet: JSONObject,
+        writer: BufferedWriter
+    ): Boolean {
+        when (packet.optString("type")) {
+            "STROKE" -> {
+                val frameIndex = packet.getInt("frameIndex")
+                val layerIndex = packet.getInt("layerIndex")
+                val isLocalLayer = packet.optBoolean("isLocalLayer", false)
+                val stroke = parseStrokeFromJson(packet.getJSONObject("stroke"))
+                committedStrokeIds.add(stroke.id)
+                if (committedStrokeIds.size > 4096) committedStrokeIds.clear()
+                if (stroke.authorId.isNotBlank()) {
+                    pendingIncomingLiveStrokes.remove(stroke.authorId)
+                }
+                withContext(Dispatchers.Main) {
+                    onStrokeReceived?.invoke(frameIndex, layerIndex, stroke, isLocalLayer)
+                }
+            }
+            "CLEAR_FRAME" -> {
+                val frameIndex = packet.getInt("frameIndex")
+                withContext(Dispatchers.Main) {
+                    onClearFrameReceived?.invoke(frameIndex)
+                }
+            }
+            "ADD_FRAME" -> {
+                val insertAt = packet.getInt("insertAt")
+                withContext(Dispatchers.Main) {
+                    onAddFrameReceived?.invoke(insertAt)
+                }
+            }
+            "ADD_LAYER" -> {
+                val layerName = packet.optString("layerName", "Camada")
+                withContext(Dispatchers.Main) {
+                    onAddLayerReceived?.invoke(layerName)
+                }
+            }
+            "MOVE_LAYER" -> {
+                val fromIndex = packet.optInt("fromIndex", -1)
+                val toIndex = packet.optInt("toIndex", -1)
+                if (fromIndex >= 0 && toIndex >= 0) {
+                    withContext(Dispatchers.Main) {
+                        onMoveLayerReceived?.invoke(fromIndex, toIndex)
+                    }
+                }
+            }
+            "SYNC_FRAME_LOCAL_LAYERS" -> {
+                val frameIndex = packet.optInt("frameIndex", 0)
+                val arr = packet.optJSONArray("localLayers")
+                val list = if (arr != null) {
+                    (0 until arr.length()).mapNotNull { i ->
+                        arr.optJSONObject(i)?.let {
+                            FileImportExportManager.jsonToLayer(it, i, "Subcamada")
+                        }
+                    }
+                } else emptyList()
+                withContext(Dispatchers.Main) {
+                    onFrameLocalLayersReceived?.invoke(frameIndex, list)
+                }
+            }
+            "CURSOR" -> {
+                val cursor = RemotePeerCursor(
+                    peerId = packet.getString("peerId"),
+                    peerName = packet.getString("peerName"),
+                    color = packet.getLong("color"),
+                    frameIndex = packet.getInt("frameIndex"),
+                    x = packet.getDouble("x").toFloat(),
+                    y = packet.getDouble("y").toFloat(),
+                    isDrawing = packet.optBoolean("isDrawing", false)
+                )
+                ensureIncomingCoalescerStarted()
+                pendingIncomingCursors[cursor.peerId] = cursor
+                incomingCoalesceSignal.trySend(Unit)
+            }
+            "STROKE_PREVIEW" -> {
+                val peerId = packet.optString("peerId", "")
+                val frameIndex = packet.optInt("frameIndex", 0)
+                val layerIndex = packet.optInt("layerIndex", 0)
+                val isLocalLayer = packet.optBoolean("isLocalLayer", false)
+                val seq = packet.optLong("seq", 0L)
+                val strokeObj = packet.optJSONObject("stroke")
+                val stroke = strokeObj?.let { parseStrokeFromJson(it) }
+                if (peerId.isNotBlank()) {
+                    val prevSeq = lastPeerPreviewSeq[peerId] ?: 0L
+                    val isOutOfOrder = seq > 0L && seq < prevSeq
+                    val isAlreadyCommitted = stroke != null && stroke.id in committedStrokeIds
+                    if (!isOutOfOrder && !isAlreadyCommitted) {
+                        if (seq > 0L) lastPeerPreviewSeq[peerId] = seq
+                        ensureIncomingCoalescerStarted()
+                        pendingIncomingLiveStrokes[peerId] = IncomingLiveStroke(
+                            peerId = peerId,
+                            frameIndex = frameIndex,
+                            layerIndex = layerIndex,
+                            stroke = stroke,
+                            isLocalLayer = isLocalLayer
+                        )
+                        incomingCoalesceSignal.trySend(Unit)
+                    }
+                }
+            }
+            "BRUSH_DEF" -> {
+                val senderId = packet.optString("senderId", "")
+                val senderName = packet.optString("senderName", "Amigo")
+                val brushObj = packet.optJSONObject("brush")
+                val preset = brushObj?.let { RustKritaBrushEngine.jsonToBrushPreset(it) }
+                if (preset != null && senderId.isNotBlank()) {
+                    withContext(Dispatchers.Main) {
+                        onBrushDefinitionReceived?.invoke(senderId, senderName, preset)
+                    }
+                }
+            }
+            "UNDO_STROKE", "REDO_STROKE" -> {
+                val opType = packet.optString("type")
+                val authorId = packet.optString("authorId", "")
+                val frameIndex = packet.optInt("frameIndex", 0)
+                val layerIndex = packet.optInt("layerIndex", 0)
+                val isLocalLayer = packet.optBoolean("isLocalLayer", false)
+                val strokeIds = mutableListOf<String>()
+                val idArr = packet.optJSONArray("strokeIds")
+                if (idArr != null) {
+                    for (i in 0 until idArr.length()) {
+                        strokeIds.add(idArr.getString(i))
+                    }
+                }
+                val strokesList = mutableListOf<DrawingStroke>()
+                val stArr = packet.optJSONArray("strokes")
+                if (stArr != null) {
+                    for (i in 0 until stArr.length()) {
+                        strokesList.add(parseStrokeFromJson(stArr.getJSONObject(i)))
+                    }
+                }
+                withContext(Dispatchers.Main) {
+                    onRemoteUndoRedoOpReceived?.invoke(opType, authorId, frameIndex, layerIndex, strokeIds, strokesList, isLocalLayer)
+                }
+            }
+            "CURSOR_ICON_UPDATE" -> {
+                val peerId = packet.optString("peerId", "")
+                val cursorB64 = packet.optString("customCursorBase64", "").ifEmpty { null }
+                if (peerId.isNotBlank()) {
+                    withContext(Dispatchers.Main) {
+                        onPeerCursorIconUpdated?.invoke(peerId, cursorB64)
+                    }
+                }
+            }
+            "PEER_LEFT" -> {
+                val leftPeerId = packet.optString("peerId", "")
+                if (leftPeerId.isNotBlank()) {
+                    withContext(Dispatchers.Main) {
+                        onPeerLeft?.invoke(leftPeerId)
+                    }
+                }
+            }
+            "PEERS_LIST" -> {
+                val arr = packet.optJSONArray("peers")
+                if (arr != null) {
+                    val list = mutableListOf<ConnectedFriendInfo>()
+                    for (i in 0 until arr.length()) {
+                        val pObj = arr.getJSONObject(i)
+                        val pid = pObj.optString("id", "")
+                        val b64 = pObj.optString("avatarBase64", "").ifEmpty { null }
+                        val cursorB64 = pObj.optString("customCursorBase64", "").ifEmpty { null }
+                        val savedAvatarUri = if (b64 != null) {
+                            appContext?.let { AvatarTransferHelper.savePeerAvatarFromBase64(it, pid, b64) }
+                        } else null
+                        list.add(
+                            ConnectedFriendInfo(
+                                id = pid,
+                                name = pObj.optString("name", "Amigo"),
+                                avatarUri = savedAvatarUri,
+                                avatarBase64 = b64,
+                                avatarColor = pObj.optLong("avatarColor", 0xFF00E5FF),
+                                customCursorBase64 = cursorB64,
+                                isHost = pObj.optBoolean("isHost", false),
+                                pingMs = pObj.optInt("pingMs", 12)
+                            )
+                        )
+                    }
+                    withContext(Dispatchers.Main) {
+                        onConnectedPeersUpdated?.invoke(list)
+                    }
+                }
+            }
+            "HOST_SHUTDOWN" -> {
+                val reasonMsg = packet.optString("message", "o dono da casa saiu :(")
+                withContext(Dispatchers.Main) {
+                    onHostShutdown?.invoke(reasonMsg)
+                }
+                return true
+            }
+            "CAMERA3D_SYNC" -> {
+                val senderId = packet.optString("senderId", "")
+                val camObj = packet.optJSONObject("camera3D")
+                if (camObj != null) {
+                    val parsedCam = FileImportExportManager.jsonToCamera3D(camObj)
+                    withContext(Dispatchers.Main) {
+                        onCamera3DSyncReceived?.invoke(senderId, parsedCam)
+                    }
+                }
+            }
+            "OBJECT3D_TEX_SYNC" -> {
+                val senderId = packet.optString("senderId", "")
+                val objectId = packet.optString("objectId", "")
+                val objJson = packet.optJSONObject("object")
+                if (objectId.isNotBlank() && objJson != null) {
+                    val parsedObj = FileImportExportManager.jsonToSceneObject3D(objJson)
+                    withContext(Dispatchers.Main) {
+                        onObject3DTexSyncReceived?.invoke(
+                            senderId,
+                            objectId,
+                            parsedObj.uvSlots,
+                            parsedObj.activeUvSlotIndex,
+                            parsedObj.paintLayers,
+                            parsedObj.activePaintLayerIndex,
+                            parsedObj.bakedTextureBase64
+                        )
+                    }
+                }
+            }
+            "SCENE3D_ASSET" -> {
+                val senderId = packet.optString("senderId", "")
+                val objectId = packet.optString("objectId", "")
+                val fileName = packet.optString("fileName", "model.glb")
+                val bytesB64 = packet.optString("bytesBase64", "")
+                if (objectId.isNotBlank() && bytesB64.isNotBlank()) {
+                    withContext(Dispatchers.Main) {
+                        onScene3DAssetReceived?.invoke(senderId, objectId, fileName, bytesB64)
+                    }
+                }
+            }
+            "PING" -> {
+                val ts = packet.getLong("timestamp")
+                val pong = JSONObject().apply {
+                    put("type", "PONG")
+                    put("timestamp", ts)
+                }.toString()
+                try { writeLineThreadSafe(writer, pong) } catch (_: Exception) {}
+            }
+            "PONG" -> {
+                val ts = packet.getLong("timestamp")
+                val rtt = (System.currentTimeMillis() - ts).toInt().coerceAtLeast(1)
+                withContext(Dispatchers.Main) {
+                    onPingUpdated?.invoke(rtt)
+                }
+            }
+        }
+        return false
     }
 
     // --- Real-Time Collaborative Delta Senders ---
@@ -2373,7 +2682,12 @@ class MultiplayerStudioEngine(
         if (clientWriter == null && hostClientWriters.isEmpty()) return
         ensureSessionSenderStarted()
         if ((type == "CURSOR" || type == "STROKE_PREVIEW") && outboundQueueDepth.get() > 6) return
-        if (sessionSendChannel.trySend(type to packet).isSuccess) {
+        val wirePacket = if (type in setOf("STROKE", "STROKE_PREVIEW", "CURSOR", "UNDO_STROKE", "ADD_LAYER", "MOVE_LAYER")) {
+            encodeVectorDeltaWire(packet)
+        } else {
+            packet
+        }
+        if (sessionSendChannel.trySend(type to wirePacket).isSuccess) {
             outboundQueueDepth.incrementAndGet()
         }
     }
@@ -2490,7 +2804,7 @@ class MultiplayerStudioEngine(
             put("type", "BRUSH_DEF")
             put("senderId", senderId)
             put("senderName", senderName)
-            put("brush", KritaBrushImporter.brushPresetToJson(preset))
+            put("brush", RustKritaBrushEngine.brushPresetToJson(preset))
         }.toString()
         broadcastSessionPacket(packet, "BRUSH_DEF")
     }

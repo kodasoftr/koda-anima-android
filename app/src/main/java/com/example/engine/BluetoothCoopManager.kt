@@ -6,11 +6,21 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothServerSocket
 import android.bluetooth.BluetoothSocket
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertiseSettings
+import android.bluetooth.le.BluetoothLeAdvertiser
+import android.bluetooth.le.BluetoothLeScanner
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
+import android.os.ParcelUuid
 import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
@@ -29,7 +39,7 @@ data class BluetoothPeerItem(
 )
 
 /**
- * Native Android Bluetooth Classic RFCOMM transport for Kodanima 2D Coop.
+ * Native Android Bluetooth Classic RFCOMM + BLE discovery/beacon transport for Kodanima 2D Coop.
  * Enables full real-time Canvas collaboration when there is zero Wi-Fi router or internet.
  */
 class BluetoothCoopManager(
@@ -54,6 +64,10 @@ class BluetoothCoopManager(
     private var acceptJob: Job? = null
     private var connectJob: Job? = null
     private var receiverRegistered = false
+    private var bleScanner: BluetoothLeScanner? = null
+    private var bleScanCallback: ScanCallback? = null
+    private var bleAdvertiser: BluetoothLeAdvertiser? = null
+    private var bleAdvertiseCallback: AdvertiseCallback? = null
 
     private val discoveryReceiver = object : BroadcastReceiver() {
         @SuppressLint("MissingPermission")
@@ -111,9 +125,97 @@ class BluetoothCoopManager(
             }
             if (bt.isDiscovering) bt.cancelDiscovery()
             bt.startDiscovery()
-            onStatusMessage("Procurando aparelhos Bluetooth próximos...")
+            startBleScan(bt)
+            onStatusMessage("Procurando aparelhos Bluetooth (Clássico + BLE) próximos...")
         } catch (e: SecurityException) {
             onStatusMessage("Permissão Bluetooth negada.")
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startBleScan(bt: BluetoothAdapter) {
+        try {
+            stopBleScan()
+            val scanner = bt.bluetoothLeScanner ?: return
+            val cb = object : ScanCallback() {
+                override fun onScanResult(callbackType: Int, result: ScanResult) {
+                    val dev = result.device ?: return
+                    val addr = dev.address ?: return
+                    val devName = try {
+                        result.scanRecord?.deviceName ?: dev.name ?: addr
+                    } catch (_: SecurityException) {
+                        addr
+                    }
+                    val bonded = try {
+                        dev.bondState == BluetoothDevice.BOND_BONDED
+                    } catch (_: SecurityException) {
+                        false
+                    }
+                    discoveredMap[addr] = BluetoothPeerItem(devName, addr, bonded)
+                    onDevicesUpdated(discoveredMap.values.toList())
+                }
+            }
+            val filter = ScanFilter.Builder()
+                .setServiceUuid(ParcelUuid(KODANIMA_BT_UUID))
+                .build()
+            val settings = ScanSettings.Builder()
+                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                .build()
+            scanner.startScan(listOf(filter), settings, cb)
+            bleScanner = scanner
+            bleScanCallback = cb
+        } catch (_: Exception) {
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun stopBleScan() {
+        try {
+            val cb = bleScanCallback
+            if (cb != null) {
+                bleScanner?.stopScan(cb)
+            }
+        } catch (_: Exception) {
+        } finally {
+            bleScanCallback = null
+            bleScanner = null
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startBleAdvertising(bt: BluetoothAdapter) {
+        try {
+            stopBleAdvertising()
+            if (!bt.isMultipleAdvertisementSupported) return
+            val adv = bt.bluetoothLeAdvertiser ?: return
+            val settings = AdvertiseSettings.Builder()
+                .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+                .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
+                .setConnectable(true)
+                .build()
+            val data = AdvertiseData.Builder()
+                .setIncludeDeviceName(true)
+                .addServiceUuid(ParcelUuid(KODANIMA_BT_UUID))
+                .build()
+            val cb = object : AdvertiseCallback() {}
+            adv.startAdvertising(settings, data, cb)
+            bleAdvertiser = adv
+            bleAdvertiseCallback = cb
+        } catch (_: Exception) {
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun stopBleAdvertising() {
+        try {
+            val cb = bleAdvertiseCallback
+            if (cb != null) {
+                bleAdvertiser?.stopAdvertising(cb)
+            }
+        } catch (_: Exception) {
+        } finally {
+            bleAdvertiseCallback = null
+            bleAdvertiser = null
         }
     }
 
@@ -123,6 +225,7 @@ class BluetoothCoopManager(
         val bt = adapter ?: return
         if (!PermissionHelper.hasBluetoothPermission(context) || !bt.isEnabled) return
 
+        startBleAdvertising(bt)
         acceptJob = scope.launch(Dispatchers.IO) {
             try {
                 val ss = bt.listenUsingRfcommWithServiceRecord(SERVICE_NAME, KODANIMA_BT_UUID)
@@ -164,6 +267,7 @@ class BluetoothCoopManager(
             var socket: BluetoothSocket? = null
             try {
                 try { if (bt.isDiscovering) bt.cancelDiscovery() } catch (_: Exception) {}
+                stopBleScan()
                 val device = bt.getRemoteDevice(address)
                 socket = try {
                     device.createRfcommSocketToServiceRecord(KODANIMA_BT_UUID).apply { connect() }
@@ -193,12 +297,14 @@ class BluetoothCoopManager(
     fun stopServerOnly() {
         acceptJob?.cancel()
         acceptJob = null
+        stopBleAdvertising()
         try { serverSocket?.close() } catch (_: Exception) {}
         serverSocket = null
     }
 
     fun stopAll() {
         stopServerOnly()
+        stopBleScan()
         connectJob?.cancel()
         connectJob = null
         if (receiverRegistered) {

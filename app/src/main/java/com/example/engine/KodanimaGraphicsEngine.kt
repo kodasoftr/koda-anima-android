@@ -1169,6 +1169,7 @@ object KodanimaGraphicsEngine {
         var workBitmap: Bitmap? = null
         var baseLayerRef: Layer? = baseLayerForFirstClipped?.takeIf { it.isVisible && it.opacity > 0f }
         var baseExtraRef: List<DrawingStroke>? = if (baseLayerRef != null) baseExtraStrokes else null
+        var sawNonClippedLayerBelow = baseLayerForFirstClipped != null
         var baseMaskReady = false
 
         val blendPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
@@ -1181,6 +1182,7 @@ object KodanimaGraphicsEngine {
                 val layer = layers[i]
                 val extra = extraStrokesByLayerIndex?.get(i)
                 if (!layer.isClippingMask) {
+                    sawNonClippedLayerBelow = true
                     if (!layer.isVisible || layer.opacity <= 0f) {
                         baseLayerRef = null
                         baseExtraRef = null
@@ -1248,7 +1250,73 @@ object KodanimaGraphicsEngine {
                     }
                 } else {
                     if (!layer.isVisible || layer.opacity <= 0f) continue
-                    val base = baseLayerRef ?: continue
+                    val base = baseLayerRef
+                    if (base == null) {
+                        if (sawNonClippedLayerBelow) {
+                            // Base layer exists below but is hidden/zero-opacity: clipped child stays hidden
+                            continue
+                        }
+                        // Orphan clipping mask (e.g. bottom layer 0 flagged as clipping mask with no base below): render unclipped
+                        baseLayerRef = layer
+                        baseExtraRef = extra
+                        baseMaskReady = false
+                        if (layer.blendEffect == LayerBlendEffect.NORMAL) {
+                            if (useVpMat) {
+                                canvas.save()
+                                canvas.concat(viewportMatrix!!)
+                            } else if (effScale != 1.0f) {
+                                canvas.save()
+                                canvas.scale(effScale, effScale)
+                            }
+                            drawLayerToCanvas(
+                                layer = layer,
+                                canvas = canvas,
+                                targetWidth = targetWidth,
+                                targetHeight = targetHeight,
+                                alphaMultiplier = 1.0f,
+                                colorFilterOverride = colorFilterOverride,
+                                visibleBounds = visibleBounds,
+                                extraStrokes = extra,
+                                densityMultiplier = densityMultiplier,
+                                allowOutOfBounds = effOutOfBounds
+                            )
+                            if (useVpMat || effScale != 1.0f) {
+                                canvas.restore()
+                            }
+                        } else {
+                            val wb = workBitmap ?: KodanimaBitmapPool.acquire(
+                                w, h, Bitmap.Config.ARGB_8888, android.graphics.Color.TRANSPARENT
+                            ).also { workBitmap = it }
+                            val wc = Canvas(wb)
+                            wc.drawColor(android.graphics.Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+                            if (useVpMat) {
+                                wc.save()
+                                wc.concat(viewportMatrix!!)
+                            } else if (effScale != 1.0f) {
+                                wc.save()
+                                wc.scale(effScale, effScale)
+                            }
+                            drawLayerToCanvas(
+                                layer = layer,
+                                canvas = wc,
+                                targetWidth = targetWidth,
+                                targetHeight = targetHeight,
+                                alphaMultiplier = 1.0f,
+                                colorFilterOverride = colorFilterOverride,
+                                visibleBounds = visibleBounds,
+                                extraStrokes = extra,
+                                densityMultiplier = densityMultiplier,
+                                allowOutOfBounds = effOutOfBounds
+                            )
+                            if (useVpMat || effScale != 1.0f) {
+                                wc.restore()
+                            }
+                            blendPaint.alpha = 255
+                            applyLayerBlendMode(blendPaint, layer.blendEffect)
+                            canvas.drawBitmap(wb, 0f, 0f, blendPaint)
+                        }
+                        continue
+                    }
 
                     // Lazy-populate alpha mask bitmap of the nearest visible non-clipped layer below
                     if (!baseMaskReady) {
@@ -1360,7 +1428,7 @@ object KodanimaGraphicsEngine {
             val s = baseStrokes[i]
             if (s.tool == ToolType.ERASER) hasEraser = true
             if (s.points.isNotEmpty()) {
-                val pad = s.brushSize * 1.6f + 16f
+                val pad = s.brushSize * 2.4f + 36f
                 if (s.minX != Float.MAX_VALUE && s.maxX != -Float.MAX_VALUE) {
                     if (s.minX - pad < minX) minX = s.minX - pad
                     if (s.minY - pad < minY) minY = s.minY - pad
@@ -1381,7 +1449,7 @@ object KodanimaGraphicsEngine {
                 val s = extraStrokes[i]
                 if (s.tool == ToolType.ERASER) hasEraser = true
                 if (s.points.isNotEmpty()) {
-                    val pad = s.brushSize * 1.6f + 16f
+                    val pad = s.brushSize * 2.4f + 36f
                     if (s.minX != Float.MAX_VALUE && s.maxX != -Float.MAX_VALUE) {
                         if (s.minX - pad < minX) minX = s.minX - pad
                         if (s.minY - pad < minY) minY = s.minY - pad
@@ -1399,20 +1467,22 @@ object KodanimaGraphicsEngine {
             }
         }
 
-        // Isolate via bounded saveLayer when ERASER is present OR layer opacity < 1f so strokes never
-        // compound alpha irregularly or "dissolve" on Onion Skin / semi-transparent layers.
+        // Isolate via bounded saveLayer when ERASER is present OR semi-transparent multi-stroke layer needs flat alpha;
+        // single non-eraser strokes without attachments can draw directly with strokeAlphaMult to avoid tile edge seams.
         val scratch = scratchThreadLocal.get()!!
-        val needsLayerIsolation = hasEraser || layerAlpha < 0.999f
+        val totalItemCount = baseStrokes.size + extraCount
+        val needsLayerIsolation = hasEraser || (layerAlpha < 0.999f && (totalItemCount > 1 || hasAttachment))
         val layerCount = if (needsLayerIsolation) {
+            val savePad = if (allowOutOfBounds) 12f else 0f
             val lLeft: Float
             val lTop: Float
             val lRight: Float
             val lBottom: Float
             if (allowOutOfBounds) {
-                lLeft = if (visibleBounds != null) max(minX, visibleBounds.left) else minX
-                lTop = if (visibleBounds != null) max(minY, visibleBounds.top) else minY
-                lRight = if (visibleBounds != null) min(maxX, visibleBounds.right) else maxX
-                lBottom = if (visibleBounds != null) min(maxY, visibleBounds.bottom) else maxY
+                lLeft = (if (visibleBounds != null) max(minX, visibleBounds.left) else minX) - savePad
+                lTop = (if (visibleBounds != null) max(minY, visibleBounds.top) else minY) - savePad
+                lRight = (if (visibleBounds != null) min(maxX, visibleBounds.right) else maxX) + savePad
+                lBottom = (if (visibleBounds != null) min(maxY, visibleBounds.bottom) else maxY) + savePad
             } else {
                 lLeft = max(0f, if (visibleBounds != null) max(minX, visibleBounds.left) else minX)
                 lTop = max(0f, if (visibleBounds != null) max(minY, visibleBounds.top) else minY)
