@@ -8,9 +8,11 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -18,6 +20,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -88,6 +91,10 @@ import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.Visibility
@@ -97,6 +104,8 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.VolumeDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -110,11 +119,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import kotlinx.coroutines.launch
@@ -124,13 +135,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.engine.MediaAssetManager
@@ -145,6 +160,8 @@ import com.example.model.Layer
 import com.example.model.MultiplayerRole
 import com.example.model.StageSelection
 import com.example.model.StageTargetType
+import com.example.model.SymbolBehavior
+import com.example.model.SymbolPlayMode
 import com.example.model.TimelineLayoutMode
 import com.example.model.ToolType
 import com.example.ui.components.BrushPresetsBar
@@ -156,6 +173,7 @@ import com.example.ui.components.CanvasView
 import com.example.ui.components.CollaboratorHorizontalStrip
 import com.example.ui.components.ColorPaletteTrayModal
 import com.example.ui.components.ColorPickerDialog
+import com.example.ui.components.CreateSymbolDialog
 import com.example.ui.components.EraserVectorIcon
 import com.example.ui.components.ExportDialog
 import com.example.ui.components.ExtraToolsFloatingMenu
@@ -175,6 +193,9 @@ import com.example.ui.components.Studio3DSplitNodesOverlay
 import com.example.ui.components.Studio3DThreeWheelsSheet
 import com.example.ui.components.Studio3DUvEditorScreen
 import com.example.ui.components.Studio3DUvPaintScreen
+import com.example.ui.components.SymbolContextualControls
+import com.example.ui.components.SymbolEditBreadcrumbBar
+import com.example.ui.components.SymbolLibrarySheet
 import com.example.ui.components.ThreeWheelsIcon
 import com.example.ui.components.TimelineLayerImageTransformHud
 import com.example.ui.components.UvUnfoldWindowOverlay
@@ -256,9 +277,36 @@ fun PcEditorScreen(
     }
 
     var showExtraToolsMenu by remember { mutableStateOf(false) }
+    var isShiftHeld by remember { mutableStateOf(false) }
+    var canvasContextMenuPos by remember { mutableStateOf<Offset?>(null) }
+    var movieClipElapsedTicks by remember { mutableFloatStateOf(0f) }
+
+    val hasMovieClips = remember(uiState.project.symbolInstances, uiState.project.symbols) {
+        uiState.project.symbolInstances.any { it.behavior == SymbolBehavior.MOVIE_CLIP } ||
+            uiState.project.symbols.any { sym -> sym.symbolInstances.any { it.behavior == SymbolBehavior.MOVIE_CLIP } }
+    }
+    LaunchedEffect(hasMovieClips, uiState.project.fps) {
+        if (!hasMovieClips) {
+            movieClipElapsedTicks = 0f
+            return@LaunchedEffect
+        }
+        val fps = uiState.project.fps.coerceAtLeast(1)
+        var lastNs = 0L
+        while (true) {
+            withFrameNanos { now ->
+                if (lastNs != 0L) {
+                    val dtSec = ((now - lastNs).coerceIn(0L, 100_000_000L)) / 1_000_000_000f
+                    movieClipElapsedTicks += dtSec * fps
+                }
+                lastNs = now
+            }
+        }
+    }
 
     BackHandler {
-        if (uiState.multiplayerRole == MultiplayerRole.CLIENT) {
+        if (uiState.symbolEditStack.isNotEmpty()) {
+            viewModel.exitSymbolEdit()
+        } else if (uiState.multiplayerRole == MultiplayerRole.CLIENT) {
             viewModel.leaveRemoteSessionAsVisitor(context, AppScreen.HOME)
         } else {
             viewModel.navigateTo(AppScreen.HOME)
@@ -351,6 +399,7 @@ fun PcEditorScreen(
             .focusRequester(pcFocusRequester)
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
+                isShiftHeld = keyEvent.isShiftPressed
                 if (keyEvent.nativeKeyEvent.action == android.view.KeyEvent.ACTION_DOWN) {
                     viewModel.handlePhysicalKeyEvent(keyEvent.nativeKeyEvent, context)
                 } else {
@@ -485,11 +534,103 @@ fun PcEditorScreen(
             currentTimelineTick = uiState.currentTimelineTick,
             playbackTimeMs = uiState.playbackTimeMs,
             isPlaying = uiState.isPlaying,
+            selectedSymbolInstanceId = uiState.selectedSymbolInstanceId,
+            isSymbolTransformMode = uiState.isSymbolTransformMode,
+            dimmedParentSceneProject = if (uiState.symbolEditStack.isNotEmpty()) viewModel.canonicalProject(uiState) else null,
+            editInPlaceRootInstanceId = uiState.symbolEditStack.firstOrNull()?.instanceId,
+            movieClipElapsedTicks = movieClipElapsedTicks,
+            onSelectSymbolInstance = { viewModel.selectSymbolInstance(it) },
+            onEnterSymbolEdit = { viewModel.enterSymbolEdit(it) },
+            onTransformSymbolInstance = { id, dx, dy, sx, sy, dRotZ ->
+                viewModel.updateSymbolInstanceTransform(
+                    instanceId = id,
+                    dx = dx,
+                    dy = dy,
+                    scaleX = sx,
+                    scaleY = sy,
+                    dRotZ = dRotZ
+                )
+            },
+            onShowContextMenuAt = { pos -> canvasContextMenuPos = pos },
             theme = currentTheme,
             modifier = Modifier.fillMaxSize()
         )
 
-        // 2. Unobstructed Top HUD Column (Top Header removed -> Krita Brush Bar positioned cleanly at top)
+        // PC Right-Click Canvas Context Menu (Flash CS3 Symbol Workflow)
+        val ctxPos = canvasContextMenuPos
+        if (ctxPos != null) {
+            val densityCtx = LocalDensity.current
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+            ) {
+                DropdownMenu(
+                    expanded = true,
+                    onDismissRequest = { canvasContextMenuPos = null },
+                    offset = with(densityCtx) { DpOffset(ctxPos.x.toDp(), ctxPos.y.toDp()) }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Converter em Símbolo (F8)") },
+                        leadingIcon = { Icon(Icons.Default.Extension, contentDescription = null) },
+                        onClick = {
+                            canvasContextMenuPos = null
+                            viewModel.openCreateSymbolDialog()
+                        }
+                    )
+                    val selId = uiState.selectedSymbolInstanceId
+                    if (selId != null) {
+                        DropdownMenuItem(
+                            text = { Text("Editar Símbolo (In-Place)") },
+                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                            onClick = {
+                                canvasContextMenuPos = null
+                                viewModel.enterSymbolEdit(selId)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Inserir Keyframe (F6)") },
+                            onClick = {
+                                canvasContextMenuPos = null
+                                viewModel.insertSymbolKeyframeAtCurrentTick(selId)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Estender Duração (F5)") },
+                            onClick = {
+                                canvasContextMenuPos = null
+                                viewModel.extendSelectedSymbolDuration(1)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Alternar Interpolação Auto") },
+                            onClick = {
+                                canvasContextMenuPos = null
+                                viewModel.toggleSymbolAutoInterpolate(selId)
+                            }
+                        )
+                    }
+                    if (uiState.symbolEditStack.isNotEmpty()) {
+                        DropdownMenuItem(
+                            text = { Text("Sair da Edição do Símbolo") },
+                            onClick = {
+                                canvasContextMenuPos = null
+                                viewModel.exitSymbolEdit()
+                            }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Biblioteca de Símbolos (${uiState.project.symbols.size})") },
+                        leadingIcon = { Icon(Icons.Default.FolderSpecial, contentDescription = null) },
+                        onClick = {
+                            canvasContextMenuPos = null
+                            viewModel.setSymbolLibraryOpen(true)
+                        }
+                    )
+                }
+            }
+        }
+
+        // 2. Unobstructed Top HUD Column (Breadcrumbs + Top Header removed -> Krita Brush Bar positioned cleanly at top)
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -498,6 +639,14 @@ fun PcEditorScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            SymbolEditBreadcrumbBar(
+                editStack = uiState.symbolEditStack,
+                theme = currentTheme,
+                onNavigateBreadcrumb = { viewModel.navigateSymbolBreadcrumb(it) },
+                onExitSymbolEdit = { viewModel.exitSymbolEdit() },
+                modifier = Modifier.padding(start = 68.dp, end = 12.dp)
+            )
+
             // 2a. Horizontal Krita 12 Brushes + 3-Wheels Toggle to Imported Krita Brushes (hidden during Camera Mode)
             if (!uiState.isCameraTimelineOpen && (!uiState.isZenModeActive || !uiState.preferences.zenModeSettings.hideBrushBar)) {
                 BrushPresetsBar(
@@ -1226,6 +1375,8 @@ fun PcEditorScreen(
                 canvas3DRenderMode = uiState.project.canvasBackground.canvas3DRenderMode,
                 onToggleShow3DInCanvas = { viewModel.toggleShow3DInCanvas() },
                 onSelectCanvas3DRenderMode = { viewModel.setCanvas3DBackgroundRenderMode(it) },
+                symbolCount = uiState.project.symbols.size,
+                onOpenSymbolLibrary = { viewModel.setSymbolLibraryOpen(true) },
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .padding(start = 62.dp)
@@ -1296,7 +1447,8 @@ fun PcEditorScreen(
                 onShowFpsDialog = { showFpsDialog = true },
                 onLaunchAudioPicker = { audioPicker.launch("audio/*") },
                 onLaunchVideoPicker = { videoPicker.launch("video/*") },
-                onLaunchScene3DPicker = { scene3DPicker.launch(arrayOf("*/*")) }
+                onLaunchScene3DPicker = { scene3DPicker.launch(arrayOf("*/*")) },
+                isShiftHeld = isShiftHeld
             )
         }
 
@@ -1585,6 +1737,7 @@ fun PcEditorScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BoxScope.PcEditorBottomTimelineSection(
     uiState: EditorUiState,
@@ -1608,15 +1761,70 @@ private fun BoxScope.PcEditorBottomTimelineSection(
     onShowFpsDialog: () -> Unit,
     onLaunchAudioPicker: () -> Unit,
     onLaunchVideoPicker: () -> Unit,
-    onLaunchScene3DPicker: () -> Unit
+    onLaunchScene3DPicker: () -> Unit,
+    isShiftHeld: Boolean = false
 ) {
     var draggingCel by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var movingCel by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var liveMoveTick by remember { mutableStateOf<Int?>(null) }
     var snapHoverTick by remember { mutableStateOf<Int?>(null) }
     var liveDraggingHold by remember { mutableStateOf<Int?>(null) }
+    var isMultiSelectMode by remember { mutableStateOf(false) }
+    var timelineContextMenuCel by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var draggingSymbolId by remember { mutableStateOf<String?>(null) }
+    var liveSymbolDur by remember { mutableStateOf<Int?>(null) }
 
     val isProf = uiState.preferences.timelineLayoutMode == TimelineLayoutMode.HERITAGE_PROFISSIONAL
+    val selectedInst = remember(uiState.project.symbolInstances, uiState.selectedSymbolInstanceId) {
+        uiState.project.symbolInstances.firstOrNull { it.id == uiState.selectedSymbolInstanceId }
+    }
+    val selLabel = remember(uiState.selectedTimelineFrames, uiState.selectedTimelineLayers, uiState.selectedTimelineCellKeys) {
+        buildList {
+            if (uiState.selectedTimelineFrames.isNotEmpty()) add("${uiState.selectedTimelineFrames.size}q")
+            if (uiState.selectedTimelineLayers.isNotEmpty()) add("${uiState.selectedTimelineLayers.size}c")
+            if (uiState.selectedTimelineCellKeys.isNotEmpty()) add("${uiState.selectedTimelineCellKeys.size} cel")
+        }.joinToString(" + ").ifBlank { "1q" }
+    }
+
+    Column(
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        SymbolContextualControls(
+            hasMultiSelection = uiState.hasTimelineMultiSelection,
+            selectionCountLabel = selLabel,
+            selectedInstance = selectedInst,
+            currentTimelineTick = uiState.currentTimelineTick,
+            isTransformMode = uiState.isSymbolTransformMode,
+            symbolCount = uiState.project.symbols.size,
+            theme = currentTheme,
+            onCreateSymbolClick = { viewModel.openCreateSymbolDialog() },
+            onClearSelectionClick = { viewModel.clearTimelineSelection() },
+            onOpenLibraryClick = { viewModel.setSymbolLibraryOpen(true) },
+            onEnterEditClick = { viewModel.enterSymbolEdit(it) },
+            onToggleTransformMode = { viewModel.setSymbolTransformMode(!uiState.isSymbolTransformMode) },
+            onInsertKeyframeF6 = { viewModel.insertSymbolKeyframeAtCurrentTick(it) },
+            onExtendDurationF5 = { viewModel.extendSelectedSymbolDuration(1) },
+            onToggleAutoInterpolate = { viewModel.toggleSymbolAutoInterpolate(it) },
+            onChangeBehavior = { id, beh -> viewModel.setSymbolInstanceBehavior(id, beh) },
+            onChangePlayMode = { id, mode -> viewModel.setSymbolInstancePlayMode(id, mode) },
+            onChangeFirstFrameOffset = { id, off -> viewModel.setSymbolInstanceFirstFrameOffset(id, off) },
+            onChangeEasing = { id, tick, curve -> viewModel.updateSymbolKeyframeEasing(id, tick, curve) },
+            onUpdateTransform = { id, sx, sy, rotZ, alpha ->
+                viewModel.updateSymbolInstanceTransform(
+                    instanceId = id,
+                    scaleX = sx,
+                    scaleY = sy,
+                    opacity = alpha,
+                    absoluteRotZ = rotZ
+                )
+            },
+            onDeleteInstance = { viewModel.deleteSymbolInstance(it) },
+            modifier = if (isProf) Modifier.fillMaxWidth() else Modifier.fillMaxWidth(0.85f)
+        )
+
     if (uiState.isCameraTimelineOpen) {
         CameraTimelinePanel(
             cameraSettings = uiState.project.camera3D,
@@ -1695,17 +1903,13 @@ private fun BoxScope.PcEditorBottomTimelineSection(
             onApplyTweenBetween = { tickA, tickB, curve -> viewModel.applyTweenBetweenTwoPoints(tickA, tickB, curve) },
             onAddKeyframeAtTick = { tick -> viewModel.addSelectedTargetKeyframeAtTick(tick) },
             onSetTransformSpace = { viewModel.setStageTransformSpace(it) },
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .then(
-                    if (isProf) {
-                        Modifier.fillMaxWidth()
-                    } else {
-                        Modifier
-                            .padding(horizontal = 16.dp, vertical = 8.dp)
-                            .fillMaxWidth(0.85f)
-                    }
-                )
+            modifier = if (isProf) {
+                Modifier.fillMaxWidth()
+            } else {
+                Modifier
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .fillMaxWidth(0.85f)
+            }
         )
     } else {
         val fps = uiState.project.fps.coerceAtLeast(1)
@@ -1714,7 +1918,6 @@ private fun BoxScope.PcEditorBottomTimelineSection(
 
         Box(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
                 .then(
                     if (isProf) {
                         Modifier.fillMaxWidth()
@@ -1904,6 +2107,53 @@ private fun BoxScope.PcEditorBottomTimelineSection(
                         viewModel.toggleCameraTimeline()
                     }
 
+                    Spacer(modifier = Modifier.width(4.dp))
+                    val multiSelActive = isMultiSelectMode || uiState.hasTimelineMultiSelection
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable { isMultiSelectMode = !isMultiSelectMode }
+                            .border(
+                                0.8.dp,
+                                if (multiSelActive) Color(0xFFFFCA28) else themeBorder,
+                                RoundedCornerShape(4.dp)
+                            )
+                            .testTag("pc_timeline_multiselect_toggle"),
+                        color = if (multiSelActive) Color(0xFFFFB300).copy(alpha = 0.24f) else Color.Transparent
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                if (multiSelActive) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
+                                contentDescription = "Seleção múltipla (Shift+Clique)",
+                                tint = if (multiSelActive) Color(0xFFFFCA28) else themeMuted,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text("Sel.", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = if (multiSelActive) Color(0xFFFFCA28) else themeText)
+                        }
+                    }
+
+                    if (uiState.hasTimelineMultiSelection) {
+                        TimelineTextButton(
+                            text = "Criar Símbolo (F8)",
+                            tooltip = "Converter seleção em Símbolo (F8)",
+                            textColor = Color(currentTheme.accent)
+                        ) {
+                            viewModel.openCreateSymbolDialog()
+                        }
+                    }
+
+                    TimelineIconButton(
+                        icon = Icons.Default.FolderSpecial,
+                        tooltip = "Biblioteca de Símbolos (${uiState.project.symbols.size})",
+                        tint = Color(currentTheme.accent)
+                    ) {
+                        viewModel.setSymbolLibraryOpen(true)
+                    }
+
                     Spacer(modifier = Modifier.weight(1f))
 
                     val totalTicks = remember(uiState.project) {
@@ -2033,7 +2283,8 @@ private fun BoxScope.PcEditorBottomTimelineSection(
                 }
 
                 val projectLayers = uiState.project.frames.firstOrNull()?.layers ?: listOf(Layer(name = "Camada 1"))
-                val timelineBodyHeight = (24 + (projectLayers.size * 26) + 48).coerceIn(120, 220).dp
+                val hasSymbolsRow = uiState.project.symbolInstances.isNotEmpty()
+                val timelineBodyHeight = (24 + (projectLayers.size * 26) + (if (hasSymbolsRow) 26 else 0) + 48).coerceIn(120, 246).dp
 
                 Row(
                     modifier = Modifier
@@ -2095,6 +2346,7 @@ private fun BoxScope.PcEditorBottomTimelineSection(
                             projectLayers.indices.reversed().forEach { index ->
                                 val layer = projectLayers[index]
                                 val isSelected = index == uiState.activeLayerIndex
+                                val isMultiSelLayer = index in uiState.selectedTimelineLayers
                                 val currFrameLayer = uiState.project.frames.getOrNull(uiState.currentFrameIndex)?.layers?.getOrNull(index)
                                 val isVis = currFrameLayer?.isVisible ?: layer.isVisible
 
@@ -2103,14 +2355,27 @@ private fun BoxScope.PcEditorBottomTimelineSection(
                                         .fillMaxWidth()
                                         .height(26.dp)
                                         .background(
-                                            if (isSelected) Color(currentTheme.accent).copy(alpha = 0.28f)
-                                            else Color.Transparent
+                                            when {
+                                                isMultiSelLayer -> Color(0xFFFFB300).copy(alpha = 0.25f)
+                                                isSelected -> Color(currentTheme.accent).copy(alpha = 0.28f)
+                                                else -> Color.Transparent
+                                            }
                                         )
                                         .border(
-                                            width = if (isSelected) 1.dp else 0.5.dp,
-                                            color = if (isSelected) Color(currentTheme.accent) else themeBorder.copy(alpha = 0.4f)
+                                            width = if (isSelected || isMultiSelLayer) 1.dp else 0.5.dp,
+                                            color = when {
+                                                isMultiSelLayer -> Color(0xFFFFCA28)
+                                                isSelected -> Color(currentTheme.accent)
+                                                else -> themeBorder.copy(alpha = 0.4f)
+                                            }
                                         )
-                                        .clickable { viewModel.selectLayer(index) }
+                                        .clickable {
+                                            if (isShiftHeld || isMultiSelectMode) {
+                                                viewModel.toggleTimelineLayerSelection(index, additive = true)
+                                            } else {
+                                                viewModel.selectLayer(index)
+                                            }
+                                        }
                                         .padding(horizontal = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -2126,8 +2391,34 @@ private fun BoxScope.PcEditorBottomTimelineSection(
                                     Text(
                                         text = layer.name,
                                         fontSize = 11.sp,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (isSelected) Color(currentTheme.accent) else themeText,
+                                        fontWeight = if (isSelected || isMultiSelLayer) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (isMultiSelLayer) Color(0xFFFFCA28) else if (isSelected) Color(currentTheme.accent) else themeText,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            if (hasSymbolsRow) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(26.dp)
+                                        .background(Color(currentTheme.accent).copy(alpha = 0.14f))
+                                        .border(0.5.dp, Color(currentTheme.accent).copy(alpha = 0.45f))
+                                        .padding(horizontal = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Default.Extension,
+                                        contentDescription = "Símbolos",
+                                        tint = Color(currentTheme.accent),
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = "Símbolos (${uiState.project.symbolInstances.size})",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(currentTheme.accent),
                                         maxLines = 1
                                     )
                                 }
@@ -2442,6 +2733,9 @@ private fun BoxScope.PcEditorBottomTimelineSection(
                                             val cellWidth = (tickWidth * displayHold).coerceAtLeast(tickWidth)
                                             val isCurrentFrame = uiState.currentTimelineTick in displayStart until (displayStart + displayHold)
                                             val isCurrentCell = isCurrentLayer && isCurrentFrame
+                                            val isMultiSelCell = celKey in uiState.selectedTimelineCellKeys ||
+                                                cel.frameIndex in uiState.selectedTimelineFrames ||
+                                                lIdx in uiState.selectedTimelineLayers
                                             val hasStrokes = cel.layer.strokes.isNotEmpty() || cel.layer.imageAttachment != null
 
                                             Box(
@@ -2454,6 +2748,7 @@ private fun BoxScope.PcEditorBottomTimelineSection(
                                                     .background(
                                                         when {
                                                             movingCel == celKey -> adaptiveGreen.copy(alpha = 0.42f)
+                                                            isMultiSelCell -> Color(0xFFFFB300).copy(alpha = 0.34f)
                                                             isCurrentCell -> Color(currentTheme.accent).copy(alpha = 0.5f)
                                                             isCurrentFrame -> Color(currentTheme.accent).copy(alpha = 0.2f)
                                                             isCurrentLayer -> Color(currentTheme.panel).copy(alpha = 0.8f)
@@ -2461,15 +2756,29 @@ private fun BoxScope.PcEditorBottomTimelineSection(
                                                         }
                                                     )
                                                     .border(
-                                                        width = if (movingCel == celKey || isCurrentCell) 1.5.dp else if (isCurrentFrame) 1.dp else 0.5.dp,
+                                                        width = if (movingCel == celKey || isCurrentCell || isMultiSelCell) 1.5.dp else if (isCurrentFrame) 1.dp else 0.5.dp,
                                                         color = when {
                                                             movingCel == celKey -> adaptiveGreen
+                                                            isMultiSelCell -> Color(0xFFFFCA28)
                                                             isCurrentCell -> Color(currentTheme.accent)
                                                             isCurrentFrame -> Color(currentTheme.accent).copy(alpha = 0.6f)
                                                             else -> Color.Transparent
                                                         },
                                                         shape = RoundedCornerShape(3.dp)
                                                     )
+                                                    .pointerInput(celKey) {
+                                                        awaitPointerEventScope {
+                                                            while (true) {
+                                                                val ev = awaitPointerEvent()
+                                                                if (ev.type == PointerEventType.Press && ev.buttons.isSecondaryPressed) {
+                                                                    if (celKey !in uiState.selectedTimelineCellKeys) {
+                                                                        viewModel.toggleTimelineCellSelection(lIdx, cel.frameIndex, additive = false)
+                                                                    }
+                                                                    timelineContextMenuCel = celKey
+                                                                }
+                                                            }
+                                                        }
+                                                    }
                                                     .pointerInput(celKey, cel.startTick, numTicks, uiState.timelineZoom) {
                                                         var accum = 0f
                                                         val unitPx = with(density) { tickWidth.toPx() }.coerceAtLeast(1f)
@@ -2505,11 +2814,46 @@ private fun BoxScope.PcEditorBottomTimelineSection(
                                                         )
                                                     }
                                                     .clickable {
-                                                        viewModel.selectLayerCel(lIdx, cel.frameIndex, cel.startTick)
+                                                        if (isShiftHeld || isMultiSelectMode) {
+                                                            viewModel.toggleTimelineCellSelection(lIdx, cel.frameIndex, additive = true)
+                                                        } else {
+                                                            viewModel.selectLayerCel(lIdx, cel.frameIndex, cel.startTick)
+                                                        }
                                                     }
                                                     .testTag("pc_cel_${lIdx}_${cel.frameIndex}"),
                                                 contentAlignment = Alignment.Center
                                             ) {
+                                                if (timelineContextMenuCel == celKey) {
+                                                    DropdownMenu(
+                                                        expanded = true,
+                                                        onDismissRequest = { timelineContextMenuCel = null }
+                                                    ) {
+                                                        DropdownMenuItem(
+                                                            text = { Text("Converter em Símbolo (F8)") },
+                                                            leadingIcon = { Icon(Icons.Default.Extension, contentDescription = null) },
+                                                            onClick = {
+                                                                timelineContextMenuCel = null
+                                                                viewModel.openCreateSymbolDialog()
+                                                            }
+                                                        )
+                                                        if (uiState.hasTimelineMultiSelection) {
+                                                            DropdownMenuItem(
+                                                                text = { Text("Limpar Seleção") },
+                                                                onClick = {
+                                                                    timelineContextMenuCel = null
+                                                                    viewModel.clearTimelineSelection()
+                                                                }
+                                                            )
+                                                        }
+                                                        DropdownMenuItem(
+                                                            text = { Text("Biblioteca de Símbolos") },
+                                                            onClick = {
+                                                                timelineContextMenuCel = null
+                                                                viewModel.setSymbolLibraryOpen(true)
+                                                            }
+                                                        )
+                                                    }
+                                                }
                                                 Row(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.Center,
@@ -2602,6 +2946,119 @@ private fun BoxScope.PcEditorBottomTimelineSection(
                                                             }
                                                         }
                                                         .testTag("pc_stretch_${lIdx}_${cel.frameIndex}")
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // PC Dedicated Symbol Instances Track Row (Spans, [G]/[MC], Diamonds, Stretch, Double-Click Edit)
+                                if (hasSymbolsRow) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(26.dp)
+                                            .background(Color(currentTheme.accent).copy(alpha = 0.08f))
+                                            .border(0.5.dp, Color(currentTheme.accent).copy(alpha = 0.35f))
+                                    ) {
+                                        uiState.project.symbolInstances.forEach { inst ->
+                                            val displayDur = if (draggingSymbolId == inst.id && liveSymbolDur != null) {
+                                                liveSymbolDur!!
+                                            } else inst.durationTicks.coerceAtLeast(1)
+                                            val isInstSelected = inst.id == uiState.selectedSymbolInstanceId
+                                            val barAccent = if (inst.behavior == SymbolBehavior.MOVIE_CLIP) adaptiveGreen else Color(currentTheme.accent)
+                                            val behTag = if (inst.behavior == SymbolBehavior.MOVIE_CLIP) "MC" else "G"
+                                            val playShort = when {
+                                                inst.behavior == SymbolBehavior.MOVIE_CLIP -> "LOOP"
+                                                inst.playMode == SymbolPlayMode.LOOP -> "LOOP"
+                                                inst.playMode == SymbolPlayMode.PLAY_ONCE -> "1x"
+                                                else -> "1F"
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .offset(x = tickWidth * inst.startTick)
+                                                    .width((tickWidth * displayDur).coerceAtLeast(tickWidth))
+                                                    .fillMaxHeight()
+                                                    .padding(horizontal = 0.5.dp, vertical = 2.dp)
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .background(
+                                                        if (isInstSelected) barAccent.copy(alpha = 0.36f)
+                                                        else barAccent.copy(alpha = 0.2f)
+                                                    )
+                                                    .border(
+                                                        width = if (isInstSelected) 1.5.dp else 0.8.dp,
+                                                        color = if (isInstSelected) barAccent else barAccent.copy(alpha = 0.65f),
+                                                        shape = RoundedCornerShape(4.dp)
+                                                    )
+                                                    .combinedClickable(
+                                                        onClick = { viewModel.selectSymbolInstance(inst.id) },
+                                                        onDoubleClick = { viewModel.enterSymbolEdit(inst.id) }
+                                                    )
+                                                    .testTag("pc_symbol_span_${inst.id}")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .align(Alignment.CenterStart)
+                                                        .padding(start = 4.dp, end = 12.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                ) {
+                                                    Text("[$behTag]", fontSize = 8.sp, fontWeight = FontWeight.ExtraBold, color = barAccent)
+                                                    Text(
+                                                        "${inst.name} • $playShort",
+                                                        fontSize = 8.5.sp,
+                                                        color = themeText,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                inst.keyframes.forEach { kf ->
+                                                    val kfX = tickWidth * kf.frameIndex.coerceIn(0, displayDur - 1)
+                                                    Text(
+                                                        text = "◆",
+                                                        fontSize = 7.sp,
+                                                        color = Color(0xFFFFCA28),
+                                                        modifier = Modifier
+                                                            .align(Alignment.BottomStart)
+                                                            .offset(x = kfX + 3.dp, y = (-1).dp)
+                                                    )
+                                                }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.CenterEnd)
+                                                        .padding(end = 1.dp)
+                                                        .size(10.dp)
+                                                        .clip(CircleShape)
+                                                        .background(barAccent)
+                                                        .pointerInput(inst.id, inst.durationTicks, uiState.timelineZoom) {
+                                                            var accum = 0f
+                                                            detectHorizontalDragGestures(
+                                                                onDragStart = {
+                                                                    draggingSymbolId = inst.id
+                                                                    accum = 0f
+                                                                    liveSymbolDur = inst.durationTicks
+                                                                },
+                                                                onDragEnd = {
+                                                                    val finalDur = liveSymbolDur ?: inst.durationTicks
+                                                                    draggingSymbolId = null
+                                                                    liveSymbolDur = null
+                                                                    if (finalDur != inst.durationTicks) {
+                                                                        viewModel.resizeSymbolInstanceDuration(inst.id, finalDur)
+                                                                    }
+                                                                },
+                                                                onDragCancel = {
+                                                                    draggingSymbolId = null
+                                                                    liveSymbolDur = null
+                                                                }
+                                                            ) { change, dragAmount ->
+                                                                change.consume()
+                                                                accum += dragAmount
+                                                                val unitPx = tickWidth.toPx().coerceAtLeast(1f)
+                                                                val delta = kotlin.math.round(accum / unitPx).toInt()
+                                                                liveSymbolDur = (inst.durationTicks + delta).coerceIn(1, 480)
+                                                            }
+                                                        }
+                                                        .testTag("pc_symbol_stretch_${inst.id}")
                                                 )
                                             }
                                         }
@@ -2718,6 +3175,7 @@ private fun BoxScope.PcEditorBottomTimelineSection(
                 }
             }
         }
+    }
     }
 }
 
@@ -3209,6 +3667,41 @@ private fun PcEditorDialogsAndModals(
                 viewModel.openColorWheelFromPaletteTray()
             },
             onDismiss = { viewModel.closePaletteTray() }
+        )
+    }
+
+    if (uiState.isCreateSymbolDialogOpen) {
+        val summary = remember(uiState.selectedTimelineFrames, uiState.selectedTimelineLayers, uiState.selectedTimelineCellKeys, uiState.currentFrameIndex) {
+            when {
+                uiState.selectedTimelineCellKeys.isNotEmpty() -> "${uiState.selectedTimelineCellKeys.size} células selecionadas"
+                uiState.selectedTimelineFrames.isNotEmpty() -> "${uiState.selectedTimelineFrames.size} quadro(s) selecionado(s)"
+                uiState.selectedTimelineLayers.isNotEmpty() -> "${uiState.selectedTimelineLayers.size} camada(s) inteira(s)"
+                else -> "Quadro ${uiState.currentFrameIndex + 1} (camada ativa)"
+            }
+        }
+        CreateSymbolDialog(
+            defaultSymbolIndex = uiState.project.symbols.size + 1,
+            selectionSummary = summary,
+            theme = currentTheme,
+            onDismiss = { viewModel.dismissCreateSymbolDialog() },
+            onConfirm = { name, behavior, symbolType, regPreset ->
+                viewModel.convertSelectionToSymbol(
+                    name = name,
+                    behavior = behavior,
+                    symbolType = symbolType,
+                    registrationPreset = regPreset
+                )
+            }
+        )
+    }
+
+    if (uiState.isSymbolLibraryOpen) {
+        SymbolLibrarySheet(
+            symbols = uiState.project.symbols,
+            theme = currentTheme,
+            onDismiss = { viewModel.setSymbolLibraryOpen(false) },
+            onPlaceInstance = { viewModel.placeSymbolInstanceFromLibrary(it) },
+            onDuplicateSymbol = { viewModel.duplicateSymbolDefinition(it) }
         )
     }
 }

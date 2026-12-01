@@ -4,10 +4,13 @@ import com.example.model.AnimationProject
 import com.example.model.CameraEasingCurve
 import com.example.model.Frame
 import com.example.model.Layer
+import com.example.model.SymbolBehavior
 import com.example.model.SymbolInstanceKeyframe
+import com.example.model.SymbolPlayMode
 import com.example.model.TimelineSymbolDefinition
 import com.example.model.TimelineSymbolInstance
 import java.util.UUID
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -152,18 +155,57 @@ object TimelineTrackEngine {
         )
     }
 
+    fun computeSymbolInternalTicks(symbol: TimelineSymbolDefinition): Int {
+        val framesTotal = symbol.internalFrames.sumOf { max(1, it.holdFrames) }
+        val nestedMax = symbol.symbolInstances.maxOfOrNull { it.startTick + max(1, it.durationTicks) } ?: 0
+        return maxOf(1, framesTotal, symbol.totalInternalTicks, nestedMax)
+    }
+
+    /**
+     * Computes the active internal tick index inside [symbol] according to Flash CS3 SymbolBehavior
+     * (GRAPHIC synced to parent timeline with LOOP / PLAY_ONCE / SINGLE_FRAME vs independent MOVIE_CLIP).
+     */
+    fun resolveSymbolInternalTickIndex(
+        symbol: TimelineSymbolDefinition,
+        instance: TimelineSymbolInstance,
+        timelineTickFloat: Float,
+        movieClipElapsedTicks: Float? = null
+    ): Int {
+        val symTotalTicks = computeSymbolInternalTicks(symbol)
+        val offset = instance.firstFrameOffset.coerceAtLeast(0)
+        if (instance.behavior == SymbolBehavior.MOVIE_CLIP) {
+            val rawMcTick = floor(((movieClipElapsedTicks ?: timelineTickFloat) + offset).toDouble()).toInt().coerceAtLeast(0)
+            return if (symbol.loopInternalAnimation) {
+                rawMcTick % symTotalTicks
+            } else {
+                rawMcTick.coerceIn(0, symTotalTicks - 1)
+            }
+        }
+        val localDelta = floor((timelineTickFloat - instance.startTick).toDouble()).toInt().coerceAtLeast(0)
+        return when (instance.playMode) {
+            SymbolPlayMode.SINGLE_FRAME -> offset % symTotalTicks
+            SymbolPlayMode.PLAY_ONCE -> (localDelta + offset).coerceIn(0, symTotalTicks - 1)
+            SymbolPlayMode.LOOP -> {
+                if (symbol.loopInternalAnimation) {
+                    (localDelta + offset) % symTotalTicks
+                } else {
+                    (localDelta + offset).coerceIn(0, symTotalTicks - 1)
+                }
+            }
+        }
+    }
+
     /**
      * Resolves which internal Frame inside [symbol] should display at [timelineTickFloat].
      */
     fun resolveSymbolInternalFrame(
         symbol: TimelineSymbolDefinition,
         instance: TimelineSymbolInstance,
-        timelineTickFloat: Float
+        timelineTickFloat: Float,
+        movieClipElapsedTicks: Float? = null
     ): Frame? {
         if (symbol.internalFrames.isEmpty()) return null
-        val localTick = (timelineTickFloat - instance.startTick).toInt().coerceAtLeast(0)
-        val symTotalTicks = symbol.internalFrames.sumOf { max(1, it.holdFrames) }.coerceAtLeast(1)
-        val wrappedTick = if (symbol.loopInternalAnimation) localTick % symTotalTicks else localTick.coerceAtMost(symTotalTicks - 1)
+        val wrappedTick = resolveSymbolInternalTickIndex(symbol, instance, timelineTickFloat, movieClipElapsedTicks)
         var cursor = 0
         for (f in symbol.internalFrames) {
             val dur = max(1, f.holdFrames)

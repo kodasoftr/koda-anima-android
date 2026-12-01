@@ -247,14 +247,20 @@ class PredictiveViewportTracker {
  */
 class CanvasTileCache(
     val maxBudgetBytes: Int = defaultBudgetBytes(),
-    val maxRenderNodes: Int = 256
+    val maxRenderNodes: Int = 1024
 ) {
-    private val map = LinkedHashMap<TileKey, CachedTile>(256, 0.75f, true)
+    private val map = LinkedHashMap<TileKey, CachedTile>(512, 0.75f, true)
     private val emptyTileKeys = LinkedHashMap<TileKey, Boolean>(512, 0.75f, true)
     private val quarantinedTiles = ArrayDeque<Pair<Long, CachedTile>>()
     private val quarantinedNodes = ArrayDeque<Pair<Long, Any>>()
+    private var lastActiveFrustum: RectF? = null
     private var currentBytes: Int = 0
     private var currentRenderNodes: Int = 0
+
+    @Synchronized
+    fun setActiveFrustum(frustum: RectF) {
+        lastActiveFrustum = RectF(frustum)
+    }
 
     @Synchronized
     fun size(): Int = map.size
@@ -367,7 +373,8 @@ class CanvasTileCache(
     @Synchronized
     fun pruneForZoomIn(
         frustumProjRect: RectF,
-        activeLodLevel: Int
+        activeLodLevel: Int,
+        includeCoarseLodCull: Boolean = true
     ): Int {
         var evicted = 0
         val iter = map.entries.iterator()
@@ -375,7 +382,7 @@ class CanvasTileCache(
             val e = iter.next()
             val tile = e.value
             val outsideFrustum = !RectF.intersects(tile.projBounds, frustumProjRect)
-            val staleTooCoarse = tile.key.lodLevel < activeLodLevel - 2
+            val staleTooCoarse = includeCoarseLodCull && tile.key.lodLevel < activeLodLevel - 2
             if (outsideFrustum || staleTooCoarse) {
                 iter.remove()
                 accountRemoved(tile)
@@ -447,7 +454,12 @@ class CanvasTileCache(
                     }
                 }
             }
-            return matches
+            val result = matches.toList()
+            for (hit in result) {
+                // Refresh LRU access order after iteration so active fallback tiles aren't evicted mid-zoom
+                map[hit.key]
+            }
+            return result
         }
         val primary = collectForHash(contentHash)
         if (primary.isNotEmpty()) return primary
@@ -579,6 +591,18 @@ class CanvasTileCache(
 
     private fun trimToBudget(targetBytes: Int) {
         if (currentBytes <= targetBytes) return
+        val activeFrustum = lastActiveFrustum
+        if (activeFrustum != null) {
+            val offFrustumIter = map.entries.iterator()
+            while (currentBytes > targetBytes && offFrustumIter.hasNext()) {
+                val entry = offFrustumIter.next()
+                if (!RectF.intersects(entry.value.projBounds, activeFrustum)) {
+                    offFrustumIter.remove()
+                    accountRemoved(entry.value)
+                }
+            }
+        }
+        if (currentBytes <= targetBytes) return
         val iter = map.entries.iterator()
         while (currentBytes > targetBytes && iter.hasNext()) {
             val entry = iter.next()
@@ -608,7 +632,7 @@ class CanvasTileCache(
 
         fun defaultBudgetBytes(): Int {
             val poolCap = HardwareCapabilitiesEngine.currentProfile.bitmapPoolMaxBytes
-            return (poolCap * 0.75f).roundToInt().coerceIn(12 * 1024 * 1024, 64 * 1024 * 1024)
+            return (poolCap * 0.85f).roundToInt().coerceIn(24 * 1024 * 1024, 96 * 1024 * 1024)
         }
     }
 }
@@ -674,7 +698,8 @@ class CanvasTileEngine(
         nowMs: Long = SystemClock.uptimeMillis(),
         forceZoomIn: Boolean = false,
         forceZoomOut: Boolean = false,
-        pruneOnZoomIn: Boolean = true
+        pruneOnZoomIn: Boolean = true,
+        pruneCoarseOnZoomIn: Boolean = true
     ): TilePlan? {
         val safeW = containerWidth.coerceAtLeast(1f)
         val safeH = containerHeight.coerceAtLeast(1f)
@@ -717,18 +742,38 @@ class CanvasTileEngine(
             maxPreTy += 1
         }
 
-        // Bound prefetch grid safely against extreme aspect/degenerate matrices (OOM guard)
-        val maxSpanTiles = 18
+        // Bound overscan safely against extreme aspect/degenerate matrices WITHOUT EVER clipping visibleTileRect!
+        val maxSpanTiles = 28
         if (maxPreTx - minPreTx > maxSpanTiles) {
-            val midX = (minVisTx + maxVisTx) / 2
-            minPreTx = midX - maxSpanTiles / 2
-            maxPreTx = midX + maxSpanTiles / 2
+            val visSpanX = (maxVisTx - minVisTx).coerceAtLeast(0)
+            if (visSpanX >= maxSpanTiles) {
+                minPreTx = minVisTx
+                maxPreTx = maxVisTx
+            } else {
+                val slack = maxSpanTiles - visSpanX
+                val leftPad = slack / 2
+                val rightPad = slack - leftPad
+                minPreTx = max(minPreTx, minVisTx - leftPad)
+                maxPreTx = min(maxPreTx, maxVisTx + rightPad)
+            }
         }
         if (maxPreTy - minPreTy > maxSpanTiles) {
-            val midY = (minVisTy + maxVisTy) / 2
-            minPreTy = midY - maxSpanTiles / 2
-            maxPreTy = midY + maxSpanTiles / 2
+            val visSpanY = (maxVisTy - minVisTy).coerceAtLeast(0)
+            if (visSpanY >= maxSpanTiles) {
+                minPreTy = minVisTy
+                maxPreTy = maxVisTy
+            } else {
+                val slack = maxSpanTiles - visSpanY
+                val topPad = slack / 2
+                val bottomPad = slack - topPad
+                minPreTy = max(minPreTy, minVisTy - topPad)
+                maxPreTy = min(maxPreTy, maxVisTy + bottomPad)
+            }
         }
+        minPreTx = min(minPreTx, minVisTx)
+        maxPreTx = max(maxPreTx, maxVisTx)
+        minPreTy = min(minPreTy, minVisTy)
+        maxPreTy = max(maxPreTy, maxVisTy)
 
         val prefetchRect = Rect(minPreTx, minPreTy, maxPreTx, maxPreTy)
         val expandedFrustum = RectF(
@@ -737,6 +782,7 @@ class CanvasTileEngine(
             (maxPreTx + 1) * tileProjSpan,
             (maxPreTy + 1) * tileProjSpan
         )
+        tileCache.setActiveFrustum(expandedFrustum)
 
         val (velX, velY) = viewportTracker.snapshotVelocity(nowMs)
         // Map screen reveal direction (-panVelScreen) into project space for tile build prioritization
@@ -786,7 +832,7 @@ class CanvasTileEngine(
 
         // Zoom In: aggressively cull out-of-frustum & stale coarse tiles when called outside DrawScope
         if (isZoomIn && pruneOnZoomIn) {
-            tileCache.pruneForZoomIn(expandedFrustum, lodLevel)
+            tileCache.pruneForZoomIn(expandedFrustum, lodLevel, includeCoarseLodCull = pruneCoarseOnZoomIn)
         }
 
         return TilePlan(
@@ -1182,7 +1228,7 @@ class CanvasTileEngine(
         val sMinY = if (stroke.minY != Float.MAX_VALUE) stroke.minY else stroke.points.minOf { it.y }
         val sMaxX = if (stroke.maxX != -Float.MAX_VALUE) stroke.maxX else stroke.points.maxOf { it.x }
         val sMaxY = if (stroke.maxY != -Float.MAX_VALUE) stroke.maxY else stroke.points.maxOf { it.y }
-        val pad = stroke.brushSize * 1.8f + 24f
+        val pad = stroke.brushSize * 2.4f + 36f
         val sBounds = RectF(sMinX - pad, sMinY - pad, sMaxX + pad, sMaxY + pad)
 
         tileCache.clearEmptyForSlice(sliceTag)
@@ -1190,6 +1236,7 @@ class CanvasTileEngine(
         val specForFullRender = if (layers != null && projWidth > 0 && projHeight > 0) {
             TileSliceSpec.LayersSlice(sliceTag, contentHash, layers, projWidth, projHeight, densityMult)
         } else null
+        val stampAlpha = (layers?.lastOrNull { it.isVisible }?.opacity ?: 1.0f).coerceIn(0f, 1f)
 
         for (oldTile in existingTiles) {
             if (oldTile.bitmap.isRecycled) continue
@@ -1214,7 +1261,7 @@ class CanvasTileEngine(
                 }
                 c.save()
                 c.concat(mat)
-                KodanimaGraphicsEngine.drawStrokeToCanvas(stroke, c, 1.0f, null, densityMult)
+                KodanimaGraphicsEngine.drawStrokeToCanvas(stroke, c, stampAlpha, null, densityMult)
                 c.restore()
                 CachedTile(
                     key = oldTile.key,
@@ -1254,7 +1301,7 @@ class CanvasTileEngine(
                         }
                         c.save()
                         c.concat(mat)
-                        KodanimaGraphicsEngine.drawStrokeToCanvas(stroke, c, 1.0f, null, densityMult)
+                        KodanimaGraphicsEngine.drawStrokeToCanvas(stroke, c, stampAlpha, null, densityMult)
                         c.restore()
                         CachedTile(
                             key = key,

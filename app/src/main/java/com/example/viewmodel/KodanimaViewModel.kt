@@ -117,6 +117,14 @@ import com.example.model.PerspectiveRulerSettings
 import com.example.model.RemoteLiveStroke
 import com.example.model.ShortcutAction
 import com.example.model.ShortcutRegistry
+import com.example.model.SymbolBehavior
+import com.example.model.SymbolInstanceKeyframe
+import com.example.model.SymbolPlayMode
+import com.example.model.SymbolRegistrationPreset
+import com.example.model.TimelineSymbolDefinition
+import com.example.model.TimelineSymbolEffectSettings
+import com.example.model.TimelineSymbolInstance
+import com.example.model.TimelineSymbolType
 import com.example.model.TouchGestureRegistry
 import com.example.model.sampleCubicBezierNodesToStrokePoints
 import kotlin.math.roundToInt
@@ -144,6 +152,19 @@ sealed class ExportState {
     ) : ExportState()
     data class Error(val error: String) : ExportState()
 }
+
+data class SymbolEditBreadcrumb(
+    val instanceId: String,
+    val symbolId: String,
+    val symbolName: String,
+    val parentFrames: List<Frame>,
+    val parentSymbolInstances: List<TimelineSymbolInstance>,
+    val parentFrameIndex: Int = 0,
+    val parentTimelineTick: Int = 0,
+    val parentLayerIndex: Int = 0,
+    val parentLocalLayerIndex: Int = 0,
+    val parentIsLocal: Boolean = false
+)
 
 data class EditorUiState(
     val currentScreen: AppScreen = AppScreen.HOME,
@@ -253,8 +274,22 @@ data class EditorUiState(
     val isStudio3DOutlinerOpen: Boolean = false,
     val stageCameraPreset: StageCameraPreset = StageCameraPreset.PERSPECTIVE,
     val stageCameraPresetNonce: Int = 0,
-    val exportDestinationMode: ExportDestinationMode = ExportDestinationMode.UNIVERSAL
-)
+    val exportDestinationMode: ExportDestinationMode = ExportDestinationMode.UNIVERSAL,
+    // Flash CS3-style Symbol System & Multi-Scope Timeline Selection
+    val selectedTimelineFrames: Set<Int> = emptySet(),
+    val selectedTimelineLayers: Set<Int> = emptySet(),
+    val selectedTimelineCellKeys: Set<Pair<Int, Int>> = emptySet(),
+    val isCreateSymbolDialogOpen: Boolean = false,
+    val selectedSymbolInstanceId: String? = null,
+    val symbolEditStack: List<SymbolEditBreadcrumb> = emptyList(),
+    val isSymbolLibraryOpen: Boolean = false,
+    val isSymbolTransformMode: Boolean = false
+) {
+    val hasTimelineMultiSelection: Boolean
+        get() = selectedTimelineFrames.isNotEmpty() ||
+            selectedTimelineLayers.isNotEmpty() ||
+            selectedTimelineCellKeys.isNotEmpty()
+}
 
 class KodanimaViewModel : ViewModel() {
 
@@ -1584,7 +1619,15 @@ class KodanimaViewModel : ViewModel() {
                 activeDialog = EditorDialog.NONE,
                 bezierNodes = emptyList(),
                 isBezierClosed = false,
-                activeSelection = SelectionRegion(isActive = false)
+                activeSelection = SelectionRegion(isActive = false),
+                symbolEditStack = emptyList(),
+                selectedSymbolInstanceId = null,
+                selectedTimelineFrames = emptySet(),
+                selectedTimelineLayers = emptySet(),
+                selectedTimelineCellKeys = emptySet(),
+                isCreateSymbolDialogOpen = false,
+                isSymbolLibraryOpen = false,
+                isSymbolTransformMode = false
             )
         }
         updateUndoRedoAvailability()
@@ -1619,7 +1662,15 @@ class KodanimaViewModel : ViewModel() {
                 activeDialog = EditorDialog.NONE,
                 bezierNodes = emptyList(),
                 isBezierClosed = false,
-                activeSelection = SelectionRegion(isActive = false)
+                activeSelection = SelectionRegion(isActive = false),
+                symbolEditStack = emptyList(),
+                selectedSymbolInstanceId = null,
+                selectedTimelineFrames = emptySet(),
+                selectedTimelineLayers = emptySet(),
+                selectedTimelineCellKeys = emptySet(),
+                isCreateSymbolDialogOpen = false,
+                isSymbolLibraryOpen = false,
+                isSymbolTransformMode = false
             )
         }
         updateUndoRedoAvailability()
@@ -1670,7 +1721,15 @@ class KodanimaViewModel : ViewModel() {
                 activeDialog = EditorDialog.NONE,
                 bezierNodes = emptyList(),
                 isBezierClosed = false,
-                activeSelection = SelectionRegion(isActive = false)
+                activeSelection = SelectionRegion(isActive = false),
+                symbolEditStack = emptyList(),
+                selectedSymbolInstanceId = null,
+                selectedTimelineFrames = emptySet(),
+                selectedTimelineLayers = emptySet(),
+                selectedTimelineCellKeys = emptySet(),
+                isCreateSymbolDialogOpen = false,
+                isSymbolLibraryOpen = false,
+                isSymbolTransformMode = false
             )
         }
         updateUndoRedoAvailability()
@@ -1687,16 +1746,18 @@ class KodanimaViewModel : ViewModel() {
             }
             return
         }
-        val current = _uiState.value.project.copy(
-            lastActiveFrameIndex = _uiState.value.currentFrameIndex,
+        val stateNow = _uiState.value
+        val canonical = canonicalProject(stateNow)
+        val current = canonical.copy(
+            lastActiveFrameIndex = if (stateNow.symbolEditStack.isEmpty()) stateNow.currentFrameIndex else stateNow.symbolEditStack.first().parentFrameIndex,
             updatedAt = System.currentTimeMillis()
         )
         ProjectCompressionManager.saveWorkingProject(context, current)
         ProjectStorageManager.saveProject(context, current)
         refreshSavedProjects(context)
-        _uiState.update {
-            it.copy(
-                project = current,
+        _uiState.update { s ->
+            s.copy(
+                project = if (s.symbolEditStack.isEmpty()) current else s.project.copy(symbols = current.symbols, updatedAt = current.updatedAt),
                 statusMessage = "Projeto salvo com sucesso na pasta de trabalho!"
             )
         }
@@ -1711,8 +1772,10 @@ class KodanimaViewModel : ViewModel() {
         if (_uiState.value.multiplayerRole == com.example.model.MultiplayerRole.CLIENT) {
             return
         }
-        val current = _uiState.value.project.copy(
-            lastActiveFrameIndex = _uiState.value.currentFrameIndex,
+        val stateNow = _uiState.value
+        val canonical = canonicalProject(stateNow)
+        val current = canonical.copy(
+            lastActiveFrameIndex = if (stateNow.symbolEditStack.isEmpty()) stateNow.currentFrameIndex else stateNow.symbolEditStack.first().parentFrameIndex,
             updatedAt = System.currentTimeMillis()
         )
         val customPath = _uiState.value.preferences.customProjectsDirectory
@@ -2182,7 +2245,13 @@ class KodanimaViewModel : ViewModel() {
                 toggleStudio3DSplitNodes()
             }
             ShortcutAction.CREATE_SYMBOL -> {
-                _uiState.update { it.copy(statusMessage = "Atalho Criar Símbolo (F8)") }
+                openCreateSymbolDialog()
+            }
+            ShortcutAction.SYMBOL_INSERT_KEYFRAME -> {
+                insertSymbolKeyframeAtCurrentTick()
+            }
+            ShortcutAction.SYMBOL_EXTEND_TIMELINE -> {
+                extendSelectedSymbolDuration(1)
             }
         }
         return true
@@ -3505,12 +3574,14 @@ class KodanimaViewModel : ViewModel() {
             val updatedProject = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
             val nextTick = TimelineTrackEngine.computeCelStartTick(updatedProject, state.activeLayerIndex, insertAt)
             multiplayerEngine.updateHostedProjectSnapshot(updatedProject)
-            state.copy(
-                project = updatedProject,
-                currentFrameIndex = insertAt,
-                currentTimelineTick = nextTick,
-                activeLocalLayerIndex = 0,
-                activeTargetIsFrameLocalLayer = false
+            syncActiveSymbolSnapshot(
+                state.copy(
+                    project = updatedProject,
+                    currentFrameIndex = insertAt,
+                    currentTimelineTick = nextTick,
+                    activeLocalLayerIndex = 0,
+                    activeTargetIsFrameLocalLayer = false
+                )
             )
         }
         updateUndoRedoAvailability()
@@ -3661,7 +3732,7 @@ class KodanimaViewModel : ViewModel() {
             targetLayer.imageAttachment == null &&
             targetLayer.referenceImageUri == null &&
             !targetLayer.isBucketLayer
-        if (targetLayer.isLocked || (!targetLayer.isVisible && !isUnallocatedBlankCel)) {
+        if (targetLayer.isLocked) {
             return
         }
 
@@ -3764,7 +3835,7 @@ class KodanimaViewModel : ViewModel() {
 
             val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
             multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
-            state.copy(project = updatedProj, activeSelection = nextSel)
+            syncActiveSymbolSnapshot(state.copy(project = updatedProj, activeSelection = nextSel))
         }
         updateUndoRedoAvailability()
 
@@ -4457,9 +4528,11 @@ class KodanimaViewModel : ViewModel() {
             }
             val updatedProj = state.project.copy(frames = updatedFrames)
             multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
-            state.copy(
-                project = updatedProj,
-                activeLayerIndex = currLayers.size
+            syncActiveSymbolSnapshot(
+                state.copy(
+                    project = updatedProj,
+                    activeLayerIndex = currLayers.size
+                )
             )
         }
         updateUndoRedoAvailability()
@@ -4978,7 +5051,7 @@ class KodanimaViewModel : ViewModel() {
                     updatedFrames[frameIdx] = updatedFrame
                     val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
                     multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
-                    state.copy(project = updatedProj)
+                    syncActiveSymbolSnapshot(state.copy(project = updatedProj))
                 }
                 if (isCoop) {
                     multiplayerEngine.sendUndoRemoveStrokes(myId, frameIdx, op.layerIndex, listOf(op.stroke.id), isLocalLayer = op.isLocalLayer)
@@ -5008,7 +5081,7 @@ class KodanimaViewModel : ViewModel() {
                     updatedFrames[frameIdx] = updatedFrame
                     val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
                     multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
-                    state.copy(project = updatedProj)
+                    syncActiveSymbolSnapshot(state.copy(project = updatedProj))
                 }
                 if (isCoop) {
                     multiplayerEngine.sendRedoRestoreStrokes(myId, frameIdx, op.layerIndex, op.removedStrokes, isLocalLayer = op.isLocalLayer)
@@ -5041,7 +5114,7 @@ class KodanimaViewModel : ViewModel() {
                     updatedFrames[frameIdx] = updatedFrame
                     val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
                     multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
-                    state.copy(project = updatedProj)
+                    syncActiveSymbolSnapshot(state.copy(project = updatedProj))
                 }
                 if (isCoop) {
                     multiplayerEngine.sendUndoRemoveStrokes(myId, frameIdx, op.layerIndex, op.newStrokes.map { it.id }, isLocalLayer = op.isLocalLayer)
@@ -5071,7 +5144,7 @@ class KodanimaViewModel : ViewModel() {
                     updatedFrames[frameIdx] = f.copy(layers = updatedLayers, localLayers = updatedLocalLayers)
                     val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
                     multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
-                    state.copy(project = updatedProj)
+                    syncActiveSymbolSnapshot(state.copy(project = updatedProj))
                 }
                 if (isCoop) {
                     op.previousLayers.forEachIndexed { idx, prevLayer ->
@@ -5093,7 +5166,7 @@ class KodanimaViewModel : ViewModel() {
                     updatedFrames[frameIdx] = op.previousFrame
                     val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
                     multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
-                    state.copy(project = updatedProj)
+                    syncActiveSymbolSnapshot(state.copy(project = updatedProj))
                 }
             }
         }
@@ -5165,7 +5238,7 @@ class KodanimaViewModel : ViewModel() {
                     updatedFrames[frameIdx] = updatedFrame
                     val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
                     multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
-                    state.copy(project = updatedProj)
+                    syncActiveSymbolSnapshot(state.copy(project = updatedProj))
                 }
                 if (isCoop) {
                     multiplayerEngine.sendRedoRestoreStrokes(myId, frameIdx, op.layerIndex, listOf(op.stroke), isLocalLayer = op.isLocalLayer)
@@ -5192,7 +5265,7 @@ class KodanimaViewModel : ViewModel() {
                     updatedFrames[frameIdx] = updatedFrame
                     val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
                     multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
-                    state.copy(project = updatedProj)
+                    syncActiveSymbolSnapshot(state.copy(project = updatedProj))
                 }
                 if (isCoop) {
                     multiplayerEngine.sendUndoRemoveStrokes(myId, frameIdx, op.layerIndex, removeIds.toList(), isLocalLayer = op.isLocalLayer)
@@ -5225,7 +5298,7 @@ class KodanimaViewModel : ViewModel() {
                     updatedFrames[frameIdx] = updatedFrame
                     val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
                     multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
-                    state.copy(project = updatedProj)
+                    syncActiveSymbolSnapshot(state.copy(project = updatedProj))
                 }
                 if (isCoop) {
                     multiplayerEngine.sendUndoRemoveStrokes(myId, frameIdx, op.layerIndex, oldIds.toList(), isLocalLayer = op.isLocalLayer)
@@ -5241,7 +5314,7 @@ class KodanimaViewModel : ViewModel() {
                     updatedFrames[frameIdx] = f.copy(layers = clearedLayers, localLayers = clearedLocalLayers)
                     val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
                     multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
-                    state.copy(project = updatedProj)
+                    syncActiveSymbolSnapshot(state.copy(project = updatedProj))
                 }
                 if (isCoop) {
                     multiplayerEngine.sendClearFrame(frameIdx)
@@ -5254,7 +5327,7 @@ class KodanimaViewModel : ViewModel() {
                     updatedFrames[frameIdx] = op.previousFrame
                     val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
                     multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
-                    state.copy(project = updatedProj)
+                    syncActiveSymbolSnapshot(state.copy(project = updatedProj))
                 }
             }
         }
@@ -5855,7 +5928,8 @@ class KodanimaViewModel : ViewModel() {
                 background = proj.canvasBackground,
                 renderTransparentAsSky = false,
                 tickFloat = tickFloat,
-                fps = proj.fps
+                fps = proj.fps,
+                project = proj
             )
             return bmp
         }
@@ -5863,7 +5937,9 @@ class KodanimaViewModel : ViewModel() {
             frame = frame,
             width = outW,
             height = outH,
-            background = proj.canvasBackground
+            background = proj.canvasBackground,
+            project = proj,
+            tickFloat = tickFloat
         )
     }
 
@@ -5872,7 +5948,7 @@ class KodanimaViewModel : ViewModel() {
             _uiState.update { it.copy(exportState = ExportState.Progress("Renderizando quadros com motor gráfico...", 0.2f)) }
             try {
                 val stateNow = _uiState.value
-                val proj = stateNow.project
+                val proj = canonicalProject(stateNow)
                 val cropToCam = stateNow.exportCameraCropOnly && proj.camera3D.isEnabled
                 val has3DObjects = proj.camera3D.scene3DObjects.any { it.isVisible && it.meshAssetPath.isNotBlank() }
                 val baseW = proj.renderEnhancement.width.takeIf { it >= 160 }
@@ -5889,7 +5965,7 @@ class KodanimaViewModel : ViewModel() {
                     val framePairs = ArrayList<Pair<Bitmap, Int>>(proj.frames.size)
                     var prevAa: IntArray? = null
                     try {
-                        if (cropToCam || has3DObjects || proj.camera3D.postEffects.hasAnyEffect() || proj.canvasBackground.show3DInCanvas || hasDecoupledTiming) {
+                        if (cropToCam || has3DObjects || proj.camera3D.postEffects.hasAnyEffect() || proj.canvasBackground.show3DInCanvas || hasDecoupledTiming || proj.symbolInstances.isNotEmpty()) {
                             val totalTicks = TimelineTrackEngine.computeTotalTicks(proj, includeCameraRunway = cropToCam || has3DObjects)
                             for (tick in 0 until totalTicks) {
                                 val composed = TimelineTrackEngine.composeFrameAtTick(proj, tick, 0, 0)
@@ -5958,7 +6034,7 @@ class KodanimaViewModel : ViewModel() {
             _uiState.update { it.copy(exportState = ExportState.Progress("Gerando Sprite Sheet...", 0.3f)) }
             try {
                 val stateNow = _uiState.value
-                val proj = stateNow.project
+                val proj = canonicalProject(stateNow)
                 val cropToCam = stateNow.exportCameraCropOnly && proj.camera3D.isEnabled
                 val has3DObjects = proj.camera3D.scene3DObjects.any { it.isVisible && it.meshAssetPath.isNotBlank() }
                 val baseW = proj.renderEnhancement.width.takeIf { it >= 160 }
@@ -5971,7 +6047,7 @@ class KodanimaViewModel : ViewModel() {
                 val pngBytes = withContext(KodanimaDispatchers.backgroundRender) {
                     var sheetBmp: Bitmap? = null
                     try {
-                        sheetBmp = if (!cropToCam && !has3DObjects && !proj.camera3D.postEffects.hasAnyEffect() && !proj.canvasBackground.show3DInCanvas) {
+                        sheetBmp = if (!cropToCam && !has3DObjects && !proj.camera3D.postEffects.hasAnyEffect() && !proj.canvasBackground.show3DInCanvas && proj.symbolInstances.isEmpty()) {
                             KodanimaGraphicsEngine.generateSpriteSheet(
                                 proj.frames,
                                 cellW,
@@ -5990,7 +6066,7 @@ class KodanimaViewModel : ViewModel() {
                                 c.drawColor(proj.canvasBackground.primaryColor.toInt())
                             }
                             for (i in proj.frames.indices) {
-                                val cellBmp = renderExportFrameBitmap(proj, proj.frames[i], i, cellW, cellH, cropToCam)
+                                val cellBmp = renderExportFrameBitmap(proj, proj.frames[i], i, cellW, cellH, cropToCam, i.toFloat())
                                 val col = i % cols
                                 val row = i / cols
                                 c.drawBitmap(cellBmp, (col * cellW).toFloat(), (row * cellH).toFloat(), null)
@@ -6033,9 +6109,11 @@ class KodanimaViewModel : ViewModel() {
             _uiState.update { it.copy(exportState = ExportState.Progress("Renderizando quadro PNG...", 0.35f)) }
             try {
                 val stateNow = _uiState.value
-                val proj = stateNow.project
-                val frameIdx = stateNow.currentFrameIndex.coerceIn(0, (proj.frames.size - 1).coerceAtLeast(0))
-                val curr = TimelineTrackEngine.composeFrameAtTick(proj, stateNow.currentTimelineTick, stateNow.activeLayerIndex, frameIdx)
+                val proj = canonicalProject(stateNow)
+                val frameIdx = (if (stateNow.symbolEditStack.isEmpty()) stateNow.currentFrameIndex else stateNow.symbolEditStack.first().parentFrameIndex)
+                    .coerceIn(0, (proj.frames.size - 1).coerceAtLeast(0))
+                val tick = if (stateNow.symbolEditStack.isEmpty()) stateNow.currentTimelineTick else stateNow.symbolEditStack.first().parentTimelineTick
+                val curr = TimelineTrackEngine.composeFrameAtTick(proj, tick, stateNow.activeLayerIndex, frameIdx)
                 val cropToCam = stateNow.exportCameraCropOnly && proj.camera3D.isEnabled
                 val outW = proj.renderEnhancement.width.takeIf { it >= 160 }
                     ?: (if (cropToCam) proj.camera3D.captureWidth else proj.resolution.width)
@@ -6046,7 +6124,7 @@ class KodanimaViewModel : ViewModel() {
                     var bmp: Bitmap? = null
                     var aaBmp: Bitmap? = null
                     try {
-                        bmp = renderExportFrameBitmap(proj, curr, frameIdx, outW, outH, cropToCam, stateNow.currentTimelineTick.toFloat())
+                        bmp = renderExportFrameBitmap(proj, curr, frameIdx, outW, outH, cropToCam, tick.toFloat())
                         aaBmp = if (aaMode != AntiAliasingMode.NONE) {
                             RenderEnhancementEngine.applyAntiAliasing(bmp, null, aaMode)
                         } else bmp
@@ -6086,7 +6164,7 @@ class KodanimaViewModel : ViewModel() {
             _uiState.update { it.copy(exportState = ExportState.Progress("Iniciando codificador nativo H.264...", 0.05f)) }
             try {
                 val stateNow = _uiState.value
-                val proj = stateNow.project
+                val proj = canonicalProject(stateNow)
                 val file = com.example.engine.AndroidVideoRenderer.renderToMp4(
                     context = context,
                     project = proj,
@@ -6116,7 +6194,7 @@ class KodanimaViewModel : ViewModel() {
             _uiState.update { it.copy(exportState = ExportState.Progress("Iniciando codificador WebM VP8/VP9...", 0.05f)) }
             try {
                 val stateNow = _uiState.value
-                val proj = stateNow.project
+                val proj = canonicalProject(stateNow)
                 val file = com.example.engine.AndroidVideoRenderer.renderToWebm(
                     context = context,
                     project = proj,
@@ -6147,7 +6225,7 @@ class KodanimaViewModel : ViewModel() {
             _uiState.update { it.copy(exportState = ExportState.Progress("Gerando pacote de quadros $fmtLabel...", 0.05f)) }
             try {
                 val stateNow = _uiState.value
-                val proj = stateNow.project
+                val proj = canonicalProject(stateNow)
                 val file = com.example.engine.AndroidVideoRenderer.exportFramePackZip(
                     context = context,
                     project = proj,
@@ -6572,7 +6650,7 @@ class KodanimaViewModel : ViewModel() {
     fun exportSingleFrame(context: Context, frameIndex: Int) {
         viewModelScope.launch {
             try {
-                val proj = _uiState.value.project
+                val proj = canonicalProject(_uiState.value)
                 val clamped = frameIndex.coerceIn(0, proj.frames.size - 1)
                 val curr = proj.frames[clamped]
                 val pngBytes = withContext(KodanimaDispatchers.backgroundRender) {
@@ -6582,7 +6660,9 @@ class KodanimaViewModel : ViewModel() {
                             curr,
                             proj.resolution.width,
                             proj.resolution.height,
-                            android.graphics.Color.WHITE
+                            android.graphics.Color.WHITE,
+                            project = proj,
+                            tickFloat = clamped.toFloat()
                         )
                         val out = ByteArrayOutputStream()
                         bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
@@ -6656,7 +6736,7 @@ class KodanimaViewModel : ViewModel() {
     fun exportProjectFile(context: Context) {
         viewModelScope.launch {
             try {
-                val proj = _uiState.value.project
+                val proj = canonicalProject(_uiState.value)
                 val safeName = proj.name.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "kodanima" }
                 val filename = "$safeName.kodanima"
                 val outFile = withContext(Dispatchers.IO) {
@@ -8706,6 +8786,989 @@ class KodanimaViewModel : ViewModel() {
             if (snap.multiplayerRole != com.example.model.MultiplayerRole.NONE) {
                 multiplayerEngine.sendObject3DTextureSync(snap.userAccount.id, obj)
             }
+        }
+    }
+
+    // ============================================================================================
+    // FLASH CS3-STYLE SYMBOL SYSTEM (MASTER / INSTANCE / NESTING / EDIT-IN-PLACE / 3D TWEENING)
+    // ============================================================================================
+
+    fun canonicalProject(state: EditorUiState = _uiState.value): AnimationProject {
+        val stack = state.symbolEditStack
+        if (stack.isEmpty()) return state.project
+        val symMap = state.project.symbols.associateBy { it.id }.toMutableMap()
+        val top = stack.last()
+        symMap[top.symbolId]?.let { existing ->
+            val computedTicks = max(1, TimelineTrackEngine.computeTotalTicks(state.project))
+            symMap[top.symbolId] = existing.copy(
+                internalFrames = state.project.frames,
+                totalInternalTicks = computedTicks,
+                symbolInstances = state.project.symbolInstances
+            )
+        }
+        for (i in stack.lastIndex - 1 downTo 0) {
+            val childCrumb = stack[i + 1]
+            val crumb = stack[i]
+            symMap[crumb.symbolId]?.let { existing ->
+                val tempProj = state.project.copy(
+                    frames = childCrumb.parentFrames,
+                    symbolInstances = childCrumb.parentSymbolInstances
+                )
+                symMap[crumb.symbolId] = existing.copy(
+                    internalFrames = childCrumb.parentFrames,
+                    totalInternalTicks = max(1, TimelineTrackEngine.computeTotalTicks(tempProj)),
+                    symbolInstances = childCrumb.parentSymbolInstances
+                )
+            }
+        }
+        val orderedSymbols = state.project.symbols.map { symMap[it.id] ?: it }
+        val rootCrumb = stack.first()
+        return state.project.copy(
+            frames = rootCrumb.parentFrames,
+            symbolInstances = rootCrumb.parentSymbolInstances,
+            symbols = orderedSymbols
+        )
+    }
+
+    fun activeSymbolDefinition(state: EditorUiState = _uiState.value): TimelineSymbolDefinition? {
+        val top = state.symbolEditStack.lastOrNull() ?: return null
+        return state.project.symbols.firstOrNull { it.id == top.symbolId }
+    }
+
+    private fun syncActiveSymbolSnapshot(state: EditorUiState): EditorUiState {
+        if (state.symbolEditStack.isEmpty()) return state
+        val top = state.symbolEditStack.last()
+        val computedTicks = max(1, TimelineTrackEngine.computeTotalTicks(state.project))
+        val updatedSymbols = state.project.symbols.map { sym ->
+            if (sym.id == top.symbolId) {
+                sym.copy(
+                    internalFrames = state.project.frames,
+                    totalInternalTicks = computedTicks,
+                    symbolInstances = state.project.symbolInstances
+                )
+            } else sym
+        }
+        return state.copy(project = state.project.copy(symbols = updatedSymbols))
+    }
+
+    fun toggleTimelineFrameSelection(frameIndex: Int, additive: Boolean = true) {
+        _uiState.update { state ->
+            val maxIdx = (state.project.frames.size - 1).coerceAtLeast(0)
+            val safe = frameIndex.coerceIn(0, maxIdx)
+            val next = if (!additive) {
+                if (state.selectedTimelineFrames == setOf(safe)) emptySet() else setOf(safe)
+            } else {
+                if (safe in state.selectedTimelineFrames) state.selectedTimelineFrames - safe
+                else state.selectedTimelineFrames + safe
+            }
+            state.copy(selectedTimelineFrames = next)
+        }
+    }
+
+    fun toggleTimelineLayerSelection(layerIndex: Int, additive: Boolean = true) {
+        _uiState.update { state ->
+            val maxLayer = ((state.project.frames.maxOfOrNull { it.layers.size } ?: 1) - 1).coerceAtLeast(0)
+            val safe = layerIndex.coerceIn(0, maxLayer)
+            val next = if (!additive) {
+                if (state.selectedTimelineLayers == setOf(safe)) emptySet() else setOf(safe)
+            } else {
+                if (safe in state.selectedTimelineLayers) state.selectedTimelineLayers - safe
+                else state.selectedTimelineLayers + safe
+            }
+            state.copy(selectedTimelineLayers = next)
+        }
+    }
+
+    fun toggleTimelineCellSelection(layerIndex: Int, frameIndex: Int, additive: Boolean = true) {
+        _uiState.update { state ->
+            val maxFrame = (state.project.frames.size - 1).coerceAtLeast(0)
+            val maxLayer = ((state.project.frames.maxOfOrNull { it.layers.size } ?: 1) - 1).coerceAtLeast(0)
+            val key = layerIndex.coerceIn(0, maxLayer) to frameIndex.coerceIn(0, maxFrame)
+            val next = if (!additive) {
+                if (state.selectedTimelineCellKeys == setOf(key)) emptySet() else setOf(key)
+            } else {
+                if (key in state.selectedTimelineCellKeys) state.selectedTimelineCellKeys - key
+                else state.selectedTimelineCellKeys + key
+            }
+            state.copy(selectedTimelineCellKeys = next)
+        }
+    }
+
+    fun selectTimelineCellRange(startLayer: Int, endLayer: Int, startFrame: Int, endFrame: Int) {
+        _uiState.update { state ->
+            val maxFrame = (state.project.frames.size - 1).coerceAtLeast(0)
+            val maxLayer = ((state.project.frames.maxOfOrNull { it.layers.size } ?: 1) - 1).coerceAtLeast(0)
+            val l0 = min(startLayer, endLayer).coerceIn(0, maxLayer)
+            val l1 = max(startLayer, endLayer).coerceIn(0, maxLayer)
+            val f0 = min(startFrame, endFrame).coerceIn(0, maxFrame)
+            val f1 = max(startFrame, endFrame).coerceIn(0, maxFrame)
+            val keys = buildSet {
+                for (l in l0..l1) {
+                    for (f in f0..f1) {
+                        add(l to f)
+                    }
+                }
+            }
+            state.copy(selectedTimelineCellKeys = keys)
+        }
+    }
+
+    fun clearTimelineSelection() {
+        _uiState.update {
+            it.copy(
+                selectedTimelineFrames = emptySet(),
+                selectedTimelineLayers = emptySet(),
+                selectedTimelineCellKeys = emptySet()
+            )
+        }
+    }
+
+    fun openCreateSymbolDialog() {
+        _uiState.update { it.copy(isCreateSymbolDialogOpen = true) }
+    }
+
+    fun dismissCreateSymbolDialog() {
+        _uiState.update { it.copy(isCreateSymbolDialogOpen = false) }
+    }
+
+    fun convertSelectionToSymbol(
+        name: String = "",
+        behavior: SymbolBehavior = SymbolBehavior.GRAPHIC,
+        symbolType: TimelineSymbolType = TimelineSymbolType.COMMON,
+        registrationPreset: SymbolRegistrationPreset = SymbolRegistrationPreset.CENTER
+    ) {
+        _uiState.update { state ->
+            val frames = state.project.frames
+            if (frames.isEmpty()) return@update state.copy(isCreateSymbolDialogOpen = false)
+            val maxLayerCount = frames.maxOfOrNull { it.layers.size }?.coerceAtLeast(1) ?: 1
+
+            val selCells = state.selectedTimelineCellKeys
+            val selFrames = state.selectedTimelineFrames
+            val selLayers = state.selectedTimelineLayers
+
+            val targetFrames: List<Int>
+            val targetLayers: List<Int>
+            val useCellMask: Boolean
+            when {
+                selCells.isNotEmpty() -> {
+                    targetFrames = selCells.map { it.second.coerceIn(0, frames.lastIndex) }.distinct().sorted()
+                    targetLayers = selCells.map { it.first.coerceIn(0, maxLayerCount - 1) }.distinct().sorted()
+                    useCellMask = true
+                }
+                selFrames.isNotEmpty() && selLayers.isNotEmpty() -> {
+                    targetFrames = selFrames.map { it.coerceIn(0, frames.lastIndex) }.distinct().sorted()
+                    targetLayers = selLayers.map { it.coerceIn(0, maxLayerCount - 1) }.distinct().sorted()
+                    useCellMask = false
+                }
+                selFrames.isNotEmpty() -> {
+                    targetFrames = selFrames.map { it.coerceIn(0, frames.lastIndex) }.distinct().sorted()
+                    targetLayers = (0 until maxLayerCount).toList()
+                    useCellMask = false
+                }
+                selLayers.isNotEmpty() -> {
+                    targetFrames = frames.indices.toList()
+                    targetLayers = selLayers.map { it.coerceIn(0, maxLayerCount - 1) }.distinct().sorted()
+                    useCellMask = false
+                }
+                else -> {
+                    val fIdx = state.currentFrameIndex.coerceIn(0, frames.lastIndex)
+                    val lIdx = state.activeLayerIndex.coerceIn(0, (frames[fIdx].layers.size - 1).coerceAtLeast(0))
+                    targetFrames = listOf(fIdx)
+                    targetLayers = listOf(lIdx)
+                    useCellMask = false
+                }
+            }
+
+            if (targetFrames.isEmpty() || targetLayers.isEmpty()) {
+                return@update state.copy(isCreateSymbolDialogOpen = false)
+            }
+
+            val symbolName = name.trim().ifBlank { "Símbolo ${state.project.symbols.size + 1}" }
+            val firstFrame = targetFrames.first()
+            val firstLayer = targetLayers.first()
+            val startTick = if (selFrames.isNotEmpty() && selLayers.isEmpty() && selCells.isEmpty()) {
+                MediaAssetManager.computeFrameStartTick(frames, firstFrame).coerceAtLeast(0)
+            } else {
+                TimelineTrackEngine.computeCelStartTick(state.project, firstLayer, firstFrame).coerceAtLeast(0)
+            }
+
+            val captureAllLayers = !useCellMask && targetLayers.size >= maxLayerCount
+            val internalFrames = targetFrames.map { fIdx ->
+                val srcFrame = frames[fIdx]
+                val capturedLayers = targetLayers.mapNotNull { lIdx ->
+                    val srcLayer = srcFrame.layers.getOrNull(lIdx) ?: return@mapNotNull null
+                    val included = !useCellMask || ((lIdx to fIdx) in selCells)
+                    if (included) {
+                        srcLayer.copy(
+                            id = UUID.randomUUID().toString(),
+                            celStartTick = null
+                        )
+                    } else {
+                        srcLayer.copy(
+                            id = UUID.randomUUID().toString(),
+                            strokes = emptyList(),
+                            imageAttachment = null,
+                            referenceImageUri = null,
+                            celStartTick = null
+                        )
+                    }
+                }.ifEmpty { listOf(Layer(name = "Camada 1")) }
+                srcFrame.copy(
+                    id = UUID.randomUUID().toString(),
+                    layers = capturedLayers,
+                    localLayers = if (captureAllLayers) srcFrame.localLayers else emptyList()
+                )
+            }
+
+            val framesDurationTicks = max(1, internalFrames.sumOf { max(1, it.holdFrames) })
+            val endTickExclusive = startTick + framesDurationTicks
+
+            // Also encapsulate nested SymbolInstances that fall within the captured layers & tick window
+            val capturedNestedInstances = ArrayList<TimelineSymbolInstance>()
+            val remainingParentInstances = ArrayList<TimelineSymbolInstance>()
+            for (inst in state.project.symbolInstances) {
+                val layerMatches = captureAllLayers || (inst.layerIndex in targetLayers)
+                val tickMatches = inst.startTick in startTick until endTickExclusive
+                if (layerMatches && tickMatches) {
+                    val mappedLayer = targetLayers.indexOf(inst.layerIndex).coerceAtLeast(0)
+                    capturedNestedInstances.add(
+                        inst.copy(
+                            startTick = (inst.startTick - startTick).coerceAtLeast(0),
+                            layerIndex = mappedLayer
+                        )
+                    )
+                } else {
+                    remainingParentInstances.add(inst)
+                }
+            }
+
+            // Compute stroke/nested bounding box for exact 3x3 Registration Point (Pivot)
+            var minX = Float.MAX_VALUE
+            var minY = Float.MAX_VALUE
+            var maxX = -Float.MAX_VALUE
+            var maxY = -Float.MAX_VALUE
+            for (f in internalFrames) {
+                for (l in KodanimaGraphicsEngine.composeOrderedFrameLayers(f)) {
+                    for (st in l.strokes) {
+                        for (pt in st.points) {
+                            if (pt.x < minX) minX = pt.x
+                            if (pt.y < minY) minY = pt.y
+                            if (pt.x > maxX) maxX = pt.x
+                            if (pt.y > maxY) maxY = pt.y
+                        }
+                    }
+                }
+            }
+            if (capturedNestedInstances.isNotEmpty()) {
+                val tempProj = state.project.copy(symbolInstances = capturedNestedInstances)
+                for (childInst in capturedNestedInstances) {
+                    val childProj = KodanimaGraphicsEngine.computeSymbolInstanceWorldBounds(
+                        project = tempProj,
+                        instance = childInst,
+                        tickFloat = childInst.startTick.toFloat()
+                    )
+                    if (childProj.bounds.left < minX) minX = childProj.bounds.left
+                    if (childProj.bounds.top < minY) minY = childProj.bounds.top
+                    if (childProj.bounds.right > maxX) maxX = childProj.bounds.right
+                    if (childProj.bounds.bottom > maxY) maxY = childProj.bounds.bottom
+                }
+            }
+            val projW = state.project.resolution.width.toFloat().coerceAtLeast(1f)
+            val projH = state.project.resolution.height.toFloat().coerceAtLeast(1f)
+            if (minX == Float.MAX_VALUE || maxX <= minX) {
+                minX = projW * 0.35f
+                maxX = projW * 0.65f
+                minY = projH * 0.35f
+                maxY = projH * 0.65f
+            }
+            val srcW = (maxX - minX).coerceAtLeast(24f)
+            val srcH = (maxY - minY).coerceAtLeast(24f)
+            val pivotX = minX + srcW * registrationPreset.normX
+            val pivotY = minY + srcH * registrationPreset.normY
+
+            // Clear encapsulated cells from source timeline, collapsing redundant empty whole layers into a single host layer
+            val collapseWholeLayers = !useCellMask && targetLayers.size > 1 && targetFrames.size == frames.size
+            val dropLayerSet = if (collapseWholeLayers) targetLayers.drop(1).toSet() else emptySet()
+            val cleanedFrames = frames.mapIndexed { fIdx, frame ->
+                val isTargetFrame = fIdx in targetFrames
+                val updatedLayers = frame.layers.mapIndexedNotNull { lIdx, layer ->
+                    if (lIdx in dropLayerSet) {
+                        null
+                    } else {
+                        val shouldClear = isTargetFrame && (lIdx in targetLayers) && (!useCellMask || ((lIdx to fIdx) in selCells))
+                        when {
+                            collapseWholeLayers && lIdx == firstLayer -> layer.copy(
+                                name = symbolName,
+                                strokes = emptyList(),
+                                imageAttachment = null,
+                                referenceImageUri = null
+                            )
+                            shouldClear -> layer.copy(
+                                strokes = emptyList(),
+                                imageAttachment = null,
+                                referenceImageUri = null
+                            )
+                            else -> layer
+                        }
+                    }
+                }.ifEmpty { listOf(Layer(name = symbolName)) }
+                frame.copy(
+                    layers = updatedLayers,
+                    localLayers = if (isTargetFrame && captureAllLayers) emptyList() else frame.localLayers
+                )
+            }
+
+            val totalDurationTicks = maxOf(
+                1,
+                framesDurationTicks,
+                capturedNestedInstances.maxOfOrNull { it.startTick + max(1, it.durationTicks) } ?: 0
+            )
+            val newSymDef = TimelineSymbolDefinition(
+                id = UUID.randomUUID().toString(),
+                name = symbolName,
+                type = symbolType,
+                behavior = behavior,
+                internalFrames = internalFrames,
+                totalInternalTicks = totalDurationTicks,
+                loopInternalAnimation = true,
+                pivotX = pivotX,
+                pivotY = pivotY,
+                hasCustomPivot = true,
+                sourceWidth = srcW,
+                sourceHeight = srcH,
+                symbolInstances = capturedNestedInstances
+            )
+            val newInstance = TimelineSymbolInstance(
+                id = UUID.randomUUID().toString(),
+                symbolId = newSymDef.id,
+                name = symbolName,
+                startTick = startTick,
+                durationTicks = totalDurationTicks,
+                autoInterpolate = true,
+                isVisible = true,
+                behavior = behavior,
+                playMode = SymbolPlayMode.LOOP,
+                firstFrameOffset = 0,
+                pivotX = pivotX,
+                pivotY = pivotY,
+                hasCustomPivot = true,
+                layerIndex = firstLayer.coerceIn(0, (cleanedFrames.firstOrNull()?.layers?.size ?: 1) - 1),
+                keyframes = listOf(SymbolInstanceKeyframe(frameIndex = 0))
+            )
+
+            val updatedProject = state.project.copy(
+                frames = cleanedFrames,
+                symbols = state.project.symbols + newSymDef,
+                symbolInstances = remainingParentInstances + newInstance,
+                updatedAt = System.currentTimeMillis()
+            )
+            val nextState = syncActiveSymbolSnapshot(
+                state.copy(
+                    project = updatedProject,
+                    activeLayerIndex = newInstance.layerIndex,
+                    isCreateSymbolDialogOpen = false,
+                    selectedTimelineFrames = emptySet(),
+                    selectedTimelineLayers = emptySet(),
+                    selectedTimelineCellKeys = emptySet(),
+                    selectedSymbolInstanceId = newInstance.id,
+                    statusMessage = "Símbolo '${newSymDef.name}' (${behavior.labelPt}) criado na Biblioteca!"
+                )
+            )
+            multiplayerEngine.updateHostedProjectSnapshot(canonicalProject(nextState))
+            nextState
+        }
+    }
+
+    fun toggleSymbolLibrary() {
+        _uiState.update { it.copy(isSymbolLibraryOpen = !it.isSymbolLibraryOpen) }
+    }
+
+    fun setSymbolLibraryOpen(open: Boolean) {
+        _uiState.update { it.copy(isSymbolLibraryOpen = open) }
+    }
+
+    fun placeSymbolInstanceFromLibrary(symbolId: String, startTick: Int? = null) {
+        _uiState.update { state ->
+            val sym = state.project.symbols.firstOrNull { it.id == symbolId } ?: return@update state
+            // Guard against direct self-recursion when placing inside an edited symbol
+            if (state.symbolEditStack.any { it.symbolId == symbolId }) {
+                return@update state.copy(statusMessage = "Um símbolo não pode conter uma instância de si mesmo.")
+            }
+            val instanceCount = state.project.symbolInstances.count { it.symbolId == symbolId }
+            val newInst = TimelineSymbolInstance(
+                id = UUID.randomUUID().toString(),
+                symbolId = sym.id,
+                name = if (instanceCount == 0) sym.name else "${sym.name} (${instanceCount + 1})",
+                startTick = (startTick ?: state.currentTimelineTick).coerceAtLeast(0),
+                durationTicks = max(1, sym.totalInternalTicks),
+                autoInterpolate = true,
+                isVisible = true,
+                behavior = sym.behavior,
+                playMode = SymbolPlayMode.LOOP,
+                firstFrameOffset = 0,
+                pivotX = sym.pivotX,
+                pivotY = sym.pivotY,
+                hasCustomPivot = sym.hasCustomPivot,
+                layerIndex = state.activeLayerIndex,
+                keyframes = listOf(SymbolInstanceKeyframe(frameIndex = 0))
+            )
+            val updatedProj = state.project.copy(
+                symbolInstances = state.project.symbolInstances + newInst,
+                updatedAt = System.currentTimeMillis()
+            )
+            val next = syncActiveSymbolSnapshot(
+                state.copy(
+                    project = updatedProj,
+                    selectedSymbolInstanceId = newInst.id,
+                    isSymbolLibraryOpen = false,
+                    statusMessage = "Instância de '${sym.name}' adicionada ao quadro ${newInst.startTick + 1}."
+                )
+            )
+            multiplayerEngine.updateHostedProjectSnapshot(canonicalProject(next))
+            next
+        }
+    }
+
+    fun duplicateSymbolDefinition(symbolId: String) {
+        _uiState.update { state ->
+            val src = state.project.symbols.firstOrNull { it.id == symbolId } ?: return@update state
+            val copyDef = src.copy(
+                id = UUID.randomUUID().toString(),
+                name = "${src.name} Cópia",
+                createdAt = System.currentTimeMillis()
+            )
+            val next = state.copy(
+                project = state.project.copy(
+                    symbols = state.project.symbols + copyDef,
+                    updatedAt = System.currentTimeMillis()
+                ),
+                statusMessage = "Símbolo '${copyDef.name}' duplicado na Biblioteca."
+            )
+            multiplayerEngine.updateHostedProjectSnapshot(canonicalProject(next))
+            next
+        }
+    }
+
+    fun deleteSymbolInstance(instanceId: String) {
+        _uiState.update { state ->
+            val updated = state.project.symbolInstances.filterNot { it.id == instanceId }
+            val next = syncActiveSymbolSnapshot(
+                state.copy(
+                    project = state.project.copy(symbolInstances = updated, updatedAt = System.currentTimeMillis()),
+                    selectedSymbolInstanceId = if (state.selectedSymbolInstanceId == instanceId) null else state.selectedSymbolInstanceId,
+                    statusMessage = "Instância de símbolo removida da timeline."
+                )
+            )
+            multiplayerEngine.updateHostedProjectSnapshot(canonicalProject(next))
+            next
+        }
+    }
+
+    fun selectSymbolInstance(instanceId: String?) {
+        _uiState.update { state ->
+            state.copy(
+                selectedSymbolInstanceId = instanceId,
+                isSymbolTransformMode = if (instanceId == null) false else state.isSymbolTransformMode
+            )
+        }
+    }
+
+    fun setSymbolTransformMode(enabled: Boolean) {
+        _uiState.update { it.copy(isSymbolTransformMode = enabled) }
+    }
+
+    fun enterSymbolEdit(instanceId: String) {
+        pausePlayback()
+        _uiState.update { state ->
+            val inst = state.project.symbolInstances.firstOrNull { it.id == instanceId } ?: return@update state
+            val sym = state.project.symbols.firstOrNull { it.id == inst.symbolId } ?: return@update state
+            // Sync current level if already editing a symbol before pushing nested child
+            val syncedCurrent = syncActiveSymbolSnapshot(state)
+            val crumb = SymbolEditBreadcrumb(
+                instanceId = inst.id,
+                symbolId = sym.id,
+                symbolName = sym.name,
+                parentFrames = syncedCurrent.project.frames,
+                parentSymbolInstances = syncedCurrent.project.symbolInstances,
+                parentFrameIndex = syncedCurrent.currentFrameIndex,
+                parentTimelineTick = syncedCurrent.currentTimelineTick,
+                parentLayerIndex = syncedCurrent.activeLayerIndex,
+                parentLocalLayerIndex = syncedCurrent.activeLocalLayerIndex,
+                parentIsLocal = syncedCurrent.activeTargetIsFrameLocalLayer
+            )
+            val targetInternalFrames = sym.internalFrames.ifEmpty { listOf(Frame()) }
+            val next = syncedCurrent.copy(
+                project = syncedCurrent.project.copy(
+                    frames = targetInternalFrames,
+                    symbolInstances = sym.symbolInstances
+                ),
+                symbolEditStack = syncedCurrent.symbolEditStack + crumb,
+                selectedSymbolInstanceId = null,
+                isSymbolTransformMode = false,
+                selectedTimelineFrames = emptySet(),
+                selectedTimelineLayers = emptySet(),
+                selectedTimelineCellKeys = emptySet(),
+                currentFrameIndex = 0,
+                currentTimelineTick = 0,
+                activeLayerIndex = 0,
+                activeLocalLayerIndex = 0,
+                activeTargetIsFrameLocalLayer = false,
+                bezierNodes = emptyList(),
+                isBezierClosed = false,
+                activeSelection = SelectionRegion(isActive = false),
+                statusMessage = "Editando símbolo '${sym.name}' (Edição no Local)"
+            )
+            next
+        }
+        updateUndoRedoAvailability()
+    }
+
+    fun navigateSymbolBreadcrumb(depth: Int) {
+        pausePlayback()
+        _uiState.update { state ->
+            val stack = state.symbolEditStack
+            if (stack.isEmpty()) return@update state
+            val targetDepth = depth.coerceIn(0, stack.size)
+            if (targetDepth == stack.size) return@update state
+
+            val symMap = state.project.symbols.associateBy { it.id }.toMutableMap()
+            val top = stack.last()
+            symMap[top.symbolId]?.let { existing ->
+                symMap[top.symbolId] = existing.copy(
+                    internalFrames = state.project.frames,
+                    totalInternalTicks = max(1, TimelineTrackEngine.computeTotalTicks(state.project)),
+                    symbolInstances = state.project.symbolInstances
+                )
+            }
+            for (i in stack.lastIndex - 1 downTo targetDepth) {
+                val childCrumb = stack[i + 1]
+                val crumb = stack[i]
+                symMap[crumb.symbolId]?.let { existing ->
+                    val tempProj = state.project.copy(
+                        frames = childCrumb.parentFrames,
+                        symbolInstances = childCrumb.parentSymbolInstances
+                    )
+                    symMap[crumb.symbolId] = existing.copy(
+                        internalFrames = childCrumb.parentFrames,
+                        totalInternalTicks = max(1, TimelineTrackEngine.computeTotalTicks(tempProj)),
+                        symbolInstances = childCrumb.parentSymbolInstances
+                    )
+                }
+            }
+            val orderedSymbols = state.project.symbols.map { symMap[it.id] ?: it }
+            val restoreCrumb = stack[targetDepth]
+            val remainingStack = stack.take(targetDepth)
+            val restoredProject = state.project.copy(
+                frames = restoreCrumb.parentFrames,
+                symbolInstances = restoreCrumb.parentSymbolInstances,
+                symbols = orderedSymbols,
+                updatedAt = System.currentTimeMillis()
+            )
+            val next = state.copy(
+                project = restoredProject,
+                symbolEditStack = remainingStack,
+                selectedSymbolInstanceId = restoreCrumb.instanceId,
+                isSymbolTransformMode = false,
+                selectedTimelineFrames = emptySet(),
+                selectedTimelineLayers = emptySet(),
+                selectedTimelineCellKeys = emptySet(),
+                currentFrameIndex = restoreCrumb.parentFrameIndex.coerceIn(0, (restoreCrumb.parentFrames.size - 1).coerceAtLeast(0)),
+                currentTimelineTick = restoreCrumb.parentTimelineTick.coerceAtLeast(0),
+                activeLayerIndex = restoreCrumb.parentLayerIndex.coerceAtLeast(0),
+                activeLocalLayerIndex = restoreCrumb.parentLocalLayerIndex.coerceAtLeast(0),
+                activeTargetIsFrameLocalLayer = restoreCrumb.parentIsLocal,
+                bezierNodes = emptyList(),
+                isBezierClosed = false,
+                activeSelection = SelectionRegion(isActive = false),
+                statusMessage = if (remainingStack.isEmpty()) "De volta à Cena Principal (Edição em cascata aplicada)." else "Editando '${remainingStack.last().symbolName}'."
+            )
+            multiplayerEngine.updateHostedProjectSnapshot(canonicalProject(next))
+            next
+        }
+        updateUndoRedoAvailability()
+    }
+
+    fun exitSymbolEdit() {
+        val currentDepth = _uiState.value.symbolEditStack.size
+        if (currentDepth <= 0) return
+        navigateSymbolBreadcrumb(currentDepth - 1)
+    }
+
+    fun resizeSymbolInstanceDuration(instanceId: String, newDurationTicks: Int) {
+        val clamped = newDurationTicks.coerceIn(1, 2000)
+        _uiState.update { state ->
+            val updated = state.project.symbolInstances.map { inst ->
+                if (inst.id == instanceId) inst.copy(durationTicks = clamped) else inst
+            }
+            val next = syncActiveSymbolSnapshot(
+                state.copy(
+                    project = state.project.copy(symbolInstances = updated, updatedAt = System.currentTimeMillis())
+                )
+            )
+            multiplayerEngine.updateHostedProjectSnapshot(canonicalProject(next))
+            next
+        }
+    }
+
+    fun extendSelectedSymbolDuration(deltaTicks: Int = 1) {
+        val state = _uiState.value
+        val targetId = state.selectedSymbolInstanceId
+            ?: state.project.symbolInstances.firstOrNull {
+                state.currentTimelineTick in it.startTick until (it.startTick + max(1, it.durationTicks))
+            }?.id
+        if (targetId != null) {
+            val inst = state.project.symbolInstances.firstOrNull { it.id == targetId } ?: return
+            resizeSymbolInstanceDuration(targetId, (inst.durationTicks + deltaTicks).coerceAtLeast(1))
+            _uiState.update { it.copy(statusMessage = "Duração do símbolo ajustada para ${max(1, inst.durationTicks + deltaTicks)}q (F5).") }
+        } else {
+            val fIdx = state.currentFrameIndex
+            val lIdx = state.activeLayerIndex
+            val currDur = state.project.frames.getOrNull(fIdx)?.layers?.getOrNull(lIdx)?.celHoldTicks
+                ?: state.project.frames.getOrNull(fIdx)?.holdFrames ?: 1
+            setLayerCelDuration(lIdx, fIdx, (currDur + deltaTicks).coerceAtLeast(1))
+            _uiState.update { it.copy(statusMessage = "Duração do quadro estendida para ${max(1, currDur + deltaTicks)}q (F5).") }
+        }
+    }
+
+    fun moveSymbolInstanceStart(instanceId: String, newStartTick: Int) {
+        val safeStart = newStartTick.coerceAtLeast(0)
+        _uiState.update { state ->
+            val updated = state.project.symbolInstances.map { inst ->
+                if (inst.id == instanceId) inst.copy(startTick = safeStart) else inst
+            }
+            val next = syncActiveSymbolSnapshot(
+                state.copy(
+                    project = state.project.copy(symbolInstances = updated, updatedAt = System.currentTimeMillis())
+                )
+            )
+            multiplayerEngine.updateHostedProjectSnapshot(canonicalProject(next))
+            next
+        }
+    }
+
+    fun setSymbolInstanceBehavior(instanceId: String, behavior: SymbolBehavior) {
+        _uiState.update { state ->
+            val updated = state.project.symbolInstances.map { inst ->
+                if (inst.id == instanceId) inst.copy(behavior = behavior) else inst
+            }
+            val next = syncActiveSymbolSnapshot(
+                state.copy(
+                    project = state.project.copy(symbolInstances = updated, updatedAt = System.currentTimeMillis()),
+                    statusMessage = "Tipo da instância: ${behavior.labelPt}"
+                )
+            )
+            multiplayerEngine.updateHostedProjectSnapshot(canonicalProject(next))
+            next
+        }
+    }
+
+    fun setSymbolInstancePlayMode(instanceId: String, playMode: SymbolPlayMode) {
+        _uiState.update { state ->
+            val updated = state.project.symbolInstances.map { inst ->
+                if (inst.id == instanceId) inst.copy(playMode = playMode) else inst
+            }
+            val next = syncActiveSymbolSnapshot(
+                state.copy(
+                    project = state.project.copy(symbolInstances = updated, updatedAt = System.currentTimeMillis()),
+                    statusMessage = "Reprodução: ${playMode.labelPt}"
+                )
+            )
+            multiplayerEngine.updateHostedProjectSnapshot(canonicalProject(next))
+            next
+        }
+    }
+
+    fun setSymbolInstanceFirstFrameOffset(instanceId: String, offset: Int) {
+        val safeOffset = offset.coerceAtLeast(0)
+        _uiState.update { state ->
+            val updated = state.project.symbolInstances.map { inst ->
+                if (inst.id == instanceId) inst.copy(firstFrameOffset = safeOffset) else inst
+            }
+            val next = syncActiveSymbolSnapshot(
+                state.copy(
+                    project = state.project.copy(symbolInstances = updated, updatedAt = System.currentTimeMillis())
+                )
+            )
+            multiplayerEngine.updateHostedProjectSnapshot(canonicalProject(next))
+            next
+        }
+    }
+
+    fun setSymbolInstanceRegistrationPreset(instanceId: String, preset: SymbolRegistrationPreset) {
+        _uiState.update { state ->
+            val inst = state.project.symbolInstances.firstOrNull { it.id == instanceId } ?: return@update state
+            val sym = state.project.symbols.firstOrNull { it.id == inst.symbolId }
+            var minX = Float.MAX_VALUE
+            var minY = Float.MAX_VALUE
+            var maxX = -Float.MAX_VALUE
+            var maxY = -Float.MAX_VALUE
+            if (sym != null) {
+                for (f in sym.internalFrames) {
+                    for (l in KodanimaGraphicsEngine.composeOrderedFrameLayers(f)) {
+                        for (st in l.strokes) {
+                            for (pt in st.points) {
+                                if (pt.x < minX) minX = pt.x
+                                if (pt.y < minY) minY = pt.y
+                                if (pt.x > maxX) maxX = pt.x
+                                if (pt.y > maxY) maxY = pt.y
+                            }
+                        }
+                    }
+                }
+            }
+            val projW = state.project.resolution.width.toFloat().coerceAtLeast(1f)
+            val projH = state.project.resolution.height.toFloat().coerceAtLeast(1f)
+            if (minX == Float.MAX_VALUE || maxX <= minX) {
+                minX = projW * 0.35f; maxX = projW * 0.65f
+                minY = projH * 0.35f; maxY = projH * 0.65f
+            }
+            val px = minX + (maxX - minX) * preset.normX
+            val py = minY + (maxY - minY) * preset.normY
+            val updated = state.project.symbolInstances.map { cur ->
+                if (cur.id == instanceId) cur.copy(pivotX = px, pivotY = py, hasCustomPivot = true) else cur
+            }
+            val next = syncActiveSymbolSnapshot(
+                state.copy(
+                    project = state.project.copy(symbolInstances = updated, updatedAt = System.currentTimeMillis()),
+                    statusMessage = "Ponto de Registro: ${preset.labelPt}"
+                )
+            )
+            multiplayerEngine.updateHostedProjectSnapshot(canonicalProject(next))
+            next
+        }
+    }
+
+    fun setSymbolInstanceEffects(instanceId: String, effects: TimelineSymbolEffectSettings) {
+        _uiState.update { state ->
+            val updated = state.project.symbolInstances.map { inst ->
+                if (inst.id == instanceId) inst.copy(effects = effects) else inst
+            }
+            val next = syncActiveSymbolSnapshot(
+                state.copy(
+                    project = state.project.copy(symbolInstances = updated, updatedAt = System.currentTimeMillis())
+                )
+            )
+            multiplayerEngine.updateHostedProjectSnapshot(canonicalProject(next))
+            next
+        }
+    }
+
+    fun toggleSymbolAutoInterpolate(instanceId: String) {
+        _uiState.update { state ->
+            var enabledNow = true
+            val updated = state.project.symbolInstances.map { inst ->
+                if (inst.id == instanceId) {
+                    enabledNow = !inst.autoInterpolate
+                    inst.copy(autoInterpolate = enabledNow)
+                } else inst
+            }
+            val next = syncActiveSymbolSnapshot(
+                state.copy(
+                    project = state.project.copy(symbolInstances = updated, updatedAt = System.currentTimeMillis()),
+                    statusMessage = if (enabledNow) "Interpolação automática do símbolo ativada." else "Interpolação automática pausada (modo Degrau)."
+                )
+            )
+            multiplayerEngine.updateHostedProjectSnapshot(canonicalProject(next))
+            next
+        }
+    }
+
+    fun insertSymbolKeyframeAtCurrentTick(
+        instanceId: String? = null,
+        easing: CameraEasingCurve? = null
+    ) {
+        _uiState.update { state ->
+            val targetId = instanceId ?: state.selectedSymbolInstanceId
+                ?: state.project.symbolInstances.firstOrNull {
+                    state.currentTimelineTick in it.startTick until (it.startTick + max(1, it.durationTicks))
+                }?.id
+                ?: return@update state
+            val updated = state.project.symbolInstances.map { inst ->
+                if (inst.id != targetId) inst
+                else {
+                    val localTick = (state.currentTimelineTick - inst.startTick).coerceAtLeast(0)
+                    val eval = TimelineTrackEngine.evaluateSymbolInstanceAtTick(inst, state.currentTimelineTick.toFloat())
+                    val existingIdx = inst.keyframes.indexOfFirst { it.frameIndex == localTick }
+                    val newKf = if (existingIdx >= 0) {
+                        val old = inst.keyframes[existingIdx]
+                        old.copy(easing = easing ?: old.easing)
+                    } else {
+                        SymbolInstanceKeyframe(
+                            frameIndex = localTick,
+                            x = eval.x,
+                            y = eval.y,
+                            scaleX = eval.scaleX,
+                            scaleY = eval.scaleY,
+                            rotationZ = eval.rotationZ,
+                            opacity = eval.opacity,
+                            glowRadius = eval.glowRadius,
+                            blurRadius = eval.blurRadius,
+                            easing = easing ?: eval.easing
+                        )
+                    }
+                    val nextList = if (existingIdx >= 0) {
+                        inst.keyframes.toMutableList().apply { set(existingIdx, newKf) }
+                    } else {
+                        (inst.keyframes + newKf).sortedBy { it.frameIndex }
+                    }
+                    val nextDur = max(inst.durationTicks, localTick + 1)
+                    inst.copy(keyframes = nextList, durationTicks = nextDur)
+                }
+            }
+            val next = syncActiveSymbolSnapshot(
+                state.copy(
+                    project = state.project.copy(symbolInstances = updated, updatedAt = System.currentTimeMillis()),
+                    selectedSymbolInstanceId = targetId,
+                    statusMessage = "Keyframe inserido no quadro ${state.currentTimelineTick + 1} (F6)."
+                )
+            )
+            multiplayerEngine.updateHostedProjectSnapshot(canonicalProject(next))
+            next
+        }
+    }
+
+    fun deleteSymbolKeyframeAt(instanceId: String, localTick: Int) {
+        _uiState.update { state ->
+            val updated = state.project.symbolInstances.map { inst ->
+                if (inst.id != instanceId || inst.keyframes.size <= 1) inst
+                else {
+                    val filtered = inst.keyframes.filterNot { it.frameIndex == localTick }
+                    inst.copy(keyframes = filtered.ifEmpty { inst.keyframes })
+                }
+            }
+            val next = syncActiveSymbolSnapshot(
+                state.copy(
+                    project = state.project.copy(symbolInstances = updated, updatedAt = System.currentTimeMillis())
+                )
+            )
+            multiplayerEngine.updateHostedProjectSnapshot(canonicalProject(next))
+            next
+        }
+    }
+
+    fun updateSymbolKeyframeEasing(
+        instanceId: String,
+        localTick: Int,
+        easing: CameraEasingCurve,
+        p1x: Float = 0.25f,
+        p1y: Float = 0.1f,
+        p2x: Float = 0.25f,
+        p2y: Float = 1.0f
+    ) {
+        _uiState.update { state ->
+            val updated = state.project.symbolInstances.map { inst ->
+                if (inst.id != instanceId) inst
+                else {
+                    val targetKfTick = inst.keyframes.lastOrNull { it.frameIndex <= localTick }?.frameIndex
+                        ?: inst.keyframes.firstOrNull()?.frameIndex ?: 0
+                    val nextKfs = inst.keyframes.map { kf ->
+                        if (kf.frameIndex == targetKfTick) {
+                            kf.copy(
+                                easing = easing,
+                                bezierP1X = p1x.coerceIn(0f, 1f),
+                                bezierP1Y = p1y.coerceIn(-0.5f, 1.5f),
+                                bezierP2X = p2x.coerceIn(0f, 1f),
+                                bezierP2Y = p2y.coerceIn(-0.5f, 1.5f)
+                            )
+                        } else kf
+                    }
+                    inst.copy(keyframes = nextKfs)
+                }
+            }
+            val next = syncActiveSymbolSnapshot(
+                state.copy(
+                    project = state.project.copy(symbolInstances = updated, updatedAt = System.currentTimeMillis()),
+                    statusMessage = "Curva de Interpolação: ${easing.labelPt}"
+                )
+            )
+            multiplayerEngine.updateHostedProjectSnapshot(canonicalProject(next))
+            next
+        }
+    }
+
+    fun updateSymbolInstanceTransform(
+        instanceId: String,
+        dx: Float = 0f,
+        dy: Float = 0f,
+        scaleX: Float? = null,
+        scaleY: Float? = null,
+        dRotZ: Float = 0f,
+        opacity: Float? = null,
+        glowRadius: Float? = null,
+        blurRadius: Float? = null,
+        absoluteX: Float? = null,
+        absoluteY: Float? = null,
+        absoluteRotZ: Float? = null
+    ) {
+        _uiState.update { state ->
+            val updated = state.project.symbolInstances.map { inst ->
+                if (inst.id != instanceId) inst
+                else {
+                    val localTick = (state.currentTimelineTick - inst.startTick).coerceAtLeast(0)
+                    val eval = TimelineTrackEngine.evaluateSymbolInstanceAtTick(inst, state.currentTimelineTick.toFloat())
+                    val nextX = absoluteX ?: (eval.x + dx)
+                    val nextY = absoluteY ?: (eval.y + dy)
+                    val nextSx = (scaleX ?: eval.scaleX).coerceIn(0.05f, 12f)
+                    val nextSy = (scaleY ?: eval.scaleY).coerceIn(0.05f, 12f)
+                    val nextRot = absoluteRotZ ?: (eval.rotationZ + dRotZ)
+                    val nextOp = (opacity ?: eval.opacity).coerceIn(0f, 1f)
+                    val nextGlow = (glowRadius ?: eval.glowRadius).coerceAtLeast(0f)
+                    val nextBlur = (blurRadius ?: eval.blurRadius).coerceAtLeast(0f)
+
+                    val sorted = inst.keyframes.sortedBy { it.frameIndex }
+                    val existingIdx = sorted.indexOfFirst { it.frameIndex == localTick }
+                    val targetIdx = if (existingIdx >= 0) existingIdx
+                    else if (!inst.autoInterpolate) {
+                        val prior = sorted.indexOfLast { it.frameIndex <= localTick }
+                        if (prior >= 0) prior else 0
+                    } else -1
+
+                    val nextKfs = if (targetIdx >= 0 && targetIdx in sorted.indices) {
+                        sorted.mapIndexed { idx, kf ->
+                            if (idx == targetIdx) {
+                                kf.copy(
+                                    x = nextX,
+                                    y = nextY,
+                                    scaleX = nextSx,
+                                    scaleY = nextSy,
+                                    rotationZ = nextRot,
+                                    opacity = nextOp,
+                                    glowRadius = nextGlow,
+                                    blurRadius = nextBlur
+                                )
+                            } else kf
+                        }
+                    } else {
+                        val template = sorted.lastOrNull { it.frameIndex < localTick } ?: sorted.firstOrNull() ?: SymbolInstanceKeyframe()
+                        val newKf = SymbolInstanceKeyframe(
+                            frameIndex = localTick,
+                            x = nextX,
+                            y = nextY,
+                            scaleX = nextSx,
+                            scaleY = nextSy,
+                            rotationZ = nextRot,
+                            opacity = nextOp,
+                            glowRadius = nextGlow,
+                            blurRadius = nextBlur,
+                            easing = template.easing,
+                            bezierP1X = template.bezierP1X,
+                            bezierP1Y = template.bezierP1Y,
+                            bezierP2X = template.bezierP2X,
+                            bezierP2Y = template.bezierP2Y
+                        )
+                        (sorted + newKf).sortedBy { it.frameIndex }
+                    }
+                    val nextDur = max(inst.durationTicks, localTick + 1)
+                    inst.copy(keyframes = nextKfs, durationTicks = nextDur)
+                }
+            }
+            val next = syncActiveSymbolSnapshot(
+                state.copy(
+                    project = state.project.copy(symbolInstances = updated, updatedAt = System.currentTimeMillis())
+                )
+            )
+            multiplayerEngine.updateHostedProjectSnapshot(canonicalProject(next))
+            next
         }
     }
 }

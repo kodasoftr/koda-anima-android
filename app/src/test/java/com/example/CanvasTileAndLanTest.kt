@@ -527,4 +527,97 @@ class CanvasTileAndLanTest {
 
         engine.releaseAll()
     }
+
+    @Test
+    fun zoomOut_4kRotatedOuterCornerTilesNeverVanishAndCoarseLodRetainsFallback() {
+        val engine = CanvasTileEngine()
+
+        // Zoomed-out, rotated 4K world projected into a 1080x1920 viewport
+        val projW = 3840f
+        val projH = 2160f
+        val scale = 0.22f
+        val mat = Matrix().apply {
+            postTranslate(-projW * 0.5f, -projH * 0.5f)
+            postRotate(37f)
+            postScale(scale, scale)
+            postTranslate(540f, 960f)
+        }
+        val plan = engine.computeTilePlan(
+            projToScreenMatrix = mat,
+            containerWidth = 1080f,
+            containerHeight = 1920f,
+            screenPxPerProjPx = scale,
+            nowMs = 5000L
+        )
+        assertNotNull(plan)
+        val p = plan!!
+        val visibleCoords = p.orderedCoords
+            .filter { it.onScreen }
+            .map { it.tileX to it.tileY }
+            .toSet()
+
+        // Verify ALL 4 outer corners of the 4K canvas map to tiles that exist inside visibleCoords & prefetchTileRect
+        val cornerPts = floatArrayOf(
+            0f, 0f,
+            projW - 1f, 0f,
+            0f, projH - 1f,
+            projW - 1f, projH - 1f
+        )
+        val screenPts = cornerPts.copyOf()
+        mat.mapPoints(screenPts)
+        for (i in 0 until 4) {
+            val sx = screenPts[i * 2]
+            val sy = screenPts[i * 2 + 1]
+            if (sx in 0f..1080f && sy in 0f..1920f) {
+                val tx = kotlin.math.floor(cornerPts[i * 2] / p.tileProjSpan).toInt()
+                val ty = kotlin.math.floor(cornerPts[i * 2 + 1] / p.tileProjSpan).toInt()
+                val coord = tx to ty
+                assertTrue(
+                    "Visible corner tile $coord must never be clipped by maxSpanTiles on zoom-out",
+                    coord in visibleCoords &&
+                        tx in p.prefetchTileRect.left..p.prefetchTileRect.right &&
+                        ty in p.prefetchTileRect.top..p.prefetchTileRect.bottom
+                )
+            }
+        }
+
+        // Verify coarse LOD fallback tile survives pinch zoom-in when pruneCoarseOnZoomIn = false
+        val cache = engine.tileCache
+        val coarseLod = p.lodLevel - 2
+        val coarseScale = CanvasTileEngine.lodScaleForLevel(coarseLod)
+        val coarseSpan = 256f / coarseScale
+        val coarseBmp = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.MAGENTA)
+        }
+        val coarseKey = TileKey("active", 99, coarseLod, 0, 0)
+        cache.put(
+            CachedTile(
+                key = coarseKey,
+                bitmap = coarseBmp,
+                projBounds = RectF(0f, 0f, coarseSpan, coarseSpan),
+                lodScale = coarseScale,
+                byteSize = coarseBmp.allocationByteCount
+            )
+        )
+        engine.computeTilePlan(
+            projToScreenMatrix = mat,
+            containerWidth = 1080f,
+            containerHeight = 1920f,
+            screenPxPerProjPx = 1.5f,
+            nowMs = 5050L,
+            forceZoomIn = true,
+            pruneOnZoomIn = true,
+            pruneCoarseOnZoomIn = false
+        )
+        val coarseTiles = cache.findFallbackTilesForSingleLod(
+            sliceTag = "active",
+            contentHash = 99,
+            fallbackContentHash = null,
+            tileProjRect = RectF(0f, 0f, p.tileProjSpan, p.tileProjSpan),
+            targetLodLevel = 0
+        )
+        assertEquals(1, coarseTiles.size)
+
+        engine.releaseAll()
+    }
 }

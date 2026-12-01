@@ -136,6 +136,8 @@ import com.example.model.ToolType
 import com.example.model.sampleCubicBezierNodesToStrokePoints
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
@@ -200,6 +202,27 @@ private class CanvasBitmapCache {
     // Full-screen off-canvas 3D scene cache (matches active camera view outside paper bounds)
     var offCanvas3DBitmap: Bitmap? = null
     var offCanvas3DKey: Any? = null
+
+    // Stage 3D composite Symbol plane cache
+    var stage3DSymbolBitmap: Bitmap? = null
+    var stage3DSymbolKey: Any? = null
+
+    // Quarantine queue for retired pooled bitmaps so DrawScope never touches recycled/mutated pixels mid-frame
+    private val quarantinedBitmaps = ArrayList<Bitmap>(8)
+
+    fun quarantine(bmp: Bitmap?) {
+        if (bmp != null && !bmp.isRecycled) {
+            quarantinedBitmaps.add(bmp)
+        }
+    }
+
+    fun drainQuarantine() {
+        if (quarantinedBitmaps.isEmpty()) return
+        for (i in quarantinedBitmaps.indices) {
+            KodanimaBitmapPool.release(quarantinedBitmaps[i])
+        }
+        quarantinedBitmaps.clear()
+    }
 
     fun ensureSize(w: Int, h: Int) {
         if (w == cacheW && h == cacheH) return
@@ -328,30 +351,33 @@ private class CanvasBitmapCache {
 
     fun releaseStage3D() {
         unifiedEngine.releaseAll()
-        stage3DObjectEntries.values.forEach { KodanimaBitmapPool.release(it.bitmap) }
+        stage3DObjectEntries.values.forEach { quarantine(it.bitmap) }
         stage3DObjectEntries.clear()
-        KodanimaBitmapPool.release(stage3DBgBitmap)
+        quarantine(stage3DBgBitmap)
         stage3DBgBitmap = null
         stage3DBgKey = null
-        KodanimaBitmapPool.release(stage3DPovBitmap)
+        quarantine(stage3DPovBitmap)
         stage3DPovBitmap = null
         stage3DPovKey = null
+        quarantine(stage3DSymbolBitmap)
+        stage3DSymbolBitmap = null
+        stage3DSymbolKey = null
     }
 
     fun releaseOffCanvas3D() {
-        KodanimaBitmapPool.release(offCanvas3DBitmap)
+        quarantine(offCanvas3DBitmap)
         offCanvas3DBitmap = null
         offCanvas3DKey = null
     }
 
     fun releaseCanvas3DBg() {
-        KodanimaBitmapPool.release(canvas3DBgStaticBitmap)
+        quarantine(canvas3DBgStaticBitmap)
         canvas3DBgStaticBitmap = null
         canvas3DBgStaticKey = null
-        canvas3DBgPlayFrames.values.forEach { KodanimaBitmapPool.release(it) }
+        canvas3DBgPlayFrames.values.forEach { quarantine(it) }
         canvas3DBgPlayFrames.clear()
         canvas3DBgPlayKey = null
-        KodanimaBitmapPool.release(canvas3DBgRealtimeBitmap)
+        quarantine(canvas3DBgRealtimeBitmap)
         canvas3DBgRealtimeBitmap = null
         canvas3DBgRealtimeKey = null
     }
@@ -367,6 +393,7 @@ private class CanvasBitmapCache {
         releaseStage3D()
         releaseCanvas3DBg()
         releaseOffCanvas3D()
+        drainQuarantine()
         cacheW = 0
         cacheH = 0
     }
@@ -758,6 +785,15 @@ fun CanvasView(
     currentTimelineTick: Int = currentFrameIndex,
     playbackTimeMs: Long? = null,
     isPlaying: Boolean = false,
+    selectedSymbolInstanceId: String? = null,
+    isSymbolTransformMode: Boolean = false,
+    dimmedParentSceneProject: AnimationProject? = null,
+    editInPlaceRootInstanceId: String? = null,
+    movieClipElapsedTicks: Float = 0f,
+    onSelectSymbolInstance: ((String?) -> Unit)? = null,
+    onEnterSymbolEdit: ((String) -> Unit)? = null,
+    onTransformSymbolInstance: ((instanceId: String, dx: Float, dy: Float, scaleX: Float?, scaleY: Float?, dRotZ: Float) -> Unit)? = null,
+    onShowContextMenuAt: ((Offset) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val currentPoints = remember { mutableStateListOf<StrokePoint>() }
@@ -787,6 +823,14 @@ fun CanvasView(
     // Video drag state
     var isMovingVideo by remember { mutableStateOf(false) }
     var lastVideoTouchProj by remember { mutableStateOf(Offset.Zero) }
+
+    // Symbol drag/scale/double-tap state
+    var isTransformingSymbol by remember { mutableStateOf(false) }
+    var symbolTransformHandle by remember { mutableIntStateOf(0) } // 0=move, 1..4=corner scale
+    var activeSymbolTransformId by remember { mutableStateOf<String?>(null) }
+    var lastSymbolDragProj by remember { mutableStateOf(Offset.Zero) }
+    var lastSymbolTapTimeMs by remember { mutableLongStateOf(0L) }
+    var lastSymbolTapId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(currentFrameIndex) {
         if (onClearBezierNodes == null) {
@@ -1006,7 +1050,7 @@ fun CanvasView(
         if (isCameraSideView3D || isCameraModeActive) {
             val bgKey = Pair(project.canvasBackground, Pair(cacheW, cacheH))
             if (project.canvasBackground.style == CanvasBackgroundStyle.TRANSPARENTE) {
-                KodanimaBitmapPool.release(cacheHolder.stage3DBgBitmap)
+                cacheHolder.quarantine(cacheHolder.stage3DBgBitmap)
                 cacheHolder.stage3DBgBitmap = null
                 cacheHolder.stage3DBgKey = bgKey
             } else if (cacheHolder.stage3DBgKey != bgKey || cacheHolder.stage3DBgBitmap?.isRecycled != false) {
@@ -1015,7 +1059,7 @@ fun CanvasView(
                 ) {
                     cacheHolder.stage3DBgBitmap!!.also { it.eraseColor(AndroidColor.TRANSPARENT) }
                 } else {
-                    KodanimaBitmapPool.release(cacheHolder.stage3DBgBitmap)
+                    cacheHolder.quarantine(cacheHolder.stage3DBgBitmap)
                     KodanimaBitmapPool.acquire(cacheW, cacheH, Bitmap.Config.ARGB_8888, AndroidColor.TRANSPARENT)
                 }
                 val c = AndroidCanvas(bgBmp)
@@ -1042,19 +1086,48 @@ fun CanvasView(
                 )
             }
 
+            if (project.symbolInstances.isNotEmpty()) {
+                val symKey = listOf(project.symbols, project.symbolInstances, effectiveTickFloat, movieClipElapsedTicks, cacheW, cacheH)
+                if (cacheHolder.stage3DSymbolKey != symKey || cacheHolder.stage3DSymbolBitmap?.isRecycled != false) {
+                    val existingSym = cacheHolder.stage3DSymbolBitmap
+                    val symBmp = if (existingSym != null && !existingSym.isRecycled && existingSym.width == cacheW && existingSym.height == cacheH) {
+                        existingSym.also { it.eraseColor(AndroidColor.TRANSPARENT) }
+                    } else {
+                        cacheHolder.quarantine(existingSym)
+                        KodanimaBitmapPool.acquire(cacheW, cacheH, Bitmap.Config.ARGB_8888, AndroidColor.TRANSPARENT)
+                    }
+                    val sc = AndroidCanvas(symBmp)
+                    KodanimaGraphicsEngine.drawActiveSymbolsToCanvas(
+                        project = project,
+                        tickFloat = effectiveTickFloat,
+                        canvas = sc,
+                        targetWidth = cacheW,
+                        targetHeight = cacheH,
+                        allowOutOfBounds = false,
+                        movieClipElapsedTicks = movieClipElapsedTicks
+                    )
+                    cacheHolder.stage3DSymbolBitmap = symBmp
+                    cacheHolder.stage3DSymbolKey = symKey
+                }
+            } else if (cacheHolder.stage3DSymbolBitmap != null) {
+                cacheHolder.quarantine(cacheHolder.stage3DSymbolBitmap)
+                cacheHolder.stage3DSymbolBitmap = null
+                cacheHolder.stage3DSymbolKey = null
+            }
+
             // Live Camera POV preview bitmap when viewing through the 3D camera lens
             if (stage3DMode == Stage3DInteractionMode.CAMERA_POV && currFrame != null) {
                 val camAsp = (project.camera3D.captureWidth.toFloat() / project.camera3D.captureHeight.coerceAtLeast(1).toFloat()).coerceIn(0.35f, 2.8f)
                 val maxPovDim = min(maxCacheDim, 1024).coerceAtLeast(320)
                 val povW = if (camAsp >= 1f) maxPovDim else (maxPovDim * camAsp).roundToInt().coerceAtLeast(160)
                 val povH = if (camAsp >= 1f) (maxPovDim / camAsp).roundToInt().coerceAtLeast(160) else maxPovDim
-                val povKey = listOf(currFrame, project.camera3D, currentTimelineTick, project.canvasBackground, povW, povH)
+                val povKey = listOf(currFrame, project.camera3D, project.symbols, project.symbolInstances, currentTimelineTick, project.canvasBackground, povW, povH)
                 if (cacheHolder.stage3DPovKey != povKey || cacheHolder.stage3DPovBitmap?.isRecycled != false) {
                     val existingPov = cacheHolder.stage3DPovBitmap
                     val povBmp = if (existingPov != null && !existingPov.isRecycled && existingPov.width == povW && existingPov.height == povH) {
                         existingPov
                     } else {
-                        KodanimaBitmapPool.release(existingPov)
+                        cacheHolder.quarantine(existingPov)
                         KodanimaBitmapPool.acquire(povW, povH, Bitmap.Config.ARGB_8888, AndroidColor.TRANSPARENT)
                     }
                     Camera3DEngine.renderFrameWithCameraAndEffects(
@@ -1067,7 +1140,8 @@ fun CanvasView(
                         cropToCamera = true,
                         background = project.canvasBackground,
                         renderTransparentAsSky = true,
-                        tickFloat = effectiveTickFloat
+                        tickFloat = effectiveTickFloat,
+                        project = project
                     )
                     cacheHolder.stage3DPovBitmap = povBmp
                     cacheHolder.stage3DPovKey = povKey
@@ -1508,7 +1582,13 @@ fun CanvasView(
                 postTranslate(halfContainerW + panX, halfContainerH + panY)
             }
             val spp = (boxW / projWidth) * safeZ
-            tileEngine.computeTilePlan(mat, containerWidth, containerHeight, spp)?.let { plan ->
+            tileEngine.computeTilePlan(
+                projToScreenMatrix = mat,
+                containerWidth = containerWidth,
+                containerHeight = containerHeight,
+                screenPxPerProjPx = spp,
+                pruneOnZoomIn = !isTransforming
+            )?.let { plan ->
                 latestTilePlanRef.set(plan)
             }
             tileBuildTrigger.trySend(Unit)
@@ -1516,28 +1596,40 @@ fun CanvasView(
 
         // Continuous non-cancelling GPU tile rasterization worker on backgroundRender pool
         LaunchedEffect(Unit) {
-            for (ignored in tileBuildTrigger) {
-                var pass = 0
-                while (pass < 16) {
-                    val plan = latestTilePlanRef.get() ?: break
-                    val slices = latestTileSlicesRef.get()
-                    if (slices.isEmpty()) break
-                    val built = withContext(KodanimaDispatchers.backgroundRender) {
-                        tileEngine.ensureTilesForPlan(
-                            plan = plan,
-                            slices = slices,
-                            maxTilesPerPass = 48,
-                            onBatchReady = null
-                        )
-                    }
-                    if (built > 0) {
-                        activeStrokeVersion++
-                    }
-                    val latestPlan = latestTilePlanRef.get() ?: plan
-                    val latestSlices = latestTileSlicesRef.get()
-                    if (built < 48 && !tileEngine.hasMissingTiles(latestPlan, latestSlices)) break
-                    pass++
+            val batchNotifyChannel = Channel<Unit>(Channel.CONFLATED)
+            val batchCollector = launch {
+                for (ignored in batchNotifyChannel) {
+                    activeStrokeVersion++
+                    delay(28L)
                 }
+            }
+            try {
+                for (ignored in tileBuildTrigger) {
+                    var pass = 0
+                    while (pass < 16) {
+                        val plan = latestTilePlanRef.get() ?: break
+                        val slices = latestTileSlicesRef.get()
+                        if (slices.isEmpty()) break
+                        val built = withContext(KodanimaDispatchers.backgroundRender) {
+                            tileEngine.ensureTilesForPlan(
+                                plan = plan,
+                                slices = slices,
+                                maxTilesPerPass = 48,
+                                onBatchReady = { batchNotifyChannel.trySend(Unit) }
+                            )
+                        }
+                        if (built > 0) {
+                            activeStrokeVersion++
+                        }
+                        val latestPlan = latestTilePlanRef.get() ?: plan
+                        val latestSlices = latestTileSlicesRef.get()
+                        if (built < 48 && !tileEngine.hasMissingTiles(latestPlan, latestSlices)) break
+                        pass++
+                    }
+                }
+            } finally {
+                batchNotifyChannel.close()
+                batchCollector.cancel()
             }
         }
 
@@ -1652,7 +1744,7 @@ fun CanvasView(
             val validIds = visible3DObjs.map { it.id }.toSet()
             val staleObjIds = cacheHolder.stage3DObjectEntries.keys.filter { it !in validIds }
             staleObjIds.forEach { staleId ->
-                cacheHolder.stage3DObjectEntries.remove(staleId)?.let { KodanimaBitmapPool.release(it.bitmap) }
+                cacheHolder.stage3DObjectEntries.remove(staleId)?.let { cacheHolder.quarantine(it.bitmap) }
             }
             if (visible3DObjs.isEmpty()) {
                 if (staleObjIds.isNotEmpty()) activeStrokeVersion++
@@ -1799,7 +1891,7 @@ fun CanvasView(
                 containerWidth = liveEnv.containerWidth,
                 containerHeight = liveEnv.containerHeight,
                 screenPxPerProjPx = spp,
-                pruneOnZoomIn = true
+                pruneOnZoomIn = !isTransforming
             )?.let { plan ->
                 latestTilePlanRef.set(plan)
                 if (triggerBuild && tileEngine.hasMissingTiles(plan, latestTileSlicesRef.get())) {
@@ -1868,6 +1960,14 @@ fun CanvasView(
         val curOnPerspVpDrag by rememberUpdatedState(onPerspectiveVanishingPointDrag)
         val curOnFocusActive by rememberUpdatedState(onFocusActive)
         val curOnBezierChange by rememberUpdatedState(onBezierNodesChange)
+        val curProject by rememberUpdatedState(project)
+        val curSelectedSymbolId by rememberUpdatedState(selectedSymbolInstanceId)
+        val curIsSymbolTransformMode by rememberUpdatedState(isSymbolTransformMode)
+        val curMovieClipElapsed by rememberUpdatedState(movieClipElapsedTicks)
+        val curOnSelectSymbol by rememberUpdatedState(onSelectSymbolInstance)
+        val curOnEnterSymbolEdit by rememberUpdatedState(onEnterSymbolEdit)
+        val curOnTransformSymbol by rememberUpdatedState(onTransformSymbolInstance)
+        val curOnShowContextMenu by rememberUpdatedState(onShowContextMenuAt)
 
         fun applyTabletInversion(rawX: Float, rawY: Float): Offset {
             val tab = curTabletSettings
@@ -2266,10 +2366,12 @@ fun CanvasView(
                             MotionEvent.ACTION_POINTER_UP -> {
                                 waitingForFullRelease = true
                                 isTransforming = false
+                                refreshTilePlanFromLiveTransform(triggerBuild = true)
                             }
                             MotionEvent.ACTION_CANCEL -> {
                                 waitingForFullRelease = false
                                 isTransforming = false
+                                refreshTilePlanFromLiveTransform(triggerBuild = true)
                                 gestureSessionActive = false
                                 gestureMaxPointers = 0
                                 didTransformMove = false
@@ -2494,6 +2596,13 @@ fun CanvasView(
                                     return@pointerInteropFilter true
                                 }
 
+                                // PC Right-Click secondary menu
+                                val isSecondaryMouse = (motionEvent.buttonState and MotionEvent.BUTTON_SECONDARY) != 0
+                                if (isSecondaryMouse && curOnShowContextMenu != null) {
+                                    curOnShowContextMenu!!.invoke(Offset(motionEvent.x, motionEvent.y))
+                                    return@pointerInteropFilter true
+                                }
+
                                 // Middle mouse button pans canvas (standard PC workflow)
                                 if (isMiddleMouse) {
                                     isMiddleMousePanning = true
@@ -2514,6 +2623,79 @@ fun CanvasView(
                                         lastCamCanvasPanPos = Offset(motionEvent.x, motionEvent.y)
                                     }
                                     return@pointerInteropFilter true
+                                }
+
+                                // Flash CS3 Symbol hit-test: handles on selected symbol, transform mode drag, or double-tap Edit-in-Place
+                                if (curProject.symbolInstances.isNotEmpty() && curOnTransformSymbol != null) {
+                                    val activeTick = liveEnv.effectiveTickFloat
+                                    val visibleSymbols = curProject.symbolInstances.filter { inst ->
+                                        inst.isVisible && activeTick >= inst.startTick.toFloat() - 0.01f &&
+                                            activeTick < (inst.startTick + max(1, inst.durationTicks)).toFloat() + 0.01f
+                                    }
+                                    val handleR = (22f * liveEnv.densityScale * liveEnv.screenToProjScaleX / liveTf.zoom.coerceAtLeast(0.05f)).coerceAtLeast(16f)
+                                    val handleRSq = handleR * handleR
+
+                                    // 1) Corner scale handle check on currently selected symbol
+                                    val selSym = visibleSymbols.firstOrNull { it.id == curSelectedSymbolId }
+                                    if (selSym != null) {
+                                        val projInfo = KodanimaGraphicsEngine.computeSymbolInstanceWorldBounds(
+                                            project = curProject,
+                                            instance = selSym,
+                                            tickFloat = activeTick,
+                                            movieClipElapsedTicks = curMovieClipElapsed
+                                        )
+                                        val b = projInfo.bounds
+                                        val corners = listOf(
+                                            1 to Offset(b.left, b.top),
+                                            2 to Offset(b.right, b.top),
+                                            3 to Offset(b.right, b.bottom),
+                                            4 to Offset(b.left, b.bottom)
+                                        )
+                                        val hitCorner = corners.firstOrNull { (_, pt) ->
+                                            val ddx = projPt.x - pt.x
+                                            val ddy = projPt.y - pt.y
+                                            (ddx * ddx + ddy * ddy) <= handleRSq
+                                        }
+                                        if (hitCorner != null) {
+                                            isTransformingSymbol = true
+                                            symbolTransformHandle = hitCorner.first
+                                            activeSymbolTransformId = selSym.id
+                                            lastSymbolDragProj = projPt
+                                            return@pointerInteropFilter true
+                                        }
+                                    }
+
+                                    // 2) Hit inside symbol body
+                                    val hitSym = visibleSymbols.lastOrNull { inst ->
+                                        val projInfo = KodanimaGraphicsEngine.computeSymbolInstanceWorldBounds(
+                                            project = curProject,
+                                            instance = inst,
+                                            tickFloat = activeTick,
+                                            movieClipElapsedTicks = curMovieClipElapsed
+                                        )
+                                        val b = projInfo.bounds
+                                        projPt.x in (b.left - handleR * 0.4f)..(b.right + handleR * 0.4f) &&
+                                            projPt.y in (b.top - handleR * 0.4f)..(b.bottom + handleR * 0.4f)
+                                    }
+                                    if (hitSym != null) {
+                                        val nowTap = android.os.SystemClock.uptimeMillis()
+                                        val isDoubleTap = lastSymbolTapId == hitSym.id && (nowTap - lastSymbolTapTimeMs) <= 340L
+                                        lastSymbolTapTimeMs = nowTap
+                                        lastSymbolTapId = hitSym.id
+                                        if (isDoubleTap && curOnEnterSymbolEdit != null) {
+                                            lastSymbolTapId = null
+                                            curOnEnterSymbolEdit!!.invoke(hitSym.id)
+                                            return@pointerInteropFilter true
+                                        }
+                                        if (curIsSymbolTransformMode) {
+                                            curOnSelectSymbol?.invoke(hitSym.id)
+                                            isTransformingSymbol = true
+                                            symbolTransformHandle = 0
+                                            activeSymbolTransformId = hitSym.id
+                                            lastSymbolDragProj = projPt
+                                            return@pointerInteropFilter true
+                                        }
+                                    }
                                 }
 
                                 // Interactive Video Transform Mode: 1-finger moves video overlay
@@ -2875,6 +3057,39 @@ fun CanvasView(
                                     )
                                     return@pointerInteropFilter true
                                 }
+                                if (isTransformingSymbol && activeSymbolTransformId != null && curOnTransformSymbol != null) {
+                                    val targetId = activeSymbolTransformId!!
+                                    val inst = curProject.symbolInstances.firstOrNull { it.id == targetId }
+                                    if (inst != null) {
+                                        if (symbolTransformHandle == 0) {
+                                            val dx = projPt.x - lastSymbolDragProj.x
+                                            val dy = projPt.y - lastSymbolDragProj.y
+                                            curOnTransformSymbol!!.invoke(targetId, dx, dy, null, null, 0f)
+                                        } else {
+                                            val activeTick = liveEnv.effectiveTickFloat
+                                            val eval = TimelineTrackEngine.evaluateSymbolInstanceAtTick(inst, activeTick)
+                                            val projInfo = KodanimaGraphicsEngine.computeSymbolInstanceWorldBounds(
+                                                project = curProject,
+                                                instance = inst,
+                                                tickFloat = activeTick,
+                                                movieClipElapsedTicks = curMovieClipElapsed
+                                            )
+                                            val prevDist = hypot(lastSymbolDragProj.x - projInfo.pivotX, lastSymbolDragProj.y - projInfo.pivotY).coerceAtLeast(8f)
+                                            val curDist = hypot(projPt.x - projInfo.pivotX, projPt.y - projInfo.pivotY).coerceAtLeast(8f)
+                                            val ratio = (curDist / prevDist).coerceIn(0.82f, 1.22f)
+                                            curOnTransformSymbol!!.invoke(
+                                                targetId,
+                                                0f,
+                                                0f,
+                                                (eval.scaleX * ratio).coerceIn(0.05f, 12f),
+                                                (eval.scaleY * ratio).coerceIn(0.05f, 12f),
+                                                0f
+                                            )
+                                        }
+                                    }
+                                    lastSymbolDragProj = projPt
+                                    return@pointerInteropFilter true
+                                }
                                 if (isMovingVideo && curOnVideoTransform != null) {
                                     val dx = (projPt.x - lastVideoTouchProj.x).toDouble()
                                     val dy = (projPt.y - lastVideoTouchProj.y).toDouble()
@@ -3062,6 +3277,12 @@ fun CanvasView(
                                 }
                                 if (activePerspectiveDragIdx >= 0) {
                                     activePerspectiveDragIdx = -1
+                                    return@pointerInteropFilter true
+                                }
+                                if (isTransformingSymbol) {
+                                    isTransformingSymbol = false
+                                    activeSymbolTransformId = null
+                                    symbolTransformHandle = 0
                                     return@pointerInteropFilter true
                                 }
                                 if (isMovingVideo) {
@@ -3275,6 +3496,7 @@ fun CanvasView(
                         )
                     } else {
                         cacheHolder.unifiedEngine.drainQuarantineOnUiThread()
+                        cacheHolder.drainQuarantine()
                         drawInteractive3DStageViewport(
                             nativeCanvas = nativeCanvas,
                             canvasW = size.width,
@@ -3289,6 +3511,7 @@ fun CanvasView(
                             layers = combinedLayers,
                             unifiedLayerEntries = cacheHolder.unifiedEngine.snapshotSurfaces(),
                             objectEntries = cacheHolder.stage3DObjectEntries,
+                            symbolCompositeBitmap = cacheHolder.stage3DSymbolBitmap,
                             view3DYaw = view3DYaw,
                             view3DPitch = view3DPitch,
                             view3DPanX = view3DPanX,
@@ -3370,6 +3593,7 @@ fun CanvasView(
                         .testTag("drawing_canvas_static")
                 ) {
                     val trigger = activeStrokeVersion
+                    cacheHolder.drainQuarantine()
                     val nativeCanvas = drawContext.canvas.nativeCanvas
                     val safeZ = zoom.coerceAtLeast(0.05f)
                     val liveMat = overlayScratch.liveMatrixScratch.apply {
@@ -3476,6 +3700,49 @@ fun CanvasView(
                     var layerStackSaveCount = -1
                     if (needsLayerStackBlend && (effectiveFloatingRefBelow || isBgTransparent || show3DBg)) {
                         layerStackSaveCount = nativeCanvas.saveLayer(0f, 0f, size.width, size.height, null)
+                    }
+
+                    // Edit-in-Place dimmed parent scene backdrop behind edited symbol content
+                    if (dimmedParentSceneProject != null) {
+                        val parentFrame = dimmedParentSceneProject.frames.getOrNull(
+                            dimmedParentSceneProject.lastActiveFrameIndex.coerceIn(0, (dimmedParentSceneProject.frames.size - 1).coerceAtLeast(0))
+                        )
+                        if (parentFrame != null) {
+                            val dimSave = nativeCanvas.saveLayerAlpha(
+                                0f,
+                                0f,
+                                size.width,
+                                size.height,
+                                (0.28f * 255f).roundToInt()
+                            )
+                            nativeCanvas.save()
+                            nativeCanvas.concat(liveMat)
+                            KodanimaGraphicsEngine.drawLayersStackToCanvas(
+                                layers = KodanimaGraphicsEngine.composeOrderedFrameLayers(parentFrame),
+                                canvas = nativeCanvas,
+                                targetWidth = project.resolution.width,
+                                targetHeight = project.resolution.height,
+                                allowOutOfBounds = true
+                            )
+                            nativeCanvas.restore()
+                            nativeCanvas.restoreToCount(dimSave)
+                        }
+                        if (dimmedParentSceneProject.symbolInstances.isNotEmpty()) {
+                            KodanimaGraphicsEngine.drawActiveSymbolsToCanvas(
+                                project = dimmedParentSceneProject,
+                                tickFloat = dimmedParentSceneProject.lastActiveFrameIndex.toFloat(),
+                                canvas = nativeCanvas,
+                                targetWidth = project.resolution.width,
+                                targetHeight = project.resolution.height,
+                                allowOutOfBounds = true,
+                                viewportMatrix = liveMat,
+                                viewportWidth = size.width.roundToInt(),
+                                viewportHeight = size.height.roundToInt(),
+                                excludeInstanceId = editInPlaceRootInstanceId,
+                                alphaMultiplier = 0.28f,
+                                movieClipElapsedTicks = movieClipElapsedTicks
+                            )
+                        }
                     }
 
                     if (livePlan != null) {
@@ -3717,6 +3984,22 @@ fun CanvasView(
                         }
                     }
 
+                    // Active Flash CS3 Symbol Instances (supports nesting, Graphic/MovieClip & 3D easing)
+                    if (project.symbolInstances.isNotEmpty()) {
+                        KodanimaGraphicsEngine.drawActiveSymbolsToCanvas(
+                            project = project,
+                            tickFloat = effectiveTickFloat,
+                            canvas = nativeCanvas,
+                            targetWidth = project.resolution.width,
+                            targetHeight = project.resolution.height,
+                            allowOutOfBounds = true,
+                            viewportMatrix = liveMat,
+                            viewportWidth = size.width.roundToInt(),
+                            viewportHeight = size.height.roundToInt(),
+                            movieClipElapsedTicks = movieClipElapsedTicks
+                        )
+                    }
+
                     if (layerStackSaveCount != -1) {
                         nativeCanvas.restoreToCount(layerStackSaveCount)
                     }
@@ -3931,6 +4214,40 @@ fun CanvasView(
                         nativeCanvas.drawCircle(bRight, bBottom, hRadius, overlayScratch.handlePaint)
                         nativeCanvas.drawCircle(bLeft, bBottom, hRadius, overlayScratch.handlePaint)
 
+                        nativeCanvas.restore()
+                    }
+
+                    // Active Symbol Instance Bounding Box, Corner Handles & Registration Pivot Crosshair
+                    val selSymbol = selectedSymbolInstanceId?.let { sId ->
+                        project.symbolInstances.firstOrNull { it.id == sId }
+                    }
+                    if (selSymbol != null && selSymbol.isVisible &&
+                        effectiveTickFloat >= selSymbol.startTick.toFloat() - 0.01f &&
+                        effectiveTickFloat < (selSymbol.startTick + max(1, selSymbol.durationTicks)).toFloat() + 0.01f
+                    ) {
+                        val symProj = KodanimaGraphicsEngine.computeSymbolInstanceWorldBounds(
+                            project = project,
+                            instance = selSymbol,
+                            tickFloat = effectiveTickFloat,
+                            movieClipElapsedTicks = movieClipElapsedTicks
+                        )
+                        val b = symProj.bounds
+                        nativeCanvas.save()
+                        nativeCanvas.concat(liveMat)
+                        overlayScratch.boxPaint.strokeWidth = 2.0f / (canvasScaleX * safeZ)
+                        nativeCanvas.drawRect(b.left, b.top, b.right, b.bottom, overlayScratch.boxPaint)
+                        val hr = 6.5f / (canvasScaleX * safeZ)
+                        nativeCanvas.drawCircle(b.left, b.top, hr, overlayScratch.handlePaint)
+                        nativeCanvas.drawCircle(b.right, b.top, hr, overlayScratch.handlePaint)
+                        nativeCanvas.drawCircle(b.right, b.bottom, hr, overlayScratch.handlePaint)
+                        nativeCanvas.drawCircle(b.left, b.bottom, hr, overlayScratch.handlePaint)
+                        // Registration Point (Pivot) Crosshair
+                        val pr = 7.5f / (canvasScaleX * safeZ)
+                        overlayScratch.selPaint.color = AndroidColor.rgb(255, 193, 7)
+                        overlayScratch.selPaint.strokeWidth = 2.0f / (canvasScaleX * safeZ)
+                        nativeCanvas.drawCircle(symProj.pivotX, symProj.pivotY, pr, overlayScratch.selPaint)
+                        nativeCanvas.drawLine(symProj.pivotX - pr * 1.4f, symProj.pivotY, symProj.pivotX + pr * 1.4f, symProj.pivotY, overlayScratch.selPaint)
+                        nativeCanvas.drawLine(symProj.pivotX, symProj.pivotY - pr * 1.4f, symProj.pivotX, symProj.pivotY + pr * 1.4f, overlayScratch.selPaint)
                         nativeCanvas.restore()
                     }
 
@@ -5356,6 +5673,7 @@ private fun drawInteractive3DStageViewport(
     layers: List<Layer>,
     unifiedLayerEntries: Map<String, UnifiedLayerSurface>,
     objectEntries: Map<String, CanvasBitmapCache.Stage3DObjectCacheEntry>,
+    symbolCompositeBitmap: Bitmap? = null,
     view3DYaw: Float,
     view3DPitch: Float,
     view3DPanX: Float,
@@ -5495,6 +5813,35 @@ private fun drawInteractive3DStageViewport(
             onSelectedCenter = { selectedTargetCenter3D = it }
         )
     )
+
+    if (symbolCompositeBitmap != null && !symbolCompositeBitmap.isRecycled) {
+        val symZ = zLayout.layerZs.last() - depthStep * 0.45f
+        val sTL = projectPoint3D(-cardW, -cardH, symZ, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
+        val sTR = projectPoint3D(cardW, -cardH, symZ, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
+        val sBR = projectPoint3D(cardW, cardH, symZ, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
+        val sBL = projectPoint3D(-cardW, cardH, symZ, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
+        val sCenterZ = (sTL.zDepth + sTR.zDepth + sBR.zDepth + sBL.zDepth) * 0.25f
+        val symQuad = floatArrayOf(
+            -cardW, -cardH, symZ, 0f, 0f,
+            cardW, -cardH, symZ, 1f, 0f,
+            cardW, cardH, symZ, 1f, 1f,
+            -cardW, cardH, symZ, 0f, 1f
+        )
+        planes.add(
+            Stage3DPlaneItem(
+                layerId = "__symbols_plane__",
+                zOrder = sCenterZ,
+                label = "Símbolos",
+                bitmap = symbolCompositeBitmap,
+                opacity = 1f,
+                isBackground = false,
+                hasOffCanvas = false,
+                worldQuadXyzuv = symQuad,
+                paperFrameQuadXyzuv = null,
+                pTL = sTL, pTR = sTR, pBR = sBR, pBL = sBL
+            )
+        )
+    }
 
     // 4. Camera Frustum Cone (aim matches Camera yaw/pitch/roll/zoom/x/y identically)
     val camDistZ = zLayout.cameraApexZ

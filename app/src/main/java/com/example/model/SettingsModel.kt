@@ -140,6 +140,8 @@ enum class ShortcutAction(
     TOGGLE_ONION_SKIN("Casca de Cebola (Onion Skin)", "Animação & Timeline", KeyEvent.KEYCODE_O),
     ADD_FRAME("Adicionar Novo Quadro", "Animação & Timeline", KeyEvent.KEYCODE_N, defaultCtrl = true),
     CREATE_SYMBOL("Criar Símbolo (F8)", "Animação & Timeline", KeyEvent.KEYCODE_F8),
+    SYMBOL_INSERT_KEYFRAME("Inserir Keyframe no Símbolo (F6)", "Animação & Timeline", KeyEvent.KEYCODE_F6),
+    SYMBOL_EXTEND_TIMELINE("Estender Duração do Símbolo (F5)", "Animação & Timeline", KeyEvent.KEYCODE_F5),
     CLEAR_FRAME("Limpar Quadro Atual", "Animação & Timeline", KeyEvent.KEYCODE_FORWARD_DEL, defaultCtrl = true),
 
     UNDO("Desfazer", "Edição & Arquivo", KeyEvent.KEYCODE_Z, defaultCtrl = true),
@@ -205,6 +207,8 @@ object ShortcutRegistry {
         KeyEvent.KEYCODE_DPAD_RIGHT to "Seta Dir.",
         KeyEvent.KEYCODE_LEFT_BRACKET to "[",
         KeyEvent.KEYCODE_RIGHT_BRACKET to "]",
+        KeyEvent.KEYCODE_F5 to "F5",
+        KeyEvent.KEYCODE_F6 to "F6",
         KeyEvent.KEYCODE_F7 to "F7",
         KeyEvent.KEYCODE_F8 to "F8",
         KeyEvent.KEYCODE_F12 to "F12",
@@ -260,6 +264,8 @@ object ShortcutRegistry {
             KeyEvent.KEYCODE_COMMA -> ","
             KeyEvent.KEYCODE_PERIOD -> "."
             KeyEvent.KEYCODE_ESCAPE -> "Esc"
+            KeyEvent.KEYCODE_F5 -> "F5"
+            KeyEvent.KEYCODE_F6 -> "F6"
             KeyEvent.KEYCODE_F7 -> "F7"
             KeyEvent.KEYCODE_F8 -> "F8"
             KeyEvent.KEYCODE_F12 -> "F12"

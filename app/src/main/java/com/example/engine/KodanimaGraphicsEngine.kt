@@ -29,6 +29,8 @@ import com.example.model.Layer
 import com.example.model.LayerBlendEffect
 import com.example.model.SkyBackdropMode
 import com.example.model.StrokePoint
+import com.example.model.TimelineSymbolDefinition
+import com.example.model.TimelineSymbolInstance
 import com.example.model.TimelineSymbolType
 import com.example.model.ToolType
 import kotlin.math.abs
@@ -703,7 +705,9 @@ object KodanimaGraphicsEngine {
         width: Int,
         height: Int,
         backgroundColor: Int = android.graphics.Color.WHITE,
-        background: CanvasBackgroundSettings? = null
+        background: CanvasBackgroundSettings? = null,
+        project: AnimationProject? = null,
+        tickFloat: Float = 0f
     ): Bitmap {
         val clearCol = if (background?.style == CanvasBackgroundStyle.TRANSPARENTE) {
             android.graphics.Color.TRANSPARENT
@@ -716,7 +720,15 @@ object KodanimaGraphicsEngine {
             Bitmap.Config.ARGB_8888,
             clearColor = clearCol
         )
-        drawFrameToBitmap(frame, bitmap, backgroundColor, clearBitmap = false, background = background)
+        drawFrameToBitmap(
+            frame = frame,
+            targetBitmap = bitmap,
+            backgroundColor = backgroundColor,
+            clearBitmap = false,
+            background = background,
+            project = project,
+            tickFloat = tickFloat
+        )
         return bitmap
     }
 
@@ -933,9 +945,143 @@ object KodanimaGraphicsEngine {
         }
     }
 
+    data class SymbolWorldProjection(
+        val bounds: RectF,
+        val pivotX: Float,
+        val pivotY: Float
+    )
+
+    fun computeSymbolInstanceWorldBounds(
+        project: AnimationProject,
+        instance: TimelineSymbolInstance,
+        tickFloat: Float,
+        movieClipElapsedTicks: Float? = null
+    ): SymbolWorldProjection {
+        val symById = project.symbols.associateBy { it.id }
+        val projW = project.resolution.width.toFloat().coerceAtLeast(1f)
+        val projH = project.resolution.height.toFloat().coerceAtLeast(1f)
+        val rect = computeSymbolBoundsRecursive(
+            inst = instance,
+            symById = symById,
+            tickFloat = tickFloat,
+            movieClipElapsedTicks = movieClipElapsedTicks,
+            projW = projW,
+            projH = projH,
+            parentMat = null,
+            depth = 0,
+            visitedSymbolIds = emptySet()
+        )
+        val sym = symById[instance.symbolId]
+        val evalTf = TimelineTrackEngine.evaluateSymbolInstanceAtTick(instance, tickFloat)
+        val pX = when {
+            instance.hasCustomPivot -> instance.pivotX
+            sym != null && sym.hasCustomPivot -> sym.pivotX
+            else -> projW * 0.5f
+        }
+        val pY = when {
+            instance.hasCustomPivot -> instance.pivotY
+            sym != null && sym.hasCustomPivot -> sym.pivotY
+            else -> projH * 0.5f
+        }
+        val safeRect = rect ?: RectF(pX - 96f, pY - 96f, pX + 96f, pY + 96f)
+        return SymbolWorldProjection(
+            bounds = safeRect,
+            pivotX = pX + evalTf.x,
+            pivotY = pY + evalTf.y
+        )
+    }
+
+    private fun computeSymbolBoundsRecursive(
+        inst: TimelineSymbolInstance,
+        symById: Map<String, TimelineSymbolDefinition>,
+        tickFloat: Float,
+        movieClipElapsedTicks: Float?,
+        projW: Float,
+        projH: Float,
+        parentMat: android.graphics.Matrix?,
+        depth: Int,
+        visitedSymbolIds: Set<String>
+    ): RectF? {
+        if (depth > 12 || inst.symbolId in visitedSymbolIds) return null
+        val sym = symById[inst.symbolId] ?: return null
+        val evalTf = TimelineTrackEngine.evaluateSymbolInstanceAtTick(inst, tickFloat)
+        val pX = when {
+            inst.hasCustomPivot -> inst.pivotX
+            sym.hasCustomPivot -> sym.pivotX
+            else -> projW * 0.5f
+        }
+        val pY = when {
+            inst.hasCustomPivot -> inst.pivotY
+            sym.hasCustomPivot -> sym.pivotY
+            else -> projH * 0.5f
+        }
+        val localMat = android.graphics.Matrix().apply {
+            postTranslate(-pX, -pY)
+            postScale(evalTf.scaleX, evalTf.scaleY)
+            if (kotlin.math.abs(evalTf.rotationZ) > 0.001f) {
+                postRotate(evalTf.rotationZ)
+            }
+            postTranslate(pX + evalTf.x, pY + evalTf.y)
+        }
+        val worldMat = android.graphics.Matrix().apply {
+            if (parentMat != null) set(parentMat)
+            preConcat(localMat)
+        }
+
+        val frame = TimelineTrackEngine.resolveSymbolInternalFrame(sym, inst, tickFloat, movieClipElapsedTicks)
+        var acc: RectF? = null
+        fun unionLocalRect(r: RectF) {
+            val mapped = RectF(r)
+            worldMat.mapRect(mapped)
+            if (acc == null) acc = mapped else acc!!.union(mapped)
+        }
+        if (frame != null) {
+            for (layer in composeOrderedFrameLayers(frame)) {
+                if (!layer.isVisible || layer.opacity <= 0f) continue
+                for (st in layer.strokes) {
+                    if (st.points.isEmpty()) continue
+                    val pad = st.brushSize * 0.6f + 4f
+                    val minX = (if (st.minX != Float.MAX_VALUE) st.minX else st.points.minOf { it.x }) - pad
+                    val minY = (if (st.minY != Float.MAX_VALUE) st.minY else st.points.minOf { it.y }) - pad
+                    val maxX = (if (st.maxX != -Float.MAX_VALUE) st.maxX else st.points.maxOf { it.x }) + pad
+                    val maxY = (if (st.maxY != -Float.MAX_VALUE) st.maxY else st.points.maxOf { it.y }) + pad
+                    unionLocalRect(RectF(minX, minY, maxX, maxY))
+                }
+            }
+        }
+        val childTickIdx = TimelineTrackEngine.resolveSymbolInternalTickIndex(sym, inst, tickFloat, movieClipElapsedTicks)
+        val childTickFloat = childTickIdx.toFloat()
+        val nextVisited = visitedSymbolIds + sym.id
+        for (child in sym.symbolInstances) {
+            if (!child.isVisible) continue
+            if (childTickIdx !in child.startTick until (child.startTick + max(1, child.durationTicks))) continue
+            val childBounds = computeSymbolBoundsRecursive(
+                inst = child,
+                symById = symById,
+                tickFloat = childTickFloat,
+                movieClipElapsedTicks = movieClipElapsedTicks,
+                projW = projW,
+                projH = projH,
+                parentMat = worldMat,
+                depth = depth + 1,
+                visitedSymbolIds = nextVisited
+            )
+            if (childBounds != null) {
+                if (acc == null) acc = RectF(childBounds) else acc!!.union(childBounds)
+            }
+        }
+        if (acc == null && sym.sourceWidth > 0f && sym.sourceHeight > 0f) {
+            val halfW = sym.sourceWidth * 0.5f
+            val halfH = sym.sourceHeight * 0.5f
+            unionLocalRect(RectF(pX - halfW, pY - halfH, pX + halfW, pY + halfH))
+        }
+        return acc
+    }
+
     /**
-     * Composites all TimelineSymbolInstance blocks active at [tickFloat] with Motion Tween transform
-     * (position X/Y, scale X/Y, rotation Z) and Adobe Flash CS3-style Symbol Effects (Opacity, Glow, Blur, Tint, DropShadow, Blend).
+     * Composites all TimelineSymbolInstance blocks active at [tickFloat] recursively (supports parent->child
+     * Symbol nesting, registration Pivot transforms, Graphic LOOP/PLAY_ONCE/SINGLE_FRAME, MovieClip
+     * independent timelines, and Adobe Flash CS3-style Symbol Effects).
      */
     fun drawActiveSymbolsToCanvas(
         project: AnimationProject,
@@ -947,19 +1093,63 @@ object KodanimaGraphicsEngine {
         viewportMatrix: android.graphics.Matrix? = null,
         viewportWidth: Int = targetWidth,
         viewportHeight: Int = targetHeight,
-        excludeSymbolId: String? = null
+        excludeSymbolId: String? = null,
+        excludeInstanceId: String? = null,
+        alphaMultiplier: Float = 1.0f,
+        movieClipElapsedTicks: Float? = null
     ) {
         if (project.symbolInstances.isEmpty() || project.symbols.isEmpty()) return
+        val symById = project.symbols.associateBy { it.id }
+        drawSymbolInstancesRecursive(
+            instances = project.symbolInstances,
+            symById = symById,
+            tickFloat = tickFloat,
+            canvas = canvas,
+            targetWidth = targetWidth,
+            targetHeight = targetHeight,
+            allowOutOfBounds = allowOutOfBounds,
+            parentMatrix = viewportMatrix,
+            viewportWidth = viewportWidth,
+            viewportHeight = viewportHeight,
+            excludeSymbolId = excludeSymbolId,
+            excludeInstanceId = excludeInstanceId,
+            alphaMultiplier = alphaMultiplier,
+            movieClipElapsedTicks = movieClipElapsedTicks,
+            depth = 0,
+            visitedSymbolIds = emptySet()
+        )
+    }
+
+    private fun drawSymbolInstancesRecursive(
+        instances: List<TimelineSymbolInstance>,
+        symById: Map<String, TimelineSymbolDefinition>,
+        tickFloat: Float,
+        canvas: Canvas,
+        targetWidth: Int,
+        targetHeight: Int,
+        allowOutOfBounds: Boolean,
+        parentMatrix: android.graphics.Matrix?,
+        viewportWidth: Int,
+        viewportHeight: Int,
+        excludeSymbolId: String?,
+        excludeInstanceId: String?,
+        alphaMultiplier: Float,
+        movieClipElapsedTicks: Float?,
+        depth: Int,
+        visitedSymbolIds: Set<String>
+    ) {
+        if (depth > 12 || instances.isEmpty()) return
         val curTick = kotlin.math.floor(tickFloat.toDouble()).toInt().coerceAtLeast(0)
-        val activeInstances = project.symbolInstances.filter { inst ->
+        val activeInstances = instances.filter { inst ->
             inst.isVisible &&
                 inst.symbolId != excludeSymbolId &&
+                inst.id != excludeInstanceId &&
+                inst.symbolId !in visitedSymbolIds &&
                 curTick >= inst.startTick &&
                 curTick < inst.startTick + inst.durationTicks.coerceAtLeast(1)
         }
         if (activeInstances.isEmpty()) return
 
-        val symById = project.symbols.associateBy { it.id }
         val scratch = scratchThreadLocal.get()!!
         val paint = scratch.layerAlphaPaint
         val cx = targetWidth * 0.5f
@@ -969,57 +1159,127 @@ object KodanimaGraphicsEngine {
 
         for (inst in activeInstances) {
             val sym = symById[inst.symbolId] ?: continue
-            if (sym.internalFrames.isEmpty()) continue
             val evalTf = TimelineTrackEngine.evaluateSymbolInstanceAtTick(inst, tickFloat)
-            val internalFrame = TimelineTrackEngine.resolveSymbolInternalFrame(sym, inst, tickFloat) ?: continue
-            val internalLayers = composeOrderedFrameLayers(internalFrame)
-            if (internalLayers.isEmpty()) continue
+            val internalTickIdx = TimelineTrackEngine.resolveSymbolInternalTickIndex(
+                symbol = sym,
+                instance = inst,
+                timelineTickFloat = tickFloat,
+                movieClipElapsedTicks = movieClipElapsedTicks
+            )
+            val internalFrame = TimelineTrackEngine.resolveSymbolInternalFrame(
+                symbol = sym,
+                instance = inst,
+                timelineTickFloat = tickFloat,
+                movieClipElapsedTicks = movieClipElapsedTicks
+            )
+            val internalLayers = if (internalFrame != null) composeOrderedFrameLayers(internalFrame) else emptyList()
+            val hasNested = sym.symbolInstances.isNotEmpty()
+            if (internalLayers.isEmpty() && !hasNested) continue
 
             val fx = inst.effects
-            val effAlpha = (evalTf.opacity * fx.opacity).coerceIn(0f, 1f)
+            val effGlow = max(fx.glowRadius, evalTf.glowRadius)
+            val effBlur = max(fx.blurRadius, evalTf.blurRadius)
+            val effAlpha = (evalTf.opacity * fx.opacity * alphaMultiplier).coerceIn(0f, 1f)
             if (effAlpha <= 0.005f) continue
 
-            val needsOffscreenBuffer = sym.type == TimelineSymbolType.EFFECTS && (
-                fx.glowRadius > 0.5f ||
-                    fx.blurRadius > 0.5f ||
-                    fx.dropShadowRadius > 0.2f ||
-                    fx.tintStrength > 0.02f ||
-                    fx.blendEffect != LayerBlendEffect.NORMAL ||
-                    effAlpha < 0.99f
-                )
-
-            val tfMatrix = android.graphics.Matrix().apply {
-                if (viewportMatrix != null) {
-                    set(viewportMatrix)
-                }
-                preTranslate(cx + evalTf.x, cy + evalTf.y)
-                preRotate(evalTf.rotationZ)
-                preScale(evalTf.scaleX, evalTf.scaleY)
-                preTranslate(-cx, -cy)
+            val pX = when {
+                inst.hasCustomPivot -> inst.pivotX
+                sym.hasCustomPivot -> sym.pivotX
+                else -> cx
+            }
+            val pY = when {
+                inst.hasCustomPivot -> inst.pivotY
+                sym.hasCustomPivot -> sym.pivotY
+                else -> cy
             }
 
+            val needsOffscreenBuffer = effAlpha < 0.99f || (sym.type == TimelineSymbolType.EFFECTS && (
+                effGlow > 0.5f ||
+                    effBlur > 0.5f ||
+                    fx.dropShadowRadius > 0.2f ||
+                    fx.tintStrength > 0.02f ||
+                    fx.blendEffect != LayerBlendEffect.NORMAL
+                ))
+
+            val tfMatrix = android.graphics.Matrix().apply {
+                if (parentMatrix != null) {
+                    set(parentMatrix)
+                }
+                preTranslate(pX + evalTf.x, pY + evalTf.y)
+                preRotate(evalTf.rotationZ)
+                preScale(evalTf.scaleX, evalTf.scaleY)
+                preTranslate(-pX, -pY)
+            }
+
+            val nextVisited = visitedSymbolIds + sym.id
+            val childTickFloat = internalTickIdx.toFloat()
+
             if (!needsOffscreenBuffer && effAlpha >= 0.99f) {
-                drawLayersStackToCanvas(
-                    layers = internalLayers,
-                    canvas = canvas,
-                    targetWidth = targetWidth,
-                    targetHeight = targetHeight,
-                    allowOutOfBounds = allowOutOfBounds,
-                    viewportMatrix = tfMatrix,
-                    viewportWidth = viewportWidth,
-                    viewportHeight = viewportHeight
-                )
+                if (internalLayers.isNotEmpty()) {
+                    drawLayersStackToCanvas(
+                        layers = internalLayers,
+                        canvas = canvas,
+                        targetWidth = targetWidth,
+                        targetHeight = targetHeight,
+                        allowOutOfBounds = allowOutOfBounds,
+                        viewportMatrix = tfMatrix,
+                        viewportWidth = viewportWidth,
+                        viewportHeight = viewportHeight
+                    )
+                }
+                if (hasNested) {
+                    drawSymbolInstancesRecursive(
+                        instances = sym.symbolInstances,
+                        symById = symById,
+                        tickFloat = childTickFloat,
+                        canvas = canvas,
+                        targetWidth = targetWidth,
+                        targetHeight = targetHeight,
+                        allowOutOfBounds = allowOutOfBounds,
+                        parentMatrix = tfMatrix,
+                        viewportWidth = viewportWidth,
+                        viewportHeight = viewportHeight,
+                        excludeSymbolId = excludeSymbolId,
+                        excludeInstanceId = excludeInstanceId,
+                        alphaMultiplier = 1.0f,
+                        movieClipElapsedTicks = movieClipElapsedTicks,
+                        depth = depth + 1,
+                        visitedSymbolIds = nextVisited
+                    )
+                }
             } else {
                 val symBmp = KodanimaBitmapPool.acquire(bmpW, bmpH, Bitmap.Config.ARGB_8888, android.graphics.Color.TRANSPARENT)
                 try {
                     val sc = Canvas(symBmp)
-                    drawLayersStackToCanvas(
-                        layers = internalLayers,
-                        canvas = sc,
-                        targetWidth = targetWidth,
-                        targetHeight = targetHeight,
-                        allowOutOfBounds = false
-                    )
+                    if (internalLayers.isNotEmpty()) {
+                        drawLayersStackToCanvas(
+                            layers = internalLayers,
+                            canvas = sc,
+                            targetWidth = targetWidth,
+                            targetHeight = targetHeight,
+                            allowOutOfBounds = false
+                        )
+                    }
+                    if (hasNested) {
+                        drawSymbolInstancesRecursive(
+                            instances = sym.symbolInstances,
+                            symById = symById,
+                            tickFloat = childTickFloat,
+                            canvas = sc,
+                            targetWidth = targetWidth,
+                            targetHeight = targetHeight,
+                            allowOutOfBounds = false,
+                            parentMatrix = null,
+                            viewportWidth = bmpW,
+                            viewportHeight = bmpH,
+                            excludeSymbolId = excludeSymbolId,
+                            excludeInstanceId = excludeInstanceId,
+                            alphaMultiplier = 1.0f,
+                            movieClipElapsedTicks = movieClipElapsedTicks,
+                            depth = depth + 1,
+                            visitedSymbolIds = nextVisited
+                        )
+                    }
 
                     val tintFiltered = if (sym.type == TimelineSymbolType.EFFECTS && fx.tintStrength > 0.02f) {
                         val s = fx.tintStrength.coerceIn(0f, 1f)
@@ -1051,8 +1311,8 @@ object KodanimaGraphicsEngine {
                     }
 
                     // Optional Glow Halo behind Symbol
-                    if (sym.type == TimelineSymbolType.EFFECTS && fx.glowRadius > 0.5f) {
-                        val downFactor = (1f + fx.glowRadius * 0.25f).coerceIn(1.5f, 8f)
+                    if (sym.type == TimelineSymbolType.EFFECTS && effGlow > 0.5f) {
+                        val downFactor = (1f + effGlow * 0.25f).coerceIn(1.5f, 8f)
                         val dw = (bmpW / downFactor).roundToInt().coerceIn(16, bmpW)
                         val dh = (bmpH / downFactor).roundToInt().coerceIn(16, bmpH)
                         val glowBmp = KodanimaBitmapPool.acquire(dw, dh, Bitmap.Config.ARGB_8888, android.graphics.Color.TRANSPARENT)
@@ -1080,8 +1340,8 @@ object KodanimaGraphicsEngine {
                     paint.colorFilter = tintFiltered
                     applyLayerBlendMode(paint, if (sym.type == TimelineSymbolType.EFFECTS) fx.blendEffect else LayerBlendEffect.NORMAL)
 
-                    if (sym.type == TimelineSymbolType.EFFECTS && fx.blurRadius > 0.5f) {
-                        val downFactor = (1f + fx.blurRadius * 0.35f).coerceIn(1.5f, 10f)
+                    if (sym.type == TimelineSymbolType.EFFECTS && effBlur > 0.5f) {
+                        val downFactor = (1f + effBlur * 0.35f).coerceIn(1.5f, 10f)
                         val bw = (bmpW / downFactor).roundToInt().coerceIn(12, bmpW)
                         val bh = (bmpH / downFactor).roundToInt().coerceIn(12, bmpH)
                         val blurBmp = KodanimaBitmapPool.acquire(bw, bh, Bitmap.Config.ARGB_8888, android.graphics.Color.TRANSPARENT)

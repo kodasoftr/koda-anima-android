@@ -57,10 +57,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -113,6 +115,10 @@ import com.example.ui.components.Studio3DSplitNodesOverlay
 import com.example.ui.components.Studio3DThreeWheelsSheet
 import com.example.ui.components.Studio3DUvEditorScreen
 import com.example.ui.components.Studio3DUvPaintScreen
+import com.example.ui.components.CreateSymbolDialog
+import com.example.ui.components.SymbolContextualControls
+import com.example.ui.components.SymbolEditBreadcrumbBar
+import com.example.ui.components.SymbolLibrarySheet
 import com.example.ui.components.ThreeWheelsIcon
 import com.example.ui.components.TimelineBar
 import com.example.ui.components.TimelineLayerImageTransformHud
@@ -147,13 +153,38 @@ fun AnimationEditorScreen(
     var showProcreateBrushes by remember { mutableStateOf(false) }
     var showExtraToolsMenu by remember { mutableStateOf(false) }
     val mobileFocusRequester = remember { FocusRequester() }
+    var movieClipElapsedTicks by remember { mutableFloatStateOf(0f) }
+
+    val hasMovieClips = remember(uiState.project.symbolInstances, uiState.project.symbols) {
+        uiState.project.symbolInstances.any { it.behavior == com.example.model.SymbolBehavior.MOVIE_CLIP } ||
+            uiState.project.symbols.any { sym -> sym.symbolInstances.any { it.behavior == com.example.model.SymbolBehavior.MOVIE_CLIP } }
+    }
+    LaunchedEffect(hasMovieClips, uiState.project.fps) {
+        if (!hasMovieClips) {
+            movieClipElapsedTicks = 0f
+            return@LaunchedEffect
+        }
+        val fps = uiState.project.fps.coerceAtLeast(1)
+        var lastNs = 0L
+        while (true) {
+            withFrameNanos { now ->
+                if (lastNs != 0L) {
+                    val dtSec = ((now - lastNs).coerceIn(0L, 100_000_000L)) / 1_000_000_000f
+                    movieClipElapsedTicks += dtSec * fps
+                }
+                lastNs = now
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         runCatching { mobileFocusRequester.requestFocus() }
     }
 
     BackHandler {
-        if (uiState.multiplayerRole == MultiplayerRole.CLIENT) {
+        if (uiState.symbolEditStack.isNotEmpty()) {
+            viewModel.exitSymbolEdit()
+        } else if (uiState.multiplayerRole == MultiplayerRole.CLIENT) {
             viewModel.leaveRemoteSessionAsVisitor(context, AppScreen.HOME)
         } else {
             viewModel.navigateTo(AppScreen.HOME)
@@ -293,121 +324,175 @@ fun AnimationEditorScreen(
         bottomBar = {
             val hideTimelineForFullscreenStudio = uiState.isStudio3DSplitNodesOpen || uiState.isStudio3DUvPaintScreenOpen || uiState.isStudio3DUvEditorOpen
             if ((!uiState.isZenModeActive || !uiState.preferences.zenModeSettings.hideTimeline) && !hideTimelineForFullscreenStudio) {
-                if (uiState.isCameraTimelineOpen) {
-                    CameraTimelinePanel(
-                        cameraSettings = uiState.project.camera3D,
-                        currentFrameIndex = uiState.currentFrameIndex,
-                        totalFrames = uiState.project.frames.size,
-                        isPlaying = uiState.isPlaying,
-                        isSideView3D = uiState.isCameraSideView3D,
-                        savedTemplates = uiState.preferences.savedCameraTemplates,
-                        theme = currentTheme,
-                        onSelectFrame = { viewModel.goToFrame(it) },
-                        onTogglePlay = { viewModel.togglePlayback() },
-                        onToggleCameraEnabled = { viewModel.toggleCameraEnabled() },
-                        onToggleSideView3D = { viewModel.toggleCameraSideView3D() },
-                        onToggleAutoInterpolate = { viewModel.toggleCameraAutoInterpolate() },
-                        onToggleCaptureFrameOverlay = { viewModel.toggleCameraShowCaptureFrame() },
-                        onUpdateCurrentCamera = { viewModel.updateCameraAtCurrentFrame(it) },
-                        onAddOrUpdateKeyframe = { viewModel.addOrUpdateCameraKeyframeAtCurrentFrame(it) },
-                        onDeleteKeyframeAt = { viewModel.deleteCameraKeyframeAt(it) },
-                        onResetKeyframes = { viewModel.resetCameraKeyframesToDefault() },
-                        onSetCameraResolution = { w, h -> viewModel.setCameraResolution(w, h) },
-                        onSetLayerDepthSpacing = { viewModel.setCameraLayerDepthSpacing(it) },
-                        onApplyBuiltInEffect = { viewModel.applyCameraBuiltInEffect(it) },
-                        onSaveTemplateToFolder = { viewModel.saveCameraTemplateToFolder(it) },
-                        onApplyTemplateFromFolder = { viewModel.applyCameraTemplateFromFolder(it) },
-                        onDeleteTemplate = { viewModel.deleteCameraTemplate(it) },
-                        onUpdatePostEffects = { viewModel.updateCameraPostEffects(it) },
-                        onResetPostEffects = { viewModel.resetCameraPostEffects() },
-                        onCloseCameraTimeline = { viewModel.closeCameraTimeline() },
-                        onSetCameraMode = { viewModel.setCameraMode(it) },
-                        onUpdateBezierHandles = { fIdx, p1x, p1y, p2x, p2y ->
-                            viewModel.updateKeyframeBezierHandles(fIdx, p1x, p1y, p2x, p2y)
-                        },
-                        onApplyEffectInRange = { eff, sf, ef, inten ->
-                            viewModel.applyCameraEffectInRange(eff, sf, ef, inten)
-                        },
-                        onRemoveEffectSpan = { viewModel.removeCameraEffectSpan(it) },
-                        canvasBackground = uiState.project.canvasBackground,
-                        onUpdateCanvasBackground = { viewModel.updateCanvasBackground(it) },
-                        onConnectTwoKeyframes = { viewModel.connectTwoCameraKeyframes() },
-                        onPrevKeyframe = { viewModel.jumpToPrevCameraKeyframe() },
-                        onNextKeyframe = { viewModel.jumpToNextCameraKeyframe() },
-                        onResetCurrentKeyframe = { viewModel.resetCameraAtCurrentFrame() },
-                        onSetCameraFov = { viewModel.setCameraFov(it) },
-                        onNudgeCameraPan = { dx, dy -> viewModel.nudgeCameraPan(dx, dy) },
-                        onZoomCameraBy = { viewModel.zoomCameraBy(it) },
-                        onRotateCameraBy = { viewModel.rotateCameraBy(it) },
-                        onTiltOrbitCameraBy = { dYaw, dPitch -> viewModel.tiltOrbitCameraBy(dYaw, dPitch) },
-                        onAddFrame = { viewModel.addFrame() },
-                        layers = uiState.project.frames.getOrNull(uiState.currentFrameIndex)?.layers ?: emptyList(),
-                        stageSelection = uiState.stageSelection,
-                        onSelectStageTarget = { viewModel.selectStageTarget(it) },
-                        onFocusStageTarget = { viewModel.focusSelectedStageTarget() },
-                        onMoveKeyframe = { fromFrame, toFrame -> viewModel.moveSelectedTargetKeyframe(fromFrame, toFrame) },
-                        onUpdateSelectedObjectTransform = { viewModel.updateSelectedObjectTransform(it) },
-                        onAddOrUpdateSelectedKeyframe = { viewModel.addOrUpdateSelectedTargetKeyframe(it) },
-                        onDeleteSelectedKeyframeAt = { viewModel.deleteSelectedTargetKeyframe(it) },
-                        onResetSelectedTarget = { viewModel.resetSelectedObjectTransformAtCurrentFrame() },
-                        onImport3DSceneClick = { scene3DPicker.launch(arrayOf("*/*")) },
-                        onAddBuiltIn3DPrimitive = { viewModel.addBuiltIn3DPrimitive(it) },
-                        onToggle3DObjectVisibility = { viewModel.toggleSceneObject3DVisibility(it) },
-                        onDelete3DObject = { viewModel.deleteSceneObject3D(it) },
-                        onSet3DObjectTint = { id, tint -> viewModel.setSceneObject3DTint(id, tint) },
-                        projectFrames = uiState.project.frames,
-                        fps = uiState.project.fps,
-                        activeLayerIndex = uiState.activeLayerIndex,
+                Column {
+                    val selectedInst = remember(uiState.project.symbolInstances, uiState.selectedSymbolInstanceId) {
+                        uiState.project.symbolInstances.firstOrNull { it.id == uiState.selectedSymbolInstanceId }
+                    }
+                    val selLabel = remember(uiState.selectedTimelineFrames, uiState.selectedTimelineLayers, uiState.selectedTimelineCellKeys) {
+                        buildList {
+                            if (uiState.selectedTimelineFrames.isNotEmpty()) add("${uiState.selectedTimelineFrames.size}q")
+                            if (uiState.selectedTimelineLayers.isNotEmpty()) add("${uiState.selectedTimelineLayers.size}c")
+                            if (uiState.selectedTimelineCellKeys.isNotEmpty()) add("${uiState.selectedTimelineCellKeys.size} cel")
+                        }.joinToString(" + ").ifBlank { "1q" }
+                    }
+                    SymbolContextualControls(
+                        hasMultiSelection = uiState.hasTimelineMultiSelection,
+                        selectionCountLabel = selLabel,
+                        selectedInstance = selectedInst,
                         currentTimelineTick = uiState.currentTimelineTick,
-                        activeScrubTimeMs = uiState.activeScrubTimeMs,
-                        playbackTimeMs = uiState.playbackTimeMs,
-                        onSelectTick = { viewModel.goToTimelineTick(it) },
-                        onScrubToMs = { viewModel.scrubToTimelineMs(it) },
-                        onEndScrub = { viewModel.endAudioScrub() },
-                        onSetLayerCelHold = { lIdx, fIdx, h -> viewModel.setLayerCelDuration(lIdx, fIdx, h) },
-                        onMoveLayerCel = { lIdx, fIdx, tick -> viewModel.moveLayerCelToTick(lIdx, fIdx, tick) },
-                        onAddCelAtTick = { lIdx, tick -> viewModel.activateOrAddCelOnLayerAtTick(lIdx, tick) },
-                        onSetKeyframeHold = { tickIdx, hold -> viewModel.setSelectedTargetKeyframeHold(tickIdx, hold) },
-                        onApplyTweenBetween = { tickA, tickB, curve -> viewModel.applyTweenBetweenTwoPoints(tickA, tickB, curve) },
-                        onAddKeyframeAtTick = { tick -> viewModel.addSelectedTargetKeyframeAtTick(tick) },
-                        onSetTransformSpace = { viewModel.setStageTransformSpace(it) }
-                    )
-                } else {
-                    TimelineBar(
-                        frames = uiState.project.frames,
-                        currentFrameIndex = uiState.currentFrameIndex,
-                        isPlaying = uiState.isPlaying,
-                        onionSkinEnabled = uiState.onionSkinEnabled,
-                        layerCount = uiState.project.frames.getOrNull(uiState.currentFrameIndex)?.layers?.size ?: 1,
-                        fps = uiState.project.fps,
-                        onSelectFrame = { viewModel.goToFrame(it) },
-                        onTogglePlay = { viewModel.togglePlayback() },
-                        onNextFrame = { viewModel.nextFrame() },
-                        onPrevFrame = { viewModel.prevFrame() },
-                        onAddFrame = { viewModel.addFrame() },
-                        onDuplicateFrame = { viewModel.duplicateCurrentFrame() },
-                        onDeleteFrame = { viewModel.deleteCurrentFrame() },
-                        onToggleOnionSkin = { viewModel.toggleOnionSkin() },
-                        onOpenLayers = { viewModel.openDialog(EditorDialog.LAYERS) },
-                        onOpenSettings = { viewModel.openDialog(EditorDialog.PROJECT_SETTINGS) },
+                        isTransformMode = uiState.isSymbolTransformMode,
+                        symbolCount = uiState.project.symbols.size,
                         theme = currentTheme,
-                        mediaAssets = uiState.project.mediaAssets,
-                        activeScrubTimeMs = uiState.activeScrubTimeMs,
-                        onSetFrameHold = { idx, hold -> viewModel.setFrameHoldDuration(idx, hold) },
-                        onScrubToMs = { viewModel.scrubToTimelineMs(it) },
-                        onEndScrub = { viewModel.endAudioScrub() },
-                        onionSkinOpacity = uiState.project.onionSkin.opacity,
-                        onChangeOnionSkinOpacity = { viewModel.setOnionSkinOpacity(it) },
-                        layers = uiState.project.frames.firstOrNull()?.layers ?: emptyList(),
-                        activeLayerIndex = uiState.activeLayerIndex,
-                        currentTimelineTick = uiState.currentTimelineTick,
-                        playbackTimeMs = uiState.playbackTimeMs,
-                        onSelectLayerCel = { lIdx, fIdx, tick -> viewModel.selectLayerCel(lIdx, fIdx, tick) },
-                        onSetLayerCelHold = { lIdx, fIdx, hold -> viewModel.setLayerCelDuration(lIdx, fIdx, hold) },
-                        onMoveLayerCel = { lIdx, fIdx, tick -> viewModel.moveLayerCelToTick(lIdx, fIdx, tick) },
-                        onAddCelAtTick = { lIdx, tick -> viewModel.activateOrAddCelOnLayerAtTick(lIdx, tick) },
-                        onSelectTick = { viewModel.goToTimelineTick(it) }
+                        onCreateSymbolClick = { viewModel.openCreateSymbolDialog() },
+                        onClearSelectionClick = { viewModel.clearTimelineSelection() },
+                        onOpenLibraryClick = { viewModel.setSymbolLibraryOpen(true) },
+                        onEnterEditClick = { viewModel.enterSymbolEdit(it) },
+                        onToggleTransformMode = { viewModel.setSymbolTransformMode(!uiState.isSymbolTransformMode) },
+                        onInsertKeyframeF6 = { viewModel.insertSymbolKeyframeAtCurrentTick(it) },
+                        onExtendDurationF5 = { viewModel.extendSelectedSymbolDuration(1) },
+                        onToggleAutoInterpolate = { viewModel.toggleSymbolAutoInterpolate(it) },
+                        onChangeBehavior = { id, beh -> viewModel.setSymbolInstanceBehavior(id, beh) },
+                        onChangePlayMode = { id, mode -> viewModel.setSymbolInstancePlayMode(id, mode) },
+                        onChangeFirstFrameOffset = { id, off -> viewModel.setSymbolInstanceFirstFrameOffset(id, off) },
+                        onChangeEasing = { id, tick, curve -> viewModel.updateSymbolKeyframeEasing(id, tick, curve) },
+                        onUpdateTransform = { id, sx, sy, rotZ, alpha ->
+                            viewModel.updateSymbolInstanceTransform(
+                                instanceId = id,
+                                scaleX = sx,
+                                scaleY = sy,
+                                opacity = alpha,
+                                absoluteRotZ = rotZ
+                            )
+                        },
+                        onDeleteInstance = { viewModel.deleteSymbolInstance(it) }
                     )
+
+                    if (uiState.isCameraTimelineOpen) {
+                        CameraTimelinePanel(
+                            cameraSettings = uiState.project.camera3D,
+                            currentFrameIndex = uiState.currentFrameIndex,
+                            totalFrames = uiState.project.frames.size,
+                            isPlaying = uiState.isPlaying,
+                            isSideView3D = uiState.isCameraSideView3D,
+                            savedTemplates = uiState.preferences.savedCameraTemplates,
+                            theme = currentTheme,
+                            onSelectFrame = { viewModel.goToFrame(it) },
+                            onTogglePlay = { viewModel.togglePlayback() },
+                            onToggleCameraEnabled = { viewModel.toggleCameraEnabled() },
+                            onToggleSideView3D = { viewModel.toggleCameraSideView3D() },
+                            onToggleAutoInterpolate = { viewModel.toggleCameraAutoInterpolate() },
+                            onToggleCaptureFrameOverlay = { viewModel.toggleCameraShowCaptureFrame() },
+                            onUpdateCurrentCamera = { viewModel.updateCameraAtCurrentFrame(it) },
+                            onAddOrUpdateKeyframe = { viewModel.addOrUpdateCameraKeyframeAtCurrentFrame(it) },
+                            onDeleteKeyframeAt = { viewModel.deleteCameraKeyframeAt(it) },
+                            onResetKeyframes = { viewModel.resetCameraKeyframesToDefault() },
+                            onSetCameraResolution = { w, h -> viewModel.setCameraResolution(w, h) },
+                            onSetLayerDepthSpacing = { viewModel.setCameraLayerDepthSpacing(it) },
+                            onApplyBuiltInEffect = { viewModel.applyCameraBuiltInEffect(it) },
+                            onSaveTemplateToFolder = { viewModel.saveCameraTemplateToFolder(it) },
+                            onApplyTemplateFromFolder = { viewModel.applyCameraTemplateFromFolder(it) },
+                            onDeleteTemplate = { viewModel.deleteCameraTemplate(it) },
+                            onUpdatePostEffects = { viewModel.updateCameraPostEffects(it) },
+                            onResetPostEffects = { viewModel.resetCameraPostEffects() },
+                            onCloseCameraTimeline = { viewModel.closeCameraTimeline() },
+                            onSetCameraMode = { viewModel.setCameraMode(it) },
+                            onUpdateBezierHandles = { fIdx, p1x, p1y, p2x, p2y ->
+                                viewModel.updateKeyframeBezierHandles(fIdx, p1x, p1y, p2x, p2y)
+                            },
+                            onApplyEffectInRange = { eff, sf, ef, inten ->
+                                viewModel.applyCameraEffectInRange(eff, sf, ef, inten)
+                            },
+                            onRemoveEffectSpan = { viewModel.removeCameraEffectSpan(it) },
+                            canvasBackground = uiState.project.canvasBackground,
+                            onUpdateCanvasBackground = { viewModel.updateCanvasBackground(it) },
+                            onConnectTwoKeyframes = { viewModel.connectTwoCameraKeyframes() },
+                            onPrevKeyframe = { viewModel.jumpToPrevCameraKeyframe() },
+                            onNextKeyframe = { viewModel.jumpToNextCameraKeyframe() },
+                            onResetCurrentKeyframe = { viewModel.resetCameraAtCurrentFrame() },
+                            onSetCameraFov = { viewModel.setCameraFov(it) },
+                            onNudgeCameraPan = { dx, dy -> viewModel.nudgeCameraPan(dx, dy) },
+                            onZoomCameraBy = { viewModel.zoomCameraBy(it) },
+                            onRotateCameraBy = { viewModel.rotateCameraBy(it) },
+                            onTiltOrbitCameraBy = { dYaw, dPitch -> viewModel.tiltOrbitCameraBy(dYaw, dPitch) },
+                            onAddFrame = { viewModel.addFrame() },
+                            layers = uiState.project.frames.getOrNull(uiState.currentFrameIndex)?.layers ?: emptyList(),
+                            stageSelection = uiState.stageSelection,
+                            onSelectStageTarget = { viewModel.selectStageTarget(it) },
+                            onFocusStageTarget = { viewModel.focusSelectedStageTarget() },
+                            onMoveKeyframe = { fromFrame, toFrame -> viewModel.moveSelectedTargetKeyframe(fromFrame, toFrame) },
+                            onUpdateSelectedObjectTransform = { viewModel.updateSelectedObjectTransform(it) },
+                            onAddOrUpdateSelectedKeyframe = { viewModel.addOrUpdateSelectedTargetKeyframe(it) },
+                            onDeleteSelectedKeyframeAt = { viewModel.deleteSelectedTargetKeyframe(it) },
+                            onResetSelectedTarget = { viewModel.resetSelectedObjectTransformAtCurrentFrame() },
+                            onImport3DSceneClick = { scene3DPicker.launch(arrayOf("*/*")) },
+                            onAddBuiltIn3DPrimitive = { viewModel.addBuiltIn3DPrimitive(it) },
+                            onToggle3DObjectVisibility = { viewModel.toggleSceneObject3DVisibility(it) },
+                            onDelete3DObject = { viewModel.deleteSceneObject3D(it) },
+                            onSet3DObjectTint = { id, tint -> viewModel.setSceneObject3DTint(id, tint) },
+                            projectFrames = uiState.project.frames,
+                            fps = uiState.project.fps,
+                            activeLayerIndex = uiState.activeLayerIndex,
+                            currentTimelineTick = uiState.currentTimelineTick,
+                            activeScrubTimeMs = uiState.activeScrubTimeMs,
+                            playbackTimeMs = uiState.playbackTimeMs,
+                            onSelectTick = { viewModel.goToTimelineTick(it) },
+                            onScrubToMs = { viewModel.scrubToTimelineMs(it) },
+                            onEndScrub = { viewModel.endAudioScrub() },
+                            onSetLayerCelHold = { lIdx, fIdx, h -> viewModel.setLayerCelDuration(lIdx, fIdx, h) },
+                            onMoveLayerCel = { lIdx, fIdx, tick -> viewModel.moveLayerCelToTick(lIdx, fIdx, tick) },
+                            onAddCelAtTick = { lIdx, tick -> viewModel.activateOrAddCelOnLayerAtTick(lIdx, tick) },
+                            onSetKeyframeHold = { tickIdx, hold -> viewModel.setSelectedTargetKeyframeHold(tickIdx, hold) },
+                            onApplyTweenBetween = { tickA, tickB, curve -> viewModel.applyTweenBetweenTwoPoints(tickA, tickB, curve) },
+                            onAddKeyframeAtTick = { tick -> viewModel.addSelectedTargetKeyframeAtTick(tick) },
+                            onSetTransformSpace = { viewModel.setStageTransformSpace(it) }
+                        )
+                    } else {
+                        TimelineBar(
+                            frames = uiState.project.frames,
+                            currentFrameIndex = uiState.currentFrameIndex,
+                            isPlaying = uiState.isPlaying,
+                            onionSkinEnabled = uiState.onionSkinEnabled,
+                            layerCount = uiState.project.frames.getOrNull(uiState.currentFrameIndex)?.layers?.size ?: 1,
+                            fps = uiState.project.fps,
+                            onSelectFrame = { viewModel.goToFrame(it) },
+                            onTogglePlay = { viewModel.togglePlayback() },
+                            onNextFrame = { viewModel.nextFrame() },
+                            onPrevFrame = { viewModel.prevFrame() },
+                            onAddFrame = { viewModel.addFrame() },
+                            onDuplicateFrame = { viewModel.duplicateCurrentFrame() },
+                            onDeleteFrame = { viewModel.deleteCurrentFrame() },
+                            onToggleOnionSkin = { viewModel.toggleOnionSkin() },
+                            onOpenLayers = { viewModel.openDialog(EditorDialog.LAYERS) },
+                            onOpenSettings = { viewModel.openDialog(EditorDialog.PROJECT_SETTINGS) },
+                            theme = currentTheme,
+                            mediaAssets = uiState.project.mediaAssets,
+                            activeScrubTimeMs = uiState.activeScrubTimeMs,
+                            onSetFrameHold = { idx, hold -> viewModel.setFrameHoldDuration(idx, hold) },
+                            onScrubToMs = { viewModel.scrubToTimelineMs(it) },
+                            onEndScrub = { viewModel.endAudioScrub() },
+                            onionSkinOpacity = uiState.project.onionSkin.opacity,
+                            onChangeOnionSkinOpacity = { viewModel.setOnionSkinOpacity(it) },
+                            layers = uiState.project.frames.firstOrNull()?.layers ?: emptyList(),
+                            activeLayerIndex = uiState.activeLayerIndex,
+                            currentTimelineTick = uiState.currentTimelineTick,
+                            playbackTimeMs = uiState.playbackTimeMs,
+                            onSelectLayerCel = { lIdx, fIdx, tick -> viewModel.selectLayerCel(lIdx, fIdx, tick) },
+                            onSetLayerCelHold = { lIdx, fIdx, hold -> viewModel.setLayerCelDuration(lIdx, fIdx, hold) },
+                            onMoveLayerCel = { lIdx, fIdx, tick -> viewModel.moveLayerCelToTick(lIdx, fIdx, tick) },
+                            onAddCelAtTick = { lIdx, tick -> viewModel.activateOrAddCelOnLayerAtTick(lIdx, tick) },
+                            onSelectTick = { viewModel.goToTimelineTick(it) },
+                            selectedTimelineFrames = uiState.selectedTimelineFrames,
+                            symbolInstances = uiState.project.symbolInstances,
+                            selectedSymbolInstanceId = uiState.selectedSymbolInstanceId,
+                            hasTimelineMultiSelection = uiState.hasTimelineMultiSelection,
+                            onToggleFrameSelection = { fIdx -> viewModel.toggleTimelineFrameSelection(fIdx, additive = true) },
+                            onOpenCreateSymbol = { viewModel.openCreateSymbolDialog() },
+                            onOpenSymbolLibrary = { viewModel.setSymbolLibraryOpen(true) },
+                            onSelectSymbolInstance = { viewModel.selectSymbolInstance(it) },
+                            onEnterSymbolEdit = { viewModel.enterSymbolEdit(it) },
+                            onResizeSymbolDuration = { id, dur -> viewModel.resizeSymbolInstanceDuration(id, dur) }
+                        )
+                    }
                 }
             }
         }
@@ -548,10 +633,27 @@ fun AnimationEditorScreen(
                 currentTimelineTick = uiState.currentTimelineTick,
                 playbackTimeMs = uiState.playbackTimeMs,
                 isPlaying = uiState.isPlaying,
+                selectedSymbolInstanceId = uiState.selectedSymbolInstanceId,
+                isSymbolTransformMode = uiState.isSymbolTransformMode,
+                dimmedParentSceneProject = if (uiState.symbolEditStack.isNotEmpty()) viewModel.canonicalProject(uiState) else null,
+                editInPlaceRootInstanceId = uiState.symbolEditStack.firstOrNull()?.instanceId,
+                movieClipElapsedTicks = movieClipElapsedTicks,
+                onSelectSymbolInstance = { viewModel.selectSymbolInstance(it) },
+                onEnterSymbolEdit = { viewModel.enterSymbolEdit(it) },
+                onTransformSymbolInstance = { id, dx, dy, sx, sy, dRotZ ->
+                    viewModel.updateSymbolInstanceTransform(
+                        instanceId = id,
+                        dx = dx,
+                        dy = dy,
+                        scaleX = sx,
+                        scaleY = sy,
+                        dRotZ = dRotZ
+                    )
+                },
                 theme = currentTheme
             )
 
-            // Unobstructed Top HUD Stack (Collaborators + Procreate Brush Trigger — zero top bar clutter)
+            // Unobstructed Top HUD Stack (Breadcrumbs + Collaborators + Procreate Brush Trigger — zero top bar clutter)
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -560,6 +662,13 @@ fun AnimationEditorScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                SymbolEditBreadcrumbBar(
+                    editStack = uiState.symbolEditStack,
+                    theme = currentTheme,
+                    onNavigateBreadcrumb = { viewModel.navigateSymbolBreadcrumb(it) },
+                    onExitSymbolEdit = { viewModel.exitSymbolEdit() }
+                )
+
                 // Horizontal Compact Collaborators Strip (Never covered by toolbars, hidden during Zen Mode)
                 if (!uiState.isZenModeActive) {
                     CollaboratorHorizontalStrip(
@@ -1159,6 +1268,8 @@ fun AnimationEditorScreen(
                 canvas3DRenderMode = uiState.project.canvasBackground.canvas3DRenderMode,
                 onToggleShow3DInCanvas = { viewModel.toggleShow3DInCanvas() },
                 onSelectCanvas3DRenderMode = { viewModel.setCanvas3DBackgroundRenderMode(it) },
+                symbolCount = uiState.project.symbols.size,
+                onOpenSymbolLibrary = { viewModel.setSymbolLibraryOpen(true) },
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .padding(start = 58.dp)
@@ -1618,6 +1729,41 @@ fun AnimationEditorScreen(
                 viewModel.openColorWheelFromPaletteTray()
             },
             onDismiss = { viewModel.closePaletteTray() }
+        )
+    }
+
+    if (uiState.isCreateSymbolDialogOpen) {
+        val summary = remember(uiState.selectedTimelineFrames, uiState.selectedTimelineLayers, uiState.selectedTimelineCellKeys, uiState.currentFrameIndex) {
+            when {
+                uiState.selectedTimelineCellKeys.isNotEmpty() -> "${uiState.selectedTimelineCellKeys.size} células selecionadas"
+                uiState.selectedTimelineFrames.isNotEmpty() -> "${uiState.selectedTimelineFrames.size} quadro(s) selecionado(s)"
+                uiState.selectedTimelineLayers.isNotEmpty() -> "${uiState.selectedTimelineLayers.size} camada(s) inteira(s)"
+                else -> "Quadro ${uiState.currentFrameIndex + 1} (camada ativa)"
+            }
+        }
+        CreateSymbolDialog(
+            defaultSymbolIndex = uiState.project.symbols.size + 1,
+            selectionSummary = summary,
+            theme = currentTheme,
+            onDismiss = { viewModel.dismissCreateSymbolDialog() },
+            onConfirm = { name, behavior, symbolType, regPreset ->
+                viewModel.convertSelectionToSymbol(
+                    name = name,
+                    behavior = behavior,
+                    symbolType = symbolType,
+                    registrationPreset = regPreset
+                )
+            }
+        )
+    }
+
+    if (uiState.isSymbolLibraryOpen) {
+        SymbolLibrarySheet(
+            symbols = uiState.project.symbols,
+            theme = currentTheme,
+            onDismiss = { viewModel.setSymbolLibraryOpen(false) },
+            onPlaceInstance = { viewModel.placeSymbolInstanceFromLibrary(it) },
+            onDuplicateSymbol = { viewModel.duplicateSymbolDefinition(it) }
         )
     }
 

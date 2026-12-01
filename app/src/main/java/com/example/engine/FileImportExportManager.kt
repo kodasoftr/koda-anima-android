@@ -924,8 +924,14 @@ object FileImportExportManager {
             put("id", sym.id)
             put("name", sym.name)
             put("type", sym.type.name)
+            put("behavior", sym.behavior.name)
             put("totalInternalTicks", sym.totalInternalTicks)
             put("loopInternalAnimation", sym.loopInternalAnimation)
+            put("pivotX", sym.pivotX.toDouble())
+            put("pivotY", sym.pivotY.toDouble())
+            put("hasCustomPivot", sym.hasCustomPivot)
+            put("sourceWidth", sym.sourceWidth.toDouble())
+            put("sourceHeight", sym.sourceHeight.toDouble())
             put("createdAt", sym.createdAt)
             val fArr = JSONArray()
             for (f in sym.internalFrames) {
@@ -944,6 +950,13 @@ object FileImportExportManager {
                 fArr.put(fo)
             }
             put("internalFrames", fArr)
+            if (sym.symbolInstances.isNotEmpty()) {
+                val childArr = JSONArray()
+                for (childInst in sym.symbolInstances) {
+                    childArr.put(symbolInstanceToJson(childInst))
+                }
+                put("symbolInstances", childArr)
+            }
         }
     }
 
@@ -952,6 +965,11 @@ object FileImportExportManager {
             com.example.model.TimelineSymbolType.valueOf(so.optString("type", com.example.model.TimelineSymbolType.COMMON.name))
         } catch (_: Exception) {
             com.example.model.TimelineSymbolType.COMMON
+        }
+        val symBehavior = try {
+            com.example.model.SymbolBehavior.valueOf(so.optString("behavior", com.example.model.SymbolBehavior.GRAPHIC.name))
+        } catch (_: Exception) {
+            com.example.model.SymbolBehavior.GRAPHIC
         }
         val fList = ArrayList<Frame>()
         val fArr = so.optJSONArray("internalFrames")
@@ -982,15 +1000,29 @@ object FileImportExportManager {
                 )
             }
         }
+        val childInstList = ArrayList<com.example.model.TimelineSymbolInstance>()
+        val childArr = so.optJSONArray("symbolInstances")
+        if (childArr != null) {
+            for (ci in 0 until childArr.length()) {
+                childArr.optJSONObject(ci)?.let { childInstList.add(jsonToSymbolInstance(it)) }
+            }
+        }
         val safeFrames = if (fList.isEmpty()) listOf(Frame()) else fList
         val calcTicks = safeFrames.sumOf { it.holdFrames.coerceAtLeast(1) }.coerceAtLeast(1)
         return com.example.model.TimelineSymbolDefinition(
             id = so.optString("id", java.util.UUID.randomUUID().toString()),
             name = so.optString("name", "Símbolo"),
             type = symType,
+            behavior = symBehavior,
             internalFrames = safeFrames,
             totalInternalTicks = so.optInt("totalInternalTicks", calcTicks).coerceAtLeast(1),
             loopInternalAnimation = so.optBoolean("loopInternalAnimation", true),
+            pivotX = so.optDouble("pivotX", 0.0).toFloat(),
+            pivotY = so.optDouble("pivotY", 0.0).toFloat(),
+            hasCustomPivot = so.optBoolean("hasCustomPivot", false),
+            sourceWidth = so.optDouble("sourceWidth", 0.0).toFloat(),
+            sourceHeight = so.optDouble("sourceHeight", 0.0).toFloat(),
+            symbolInstances = childInstList,
             createdAt = so.optLong("createdAt", System.currentTimeMillis())
         )
     }
@@ -1004,6 +1036,13 @@ object FileImportExportManager {
             put("durationTicks", inst.durationTicks)
             put("autoInterpolate", inst.autoInterpolate)
             put("isVisible", inst.isVisible)
+            put("behavior", inst.behavior.name)
+            put("playMode", inst.playMode.name)
+            put("firstFrameOffset", inst.firstFrameOffset)
+            put("pivotX", inst.pivotX.toDouble())
+            put("pivotY", inst.pivotY.toDouble())
+            put("hasCustomPivot", inst.hasCustomPivot)
+            put("layerIndex", inst.layerIndex)
             val ef = inst.effects
             put("effects", JSONObject().apply {
                 put("opacity", ef.opacity.toDouble())
@@ -1091,6 +1130,12 @@ object FileImportExportManager {
                 )
             }
         }
+        val instBehavior = try {
+            com.example.model.SymbolBehavior.valueOf(io.optString("behavior", com.example.model.SymbolBehavior.GRAPHIC.name))
+        } catch (_: Exception) { com.example.model.SymbolBehavior.GRAPHIC }
+        val instPlayMode = try {
+            com.example.model.SymbolPlayMode.valueOf(io.optString("playMode", com.example.model.SymbolPlayMode.LOOP.name))
+        } catch (_: Exception) { com.example.model.SymbolPlayMode.LOOP }
         return com.example.model.TimelineSymbolInstance(
             id = io.optString("id", java.util.UUID.randomUUID().toString()),
             symbolId = io.optString("symbolId", ""),
@@ -1099,6 +1144,13 @@ object FileImportExportManager {
             durationTicks = io.optInt("durationTicks", 1).coerceAtLeast(1),
             autoInterpolate = io.optBoolean("autoInterpolate", true),
             isVisible = io.optBoolean("isVisible", true),
+            behavior = instBehavior,
+            playMode = instPlayMode,
+            firstFrameOffset = io.optInt("firstFrameOffset", 0).coerceAtLeast(0),
+            pivotX = io.optDouble("pivotX", 0.0).toFloat(),
+            pivotY = io.optDouble("pivotY", 0.0).toFloat(),
+            hasCustomPivot = io.optBoolean("hasCustomPivot", false),
+            layerIndex = io.optInt("layerIndex", 0).coerceAtLeast(0),
             effects = effects,
             keyframes = if (kList.isEmpty()) listOf(com.example.model.SymbolInstanceKeyframe(frameIndex = 0)) else kList
         )

@@ -199,7 +199,8 @@ object AndroidVideoRenderer {
                         background = project.canvasBackground,
                         renderTransparentAsSky = true,
                         tickFloat = tickFloat,
-                        fps = fps
+                        fps = fps,
+                        project = project
                     )
                 } else {
                     KodanimaGraphicsEngine.drawFrameToBitmap(
@@ -207,7 +208,9 @@ object AndroidVideoRenderer {
                         targetBitmap = targetBmp,
                         clearBitmap = true,
                         background = project.canvasBackground,
-                        drawSkyWhenTransparent = true
+                        drawSkyWhenTransparent = true,
+                        project = project,
+                        tickFloat = tickFloat
                     )
                 }
             }
@@ -331,7 +334,8 @@ object AndroidVideoRenderer {
                             background = project.canvasBackground,
                             renderTransparentAsSky = false,
                             tickFloat = tick.toFloat(),
-                            fps = exportFps
+                            fps = exportFps,
+                            project = project
                         )
                     } else {
                         KodanimaGraphicsEngine.drawFrameToBitmap(
@@ -339,7 +343,9 @@ object AndroidVideoRenderer {
                             targetBitmap = scratchBmp,
                             clearBitmap = true,
                             background = project.canvasBackground,
-                            drawSkyWhenTransparent = false
+                            drawSkyWhenTransparent = false,
+                            project = project,
+                            tickFloat = tick.toFloat()
                         )
                     }
 

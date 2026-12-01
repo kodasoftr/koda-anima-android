@@ -125,7 +125,7 @@ data class DrawingStroke(
      */
     fun intersects(left: Float, top: Float, right: Float, bottom: Float): Boolean {
         if (points.isEmpty()) return false
-        val halfB = brushSize * 1.6f + 16f
+        val halfB = brushSize * 2.4f + 36f
         val bMinX = (if (minX != Float.MAX_VALUE) minX else points.minOf { it.x }) - halfB
         val bMinY = (if (minY != Float.MAX_VALUE) minY else points.minOf { it.y }) - halfB
         val bMaxX = (if (maxX != -Float.MAX_VALUE) maxX else points.maxOf { it.x }) + halfB
@@ -329,6 +329,29 @@ enum class TimelineSymbolType(val labelPt: String) {
     EFFECTS("Símbolo com Efeitos")
 }
 
+enum class SymbolBehavior(val labelPt: String) {
+    GRAPHIC("Gráfico"),
+    MOVIE_CLIP("Clipe de Filme")
+}
+
+enum class SymbolPlayMode(val labelPt: String) {
+    LOOP("Loop"),
+    PLAY_ONCE("Uma Vez"),
+    SINGLE_FRAME("Quadro Único")
+}
+
+enum class SymbolRegistrationPreset(val labelPt: String, val normX: Float, val normY: Float) {
+    TOP_LEFT("Sup. Esq.", 0f, 0f),
+    TOP_CENTER("Sup. Centro", 0.5f, 0f),
+    TOP_RIGHT("Sup. Dir.", 1f, 0f),
+    CENTER_LEFT("Meio Esq.", 0f, 0.5f),
+    CENTER("Centro", 0.5f, 0.5f),
+    CENTER_RIGHT("Meio Dir.", 1f, 0.5f),
+    BOTTOM_LEFT("Inf. Esq.", 0f, 1f),
+    BOTTOM_CENTER("Inf. Centro", 0.5f, 1f),
+    BOTTOM_RIGHT("Inf. Dir.", 1f, 1f)
+}
+
 data class TimelineSymbolEffectSettings(
     val opacity: Float = 1.0f,
     val tintColorArgb: Long = 0xFFFFFFFFL,
@@ -373,9 +396,16 @@ data class TimelineSymbolDefinition(
     val id: String = UUID.randomUUID().toString(),
     val name: String = "Símbolo 1",
     val type: TimelineSymbolType = TimelineSymbolType.COMMON,
+    val behavior: SymbolBehavior = SymbolBehavior.GRAPHIC,
     val internalFrames: List<Frame> = listOf(Frame()),
     val totalInternalTicks: Int = 1,
     val loopInternalAnimation: Boolean = true,
+    val pivotX: Float = 0f,
+    val pivotY: Float = 0f,
+    val hasCustomPivot: Boolean = false,
+    val sourceWidth: Float = 0f,
+    val sourceHeight: Float = 0f,
+    val symbolInstances: List<TimelineSymbolInstance> = emptyList(),
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -387,6 +417,13 @@ data class TimelineSymbolInstance(
     val durationTicks: Int = 1,
     val autoInterpolate: Boolean = true,
     val isVisible: Boolean = true,
+    val behavior: SymbolBehavior = SymbolBehavior.GRAPHIC,
+    val playMode: SymbolPlayMode = SymbolPlayMode.LOOP,
+    val firstFrameOffset: Int = 0,
+    val pivotX: Float = 0f,
+    val pivotY: Float = 0f,
+    val hasCustomPivot: Boolean = false,
+    val layerIndex: Int = 0,
     val effects: TimelineSymbolEffectSettings = TimelineSymbolEffectSettings(),
     val keyframes: List<SymbolInstanceKeyframe> = listOf(SymbolInstanceKeyframe(frameIndex = 0))
 )

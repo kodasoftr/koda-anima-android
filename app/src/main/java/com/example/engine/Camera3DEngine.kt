@@ -1049,10 +1049,10 @@ object Camera3DEngine {
                             ownerTag = ownerTag,
                             widthPx = rad,
                             outlineColor = (alphaByteOutline(objTf.opacity) shl 24) or (effOutlineColor and 0x00FFFFFF),
-                            minPx = max(rad, floor(bMinX).toInt() - rad),
-                            minPy = max(rad, floor(bMinY).toInt() - rad),
-                            maxPx = min(outW - 1 - rad, ceil(bMaxX).toInt() + rad),
-                            maxPy = min(outH - 1 - rad, ceil(bMaxY).toInt() + rad)
+                            minPx = max(0, floor(bMinX).toInt() - rad),
+                            minPy = max(0, floor(bMinY).toInt() - rad),
+                            maxPx = min(outW - 1, ceil(bMaxX).toInt() + rad),
+                            maxPy = min(outH - 1, ceil(bMaxY).toInt() + rad)
                         )
                     )
                 }
@@ -1066,15 +1066,19 @@ object Camera3DEngine {
             val col = op.outlineColor
             for (py in op.minPy..op.maxPy) {
                 val rowOff = py * outW
+                val oyMin = max(-r, -py)
+                val oyMax = min(r, outH - 1 - py)
                 for (px in op.minPx..op.maxPx) {
                     val idx = rowOff + px
                     if (ownerBuf[idx] == tag) continue
                     var touchesObj = false
-                    var oy = -r
-                    while (oy <= r && !touchesObj) {
+                    val oxMin = max(-r, -px)
+                    val oxMax = min(r, outW - 1 - px)
+                    var oy = oyMin
+                    while (oy <= oyMax && !touchesObj) {
                         val nRow = (py + oy) * outW
-                        var ox = -r
-                        while (ox <= r) {
+                        var ox = oxMin
+                        while (ox <= oxMax) {
                             if (ox * ox + oy * oy <= r * r + 1 && ownerBuf[nRow + px + ox] == tag) {
                                 touchesObj = true
                                 break
@@ -1349,7 +1353,8 @@ object Camera3DEngine {
         background: CanvasBackgroundSettings = CanvasBackgroundSettings(),
         renderTransparentAsSky: Boolean = false,
         tickFloat: Float = frameIndex.toFloat(),
-        fps: Int = 12
+        fps: Int = 12,
+        project: com.example.model.AnimationProject? = null
     ) {
         val outW = targetBitmap.width.coerceAtLeast(1)
         val outH = targetBitmap.height.coerceAtLeast(1)
@@ -1385,6 +1390,16 @@ object Camera3DEngine {
                         targetWidth = projectWidth,
                         targetHeight = projectHeight
                     )
+                    if (project != null && project.symbolInstances.isNotEmpty()) {
+                        KodanimaGraphicsEngine.drawActiveSymbolsToCanvas(
+                            project = project,
+                            tickFloat = tickFloat,
+                            canvas = pc,
+                            targetWidth = projectWidth,
+                            targetHeight = projectHeight,
+                            allowOutOfBounds = false
+                        )
+                    }
                     targetCanvas.drawBitmap(projBmp, null, android.graphics.Rect(0, 0, outW, outH), paint)
                 } finally {
                     KodanimaBitmapPool.release(projBmp)
@@ -1395,7 +1410,9 @@ object Camera3DEngine {
                     targetBitmap = targetBitmap,
                     clearBitmap = true,
                     background = background,
-                    drawSkyWhenTransparent = renderTransparentAsSky
+                    drawSkyWhenTransparent = renderTransparentAsSky,
+                    project = project,
+                    tickFloat = tickFloat
                 )
             } else {
                 val projBmp = KodanimaBitmapPool.acquire(projectWidth, projectHeight, Bitmap.Config.ARGB_8888, Color.TRANSPARENT)
@@ -1405,7 +1422,9 @@ object Camera3DEngine {
                         targetBitmap = projBmp,
                         clearBitmap = true,
                         background = background,
-                        drawSkyWhenTransparent = renderTransparentAsSky
+                        drawSkyWhenTransparent = renderTransparentAsSky,
+                        project = project,
+                        tickFloat = tickFloat
                     )
                     targetCanvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
                     targetCanvas.drawBitmap(projBmp, null, android.graphics.Rect(0, 0, outW, outH), paint)
@@ -1566,6 +1585,19 @@ object Camera3DEngine {
                     viewportWidth = outW,
                     viewportHeight = outH
                 )
+                if (project != null && project.symbolInstances.isNotEmpty()) {
+                    KodanimaGraphicsEngine.drawActiveSymbolsToCanvas(
+                        project = project,
+                        tickFloat = tickFloat,
+                        canvas = targetCanvas,
+                        targetWidth = projectWidth,
+                        targetHeight = projectHeight,
+                        allowOutOfBounds = true,
+                        viewportMatrix = camMat,
+                        viewportWidth = outW,
+                        viewportHeight = outH
+                    )
+                }
             } else {
                 val layerBmp = KodanimaBitmapPool.acquire(projectWidth, projectHeight, Bitmap.Config.ARGB_8888, Color.TRANSPARENT)
                 val camera = scratch.camera
@@ -1644,6 +1676,37 @@ object Camera3DEngine {
                         KodanimaGraphicsEngine.applyLayerBlendMode(paint, layer.blendEffect)
                         targetCanvas.drawBitmap(layerBmp, camMatrix, paint)
                         paint.xfermode = null
+                    }
+
+                    // Active Symbols Composite Plane in 3D Camera Space
+                    if (project != null && project.symbolInstances.isNotEmpty()) {
+                        val sc = Canvas(layerBmp)
+                        sc.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+                        KodanimaGraphicsEngine.drawActiveSymbolsToCanvas(
+                            project = project,
+                            tickFloat = tickFloat,
+                            canvas = sc,
+                            targetWidth = projectWidth,
+                            targetHeight = projectHeight,
+                            allowOutOfBounds = false
+                        )
+                        val symZ = ((midLayer - allLayers.size) * kf.depthSeparation).coerceAtLeast(-minSafePlaneZ)
+                        camera.save()
+                        camera.setLocation(0f, 0f, camLocZ)
+                        camera.translate(0f, 0f, symZ)
+                        camera.rotateX(kf.pitchX)
+                        camera.rotateY(-kf.yawY)
+                        camera.getMatrix(camMatrix)
+                        camera.restore()
+                        camMatrix.preTranslate(-(cxProj + kf.x), -(cyProj + kf.y))
+                        if (abs(kf.rotationZ) > 0.05f) {
+                            camMatrix.postRotate(-kf.rotationZ)
+                        }
+                        camMatrix.postScale(fitScale * kf.zoom, fitScale * kf.zoom)
+                        camMatrix.postTranslate(cxOut, cyOut)
+                        paint.alpha = 255
+                        paint.xfermode = null
+                        targetCanvas.drawBitmap(layerBmp, camMatrix, paint)
                     }
                 } finally {
                     paint.alpha = 255

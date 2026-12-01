@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FilterNone
 import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.Gesture
@@ -298,6 +299,8 @@ fun ExtraToolsFloatingMenu(
     canvas3DRenderMode: Canvas3DBackgroundRenderMode = Canvas3DBackgroundRenderMode.STATIC_2D_CACHE,
     onToggleShow3DInCanvas: (() -> Unit)? = null,
     onSelectCanvas3DRenderMode: ((Canvas3DBackgroundRenderMode) -> Unit)? = null,
+    symbolCount: Int = 0,
+    onOpenSymbolLibrary: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     BoxWithConstraints(modifier = modifier) {
@@ -430,6 +433,18 @@ fun ExtraToolsFloatingMenu(
                         modifier = Modifier.testTag("extra_menu_quick_palette")
                     ) {
                         onToggleQuickPalette(); onDismiss()
+                    }
+                }
+                if (onOpenSymbolLibrary != null) {
+                    ExtraToolRow(
+                        icon = Icons.Default.Extension,
+                        label = if (symbolCount > 0) "Biblioteca de Símbolos ($symbolCount)" else "Biblioteca de Símbolos",
+                        isActive = false,
+                        textColor = textColor,
+                        accentColor = accentColor,
+                        modifier = Modifier.testTag("extra_menu_symbol_library_btn")
+                    ) {
+                        onOpenSymbolLibrary(); onDismiss()
                     }
                 }
                 if (onOpenCameraTimeline != null) {

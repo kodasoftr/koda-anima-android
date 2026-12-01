@@ -177,7 +177,12 @@ class UnifiedEngineAndNetworkTest {
 
             // Close stream cleanly after sync completes
             hostWriter.close()
+            while (!clientJob.isCompleted) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                kotlinx.coroutines.delay(5)
+            }
             clientJob.await()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
 
             assertEquals("Projeto Chunked Studio", syncedProjName)
             assertEquals(1, syncedStrokeCount)

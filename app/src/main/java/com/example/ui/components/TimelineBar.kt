@@ -3,9 +3,11 @@ package com.example.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -33,9 +35,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -81,6 +87,9 @@ import com.example.model.Frame
 import com.example.model.KodanimaTheme
 import com.example.model.Layer
 import com.example.model.SpecialMediaAsset
+import com.example.model.SymbolBehavior
+import com.example.model.SymbolPlayMode
+import com.example.model.TimelineSymbolInstance
 import com.example.ui.theme.NeonGreen
 import com.example.ui.theme.NeonPink
 import com.example.ui.theme.OrangeAccent
@@ -94,6 +103,7 @@ import kotlin.math.roundToInt
  * - Compact "Modificar tempo" mini-tray on frame tap -> grows/shrinks frame cell live & closes on apply.
  * - Audio Waveform ("gravetinhos") track directly synced underneath when an audio track is loaded.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TimelineBar(
     frames: List<Frame>,
@@ -129,6 +139,16 @@ fun TimelineBar(
     onMoveLayerCel: (layerIndex: Int, frameIndex: Int, targetTick: Int) -> Unit = { _, _, _ -> },
     onAddCelAtTick: (layerIndex: Int, tick: Int) -> Unit = { _, _ -> onAddFrame() },
     onSelectTick: ((Int) -> Unit)? = null,
+    selectedTimelineFrames: Set<Int> = emptySet(),
+    symbolInstances: List<TimelineSymbolInstance> = emptyList(),
+    selectedSymbolInstanceId: String? = null,
+    hasTimelineMultiSelection: Boolean = selectedTimelineFrames.isNotEmpty(),
+    onToggleFrameSelection: ((Int) -> Unit)? = null,
+    onOpenCreateSymbol: (() -> Unit)? = null,
+    onOpenSymbolLibrary: (() -> Unit)? = null,
+    onSelectSymbolInstance: ((String?) -> Unit)? = null,
+    onEnterSymbolEdit: ((String) -> Unit)? = null,
+    onResizeSymbolDuration: ((String, Int) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val scrollState = rememberScrollState()
@@ -161,6 +181,9 @@ fun TimelineBar(
     var liveDraggingHold by remember { mutableStateOf<Int?>(null) }
     var movingCel by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var liveMoveTick by remember { mutableStateOf<Int?>(null) }
+    var isMultiSelectMode by remember { mutableStateOf(false) }
+    var draggingSymbolId by remember { mutableStateOf<String?>(null) }
+    var liveSymbolDur by remember { mutableStateOf<Int?>(null) }
 
     val audioAsset = mediaAssets.firstOrNull { it.type == "audio" }
     val safeFps = max(1, fps)
@@ -512,8 +535,77 @@ fun TimelineBar(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
                 ) {
+                    if (onToggleFrameSelection != null) {
+                        val selActive = isMultiSelectMode || hasTimelineMultiSelection
+                        Box(
+                            modifier = Modifier
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selActive) Color(0xFFFFB300).copy(alpha = 0.24f) else bgColor.copy(alpha = 0.55f))
+                                .border(1.dp, if (selActive) Color(0xFFFFB300) else subtleBorder, RoundedCornerShape(8.dp))
+                                .clickable { isMultiSelectMode = !isMultiSelectMode }
+                                .padding(horizontal = 6.dp)
+                                .testTag("timeline_multiselect_toggle"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Icon(
+                                    if (selActive) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
+                                    contentDescription = "Selecionar quadros",
+                                    tint = if (selActive) Color(0xFFFFCA28) else textColor.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = if (selectedTimelineFrames.isNotEmpty()) "${selectedTimelineFrames.size}" else "Sel",
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selActive) Color(0xFFFFCA28) else textColor.copy(alpha = 0.75f)
+                                )
+                            }
+                        }
+                    }
+
+                    if (hasTimelineMultiSelection && onOpenCreateSymbol != null) {
+                        Box(
+                            modifier = Modifier
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(accentColor)
+                                .clickable { onOpenCreateSymbol() }
+                                .padding(horizontal = 8.dp)
+                                .testTag("mobile_create_symbol_btn"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Icon(Icons.Default.Extension, contentDescription = "Criar Símbolo", tint = onAccentColor, modifier = Modifier.size(14.dp))
+                                Text("Símbolo", fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, color = onAccentColor)
+                            }
+                        }
+                    }
+
+                    if (onOpenSymbolLibrary != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(bgColor.copy(alpha = 0.55f))
+                                .border(1.dp, subtleBorder, RoundedCornerShape(8.dp))
+                                .clickable { onOpenSymbolLibrary() }
+                                .testTag("mobile_symbol_library_btn"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.FolderSpecial,
+                                contentDescription = "Biblioteca de Símbolos",
+                                tint = accentColor,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+
                     val onionBg by animateColorAsState(
                         targetValue = if (onionSkinEnabled) NeonPink.copy(alpha = 0.25f) else bgColor.copy(alpha = 0.5f),
                         label = "onionSkinBg"
@@ -644,11 +736,11 @@ fun TimelineBar(
                 }
             }
 
-            // Scrollable Ruler + Independent Per-Layer Cel Tracks + Audio Waveform + Aligned Cyan Pinca
+            // Scrollable Ruler + Independent Per-Layer Cel Tracks + Symbol Track + Audio Waveform + Aligned Cyan Pinca
             val rowH = 30f
             val tracksBoxMaxH = 92f
             val tracksHeightDp = (effectiveLayers.size.coerceAtLeast(1) * rowH).coerceAtMost(tracksBoxMaxH)
-            val totalPinçaHeightDp = 20f + 2f + tracksHeightDp + if (audioAsset != null) 25f else 0f
+            val totalPinçaHeightDp = 20f + 2f + tracksHeightDp + (if (symbolInstances.isNotEmpty()) 27f else 0f) + if (audioAsset != null) 25f else 0f
 
             Row(
                 modifier = Modifier
@@ -717,6 +809,22 @@ fun TimelineBar(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                            }
+                        }
+                    }
+                    if (symbolInstances.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(24.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(accentColor.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Icon(Icons.Default.Extension, contentDescription = "Símbolos", tint = accentColor, modifier = Modifier.size(11.dp))
+                                Text("Símb.", fontSize = 8.sp, fontWeight = FontWeight.Bold, color = accentColor)
                             }
                         }
                     }
@@ -866,17 +974,20 @@ fun TimelineBar(
                                                 cel.startTick
                                             }
                                             val isTickCovered = currentTimelineTick in cel.startTick until cel.endTickExclusive
+                                            val isMultiSelFrame = cel.frameIndex in selectedTimelineFrames
                                             val isSelected = isActiveLayer && (cel.frameIndex == currentFrameIndex || isTickCovered)
                                             val strokeCount = cel.layer.strokes.size
                                             val cellWidthDp = (displayDur * dpPerTick - 2f).coerceAtLeast(24f).dp
                                             val borderColor = when {
                                                 isMovingThis -> NeonGreen
+                                                isMultiSelFrame -> Color(0xFFFFCA28)
                                                 isSelected -> accentColor
                                                 isTickCovered -> secondaryAccent.copy(alpha = 0.7f)
                                                 else -> subtleBorder
                                             }
                                             val cellBg = when {
                                                 isMovingThis -> NeonGreen.copy(alpha = 0.25f)
+                                                isMultiSelFrame -> Color(0xFFFFB300).copy(alpha = 0.28f)
                                                 isSelected -> accentColor.copy(alpha = 0.30f)
                                                 isTickCovered -> secondaryAccent.copy(alpha = 0.14f)
                                                 else -> panelColor.copy(alpha = 0.75f)
@@ -889,7 +1000,7 @@ fun TimelineBar(
                                                     .fillMaxHeight()
                                                     .clip(RoundedCornerShape(5.dp))
                                                     .background(cellBg)
-                                                    .border(if (isSelected || isMovingThis) 1.4.dp else 0.7.dp, borderColor, RoundedCornerShape(5.dp))
+                                                    .border(if (isSelected || isMovingThis || isMultiSelFrame) 1.5.dp else 0.7.dp, borderColor, RoundedCornerShape(5.dp))
                                                     .pointerInput(lIdx, cel.frameIndex, cel.startTick) {
                                                         var accum = 0f
                                                         val tickPx = with(density) { dpPerTick.dp.toPx() }.coerceAtLeast(1f)
@@ -920,14 +1031,18 @@ fun TimelineBar(
                                                         )
                                                     }
                                                     .clickable {
-                                                        onSelectLayerCel(lIdx, cel.frameIndex, cel.startTick)
-                                                        if (editingLayerIdx == lIdx && editingFrameIdx == cel.frameIndex && showTimingTray) {
-                                                            showTimingTray = false
+                                                        if (isMultiSelectMode && onToggleFrameSelection != null) {
+                                                            onToggleFrameSelection(cel.frameIndex)
                                                         } else {
-                                                            editingLayerIdx = lIdx
-                                                            editingFrameIdx = cel.frameIndex
-                                                            draftHold = cel.durationTicks
-                                                            showTimingTray = true
+                                                            onSelectLayerCel(lIdx, cel.frameIndex, cel.startTick)
+                                                            if (editingLayerIdx == lIdx && editingFrameIdx == cel.frameIndex && showTimingTray) {
+                                                                showTimingTray = false
+                                                            } else {
+                                                                editingLayerIdx = lIdx
+                                                                editingFrameIdx = cel.frameIndex
+                                                                draftHold = cel.durationTicks
+                                                                showTimingTray = true
+                                                            }
                                                         }
                                                     }
                                                     .then(
@@ -1016,6 +1131,137 @@ fun TimelineBar(
                                                             .background(if (isSelected) secondaryAccent else textColor.copy(alpha = 0.45f))
                                                     )
                                                 }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 2b. Dedicated Flash CS3 Symbol Instances Track Row (Spans, Badges, Diamonds, Stretch, Double-Tap Edit)
+                            if (symbolInstances.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(24.dp)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(accentColor.copy(alpha = 0.08f))
+                                ) {
+                                    symbolInstances.forEach { inst ->
+                                        val displayDur = if (draggingSymbolId == inst.id && liveSymbolDur != null) {
+                                            liveSymbolDur!!
+                                        } else inst.durationTicks.coerceAtLeast(1)
+                                        val isInstSelected = inst.id == selectedSymbolInstanceId
+                                        val spanWidthDp = (displayDur * dpPerTick - 2f).coerceAtLeast(30f).dp
+                                        val behBadge = if (inst.behavior == SymbolBehavior.MOVIE_CLIP) "MC" else "G"
+                                        val playShort = when {
+                                            inst.behavior == SymbolBehavior.MOVIE_CLIP -> "LOOP"
+                                            inst.playMode == SymbolPlayMode.LOOP -> "LOOP"
+                                            inst.playMode == SymbolPlayMode.PLAY_ONCE -> "1x"
+                                            else -> "1F"
+                                        }
+                                        val barAccent = if (inst.behavior == SymbolBehavior.MOVIE_CLIP) Color(0xFF00BFA5) else accentColor
+                                        Box(
+                                            modifier = Modifier
+                                                .offset(x = (inst.startTick * dpPerTick).dp)
+                                                .width(spanWidthDp)
+                                                .fillMaxHeight()
+                                                .clip(RoundedCornerShape(5.dp))
+                                                .background(
+                                                    if (isInstSelected) barAccent.copy(alpha = 0.34f)
+                                                    else barAccent.copy(alpha = 0.18f)
+                                                )
+                                                .border(
+                                                    width = if (isInstSelected) 1.5.dp else 0.8.dp,
+                                                    color = if (isInstSelected) barAccent else barAccent.copy(alpha = 0.6f),
+                                                    shape = RoundedCornerShape(5.dp)
+                                                )
+                                                .combinedClickable(
+                                                    onClick = { onSelectSymbolInstance?.invoke(inst.id) },
+                                                    onDoubleClick = { onEnterSymbolEdit?.invoke(inst.id) }
+                                                )
+                                                .testTag("mobile_symbol_span_${inst.id}")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .align(Alignment.CenterStart)
+                                                    .padding(start = 4.dp, end = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                            ) {
+                                                Text(
+                                                    text = "[$behBadge]",
+                                                    fontSize = 8.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = barAccent
+                                                )
+                                                Text(
+                                                    text = "${inst.name} • $playShort",
+                                                    fontSize = 8.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = textColor,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            // Keyframe diamonds along the symbol span
+                                            inst.keyframes.forEach { kf ->
+                                                val kfOffsetDp = ((kf.frameIndex.coerceIn(0, displayDur - 1) * dpPerTick) + 4f).dp
+                                                Text(
+                                                    text = "◆",
+                                                    fontSize = 7.sp,
+                                                    color = Color(0xFFFFCA28),
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomStart)
+                                                        .offset(x = kfOffsetDp, y = (-1).dp)
+                                                )
+                                            }
+                                            // Right-edge stretch handle for symbol instance duration
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.CenterEnd)
+                                                    .width(10.dp)
+                                                    .fillMaxHeight()
+                                                    .background(barAccent.copy(alpha = 0.35f))
+                                                    .pointerInput(inst.id, inst.durationTicks) {
+                                                        var accum = 0f
+                                                        val tickPx = with(density) { dpPerTick.dp.toPx() }.coerceAtLeast(1f)
+                                                        detectHorizontalDragGestures(
+                                                            onDragStart = {
+                                                                accum = 0f
+                                                                draggingSymbolId = inst.id
+                                                                liveSymbolDur = inst.durationTicks
+                                                            },
+                                                            onHorizontalDrag = { change, dragAmount ->
+                                                                change.consume()
+                                                                accum += dragAmount
+                                                                val delta = (accum / tickPx).roundToInt()
+                                                                liveSymbolDur = (inst.durationTicks + delta).coerceIn(1, 480)
+                                                            },
+                                                            onDragEnd = {
+                                                                val finalDur = liveSymbolDur ?: inst.durationTicks
+                                                                draggingSymbolId = null
+                                                                liveSymbolDur = null
+                                                                if (finalDur != inst.durationTicks) {
+                                                                    onResizeSymbolDuration?.invoke(inst.id, finalDur)
+                                                                }
+                                                            },
+                                                            onDragCancel = {
+                                                                draggingSymbolId = null
+                                                                liveSymbolDur = null
+                                                            }
+                                                        )
+                                                    }
+                                                    .testTag("mobile_symbol_stretch_${inst.id}"),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(2.dp)
+                                                        .height(10.dp)
+                                                        .clip(RoundedCornerShape(1.dp))
+                                                        .background(barAccent)
+                                                )
                                             }
                                         }
                                     }
