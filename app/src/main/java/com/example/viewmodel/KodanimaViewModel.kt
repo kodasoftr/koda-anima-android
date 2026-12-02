@@ -58,7 +58,10 @@ import com.example.engine.Batch3DImportResult
 import com.example.engine.Camera3DEngine
 import com.example.engine.Mesh3DImporter
 import com.example.engine.MultiplayerStudioEngine
+import com.example.engine.NativeRustBridge
 import com.example.engine.PreferencesStorageManager
+import com.example.model.I18nManager
+import com.example.model.RustPowerProfile
 import com.example.engine.ProjectCompressionManager
 import com.example.engine.SavedProjectEntry
 import com.example.engine.SelectionGeometryHelper
@@ -283,7 +286,9 @@ data class EditorUiState(
     val selectedSymbolInstanceId: String? = null,
     val symbolEditStack: List<SymbolEditBreadcrumb> = emptyList(),
     val isSymbolLibraryOpen: Boolean = false,
-    val isSymbolTransformMode: Boolean = false
+    val isSymbolTransformMode: Boolean = false,
+    val activeSymbolTrackIndex: Int = 0,
+    val rustOrchestratorStatusJson: String = ""
 ) {
     val hasTimelineMultiSelection: Boolean
         get() = selectedTimelineFrames.isNotEmpty() ||
@@ -980,10 +985,19 @@ class KodanimaViewModel : ViewModel() {
         multiplayerEngine.bindContext(ctx)
         ensureTransportHelpers(ctx)
 
-        val currentPrefs = if (isContextInitialized) {
+        val rawPrefs = if (isContextInitialized) {
             _uiState.value.preferences
         } else {
             PreferencesStorageManager.loadPreferences(ctx)
+        }
+        val currentPrefs = if (rawPrefs.appLanguage.isBlank()) {
+            val detected = I18nManager.detectSystemLanguageCode(java.util.Locale.getDefault())
+            val resolvedPrefs = rawPrefs.copy(appLanguage = detected)
+            PreferencesStorageManager.savePreferences(ctx, resolvedPrefs)
+            resolvedPrefs
+        } else {
+            NativeRustBridge.resolveLocale(rawPrefs.appLanguage)
+            rawPrefs
         }
 
         val entries = ProjectCompressionManager.listAllSavedProjects(ctx, currentPrefs.customProjectsDirectory)
@@ -999,6 +1013,11 @@ class KodanimaViewModel : ViewModel() {
             return
         }
         isContextInitialized = true
+
+        NativeRustBridge.setPowerProfile(currentPrefs.rustPowerProfile.id)
+        NativeRustBridge.setRustModuleEnabled("lan_server", currentPrefs.isMultiplayerEnabled)
+        NativeRustBridge.setActiveColor(_uiState.value.currentColor)
+        val initialOrchestratorJson = NativeRustBridge.getOrchestratorStatusJson()
 
         val loadedAccount = PreferencesStorageManager.loadUserAccount(ctx)
         multiplayerEngine.updateLocalUser(loadedAccount)
@@ -1024,7 +1043,8 @@ class KodanimaViewModel : ViewModel() {
                 nativeBrushPresets = effectiveNativePresets,
                 activeBrushPreset = activePresetNow,
                 brushSize = activePresetNow.defaultSize,
-                brushOpacity = activePresetNow.defaultOpacity
+                brushOpacity = activePresetNow.defaultOpacity,
+                rustOrchestratorStatusJson = initialOrchestratorJson
             )
         }
 
@@ -1342,7 +1362,49 @@ class KodanimaViewModel : ViewModel() {
     }
 
     fun setLowPowerMode(enabled: Boolean) {
-        updatePreferences { it.copy(lowPowerMode = enabled) }
+        val nextProfile = if (enabled) RustPowerProfile.ECO else RustPowerProfile.NORMAL
+        val statusJson = NativeRustBridge.setPowerProfile(nextProfile.id)
+        updatePreferences { it.copy(lowPowerMode = enabled, rustPowerProfile = nextProfile) }
+        _uiState.update { it.copy(rustOrchestratorStatusJson = statusJson) }
+    }
+
+    fun setRustPowerProfile(profile: RustPowerProfile) {
+        val statusJson = NativeRustBridge.setPowerProfile(profile.id)
+        updatePreferences {
+            it.copy(
+                rustPowerProfile = profile,
+                lowPowerMode = (profile == RustPowerProfile.ECO)
+            )
+        }
+        _uiState.update { it.copy(rustOrchestratorStatusJson = statusJson) }
+    }
+
+    fun setRustModuleEnabled(moduleId: String, enabled: Boolean) {
+        if (moduleId.equals("lan_server", ignoreCase = true)) {
+            setMultiplayerEnabled(enabled)
+            return
+        }
+        val statusJson = NativeRustBridge.setRustModuleEnabled(moduleId, enabled)
+        _uiState.update { it.copy(rustOrchestratorStatusJson = statusJson) }
+    }
+
+    fun setThermalStateForRust(thermalCode: String) {
+        val statusJson = NativeRustBridge.setThermalState(thermalCode)
+        _uiState.update { it.copy(rustOrchestratorStatusJson = statusJson) }
+    }
+
+    fun notifyStylusPenUp() {
+        NativeRustBridge.notifyPenUp()
+        _uiState.update { it.copy(rustOrchestratorStatusJson = NativeRustBridge.getOrchestratorStatusJson()) }
+    }
+
+    fun refreshRustOrchestratorStatus() {
+        _uiState.update { it.copy(rustOrchestratorStatusJson = NativeRustBridge.getOrchestratorStatusJson()) }
+    }
+
+    fun setAppLanguage(langCode: String) {
+        val resolved = NativeRustBridge.resolveLocale(langCode)
+        updatePreferences { it.copy(appLanguage = resolved) }
     }
 
     fun setAutoCompressOnClose(enabled: Boolean) {
@@ -1520,7 +1582,7 @@ class KodanimaViewModel : ViewModel() {
                 _uiState.update {
                     it.copy(
                         importedKritaBrushes = updatedList,
-                        statusMessage = "Nenhum brush .kpp, .gbr ou .bundle válido encontrado neste arquivo."
+                        statusMessage = "Nenhum brush .kpp, .gbr, .gih, .abr, .pat ou .bundle válido encontrado neste arquivo."
                     )
                 }
             }
@@ -1627,7 +1689,8 @@ class KodanimaViewModel : ViewModel() {
                 selectedTimelineCellKeys = emptySet(),
                 isCreateSymbolDialogOpen = false,
                 isSymbolLibraryOpen = false,
-                isSymbolTransformMode = false
+                isSymbolTransformMode = false,
+                activeSymbolTrackIndex = 0
             )
         }
         updateUndoRedoAvailability()
@@ -1670,7 +1733,8 @@ class KodanimaViewModel : ViewModel() {
                 selectedTimelineCellKeys = emptySet(),
                 isCreateSymbolDialogOpen = false,
                 isSymbolLibraryOpen = false,
-                isSymbolTransformMode = false
+                isSymbolTransformMode = false,
+                activeSymbolTrackIndex = 0
             )
         }
         updateUndoRedoAvailability()
@@ -1729,7 +1793,8 @@ class KodanimaViewModel : ViewModel() {
                 selectedTimelineCellKeys = emptySet(),
                 isCreateSymbolDialogOpen = false,
                 isSymbolLibraryOpen = false,
-                isSymbolTransformMode = false
+                isSymbolTransformMode = false,
+                activeSymbolTrackIndex = 0
             )
         }
         updateUndoRedoAvailability()
@@ -1837,6 +1902,7 @@ class KodanimaViewModel : ViewModel() {
                 savedProjectEntries = entries ?: state.savedProjectEntries,
                 currentFrameIndex = 0,
                 activeLayerIndex = 0,
+                activeSymbolTrackIndex = 0,
                 activeLocalLayerIndex = 0,
                 activeTargetIsFrameLocalLayer = false,
                 isFrameLayersPanelOpen = false,
@@ -1974,6 +2040,7 @@ class KodanimaViewModel : ViewModel() {
     }
 
     fun setColor(color: Long, recordToRecents: Boolean = true) {
+        NativeRustBridge.setActiveColor(color)
         _uiState.update { state ->
             val updatedRecents = if (recordToRecents && !state.recentColors.contains(color)) {
                 listOf(color) + state.recentColors.take(7)
@@ -1981,6 +2048,32 @@ class KodanimaViewModel : ViewModel() {
                 state.recentColors
             }
             state.copy(currentColor = color, recentColors = updatedRecents)
+        }
+    }
+
+    fun applyColorFromColorWheel(color: Long) {
+        NativeRustBridge.setActiveColor(color)
+        _uiState.update { state ->
+            val updatedRecents = (listOf(color) + state.recentColors.filter { it != color }).take(8)
+            val shouldReturnPalette = state.activeDialog == EditorDialog.COLOR_PICKER && state.pendingReturnToPaletteTray
+            val updatedPrefs = if (shouldReturnPalette && state.selectedPaletteSlotIndex in state.preferences.colorPalette.swatches.indices) {
+                val nextSwatches = state.preferences.colorPalette.swatches.toMutableList()
+                nextSwatches[state.selectedPaletteSlotIndex] = color
+                val nextCfg = state.preferences.colorPalette.copy(swatches = nextSwatches)
+                val np = state.preferences.copy(colorPalette = nextCfg)
+                appContext?.let { ctx -> PreferencesStorageManager.savePreferences(ctx, np) }
+                np
+            } else {
+                state.preferences
+            }
+            state.copy(
+                currentColor = color,
+                recentColors = updatedRecents,
+                preferences = updatedPrefs,
+                activeDialog = EditorDialog.NONE,
+                isPaletteTrayOpen = if (shouldReturnPalette) true else state.isPaletteTrayOpen,
+                pendingReturnToPaletteTray = if (shouldReturnPalette) false else state.pendingReturnToPaletteTray
+            )
         }
     }
 
@@ -2121,7 +2214,10 @@ class KodanimaViewModel : ViewModel() {
             ShortcutAction.NEXT_FRAME -> nextFrame()
             ShortcutAction.TOGGLE_ONION_SKIN -> toggleOnionSkin()
             ShortcutAction.ADD_FRAME -> addFrame()
-            ShortcutAction.CLEAR_FRAME -> clearCurrentFrame()
+            ShortcutAction.CLEAR_FRAME -> {
+                if (_uiState.value.activeSelection.isActive) deleteSelection()
+                else clearCurrentFrame()
+            }
             ShortcutAction.UNDO -> undo()
             ShortcutAction.REDO -> redo()
             ShortcutAction.SAVE_PROJECT -> saveCurrentProject(context)
@@ -2405,6 +2501,10 @@ class KodanimaViewModel : ViewModel() {
 
         // Handle DELETE alias for FORWARD_DEL when user didn't remap CLEAR_FRAME away from Delete
         if (event.keyCode == KeyEvent.KEYCODE_DEL) {
+            if (_uiState.value.activeSelection.isActive) {
+                deleteSelection()
+                return true
+            }
             val clearBinding = bindings[ShortcutAction.CLEAR_FRAME]
             if (clearBinding != null &&
                 clearBinding.keyCode == KeyEvent.KEYCODE_FORWARD_DEL &&
@@ -2521,14 +2621,15 @@ class KodanimaViewModel : ViewModel() {
                 fallbackActiveLocalIdx = s.activeLocalLayerIndex,
                 fallbackIsLocal = s.activeTargetIsFrameLocalLayer
             )
+            val targetChanged = nextFrame != s.currentFrameIndex
             s.copy(
                 currentTimelineTick = safeTick,
                 currentFrameIndex = nextFrame,
                 activeScrubTimeMs = null,
                 playbackTimeMs = null,
-                bezierNodes = if (nextFrame != s.currentFrameIndex) emptyList() else s.bezierNodes,
-                isBezierClosed = if (nextFrame != s.currentFrameIndex) false else s.isBezierClosed,
-                activeSelection = if (nextFrame != s.currentFrameIndex) SelectionRegion(isActive = false) else s.activeSelection,
+                bezierNodes = if (targetChanged) emptyList() else s.bezierNodes,
+                isBezierClosed = if (targetChanged) false else s.isBezierClosed,
+                activeSelection = if (targetChanged) SelectionRegion(isActive = false) else s.activeSelection,
                 activeLocalLayerIndex = nextLocalIdx,
                 activeTargetIsFrameLocalLayer = nextIsLocal,
                 project = s.project.copy(lastActiveFrameIndex = nextFrame, updatedAt = System.currentTimeMillis())
@@ -2553,6 +2654,7 @@ class KodanimaViewModel : ViewModel() {
         val targetTick = tick ?: TimelineTrackEngine.computeCelStartTick(state.project, safeLayer, safeFrame)
         perFrameLocalTarget[f.id] = false to 0
         _uiState.update { s ->
+            val targetChanged = safeFrame != s.currentFrameIndex || safeLayer != s.activeLayerIndex || s.activeTargetIsFrameLocalLayer
             if (safeFrame != s.currentFrameIndex) {
                 saveCurrentFrameTargetPreference(s)
             }
@@ -2565,7 +2667,7 @@ class KodanimaViewModel : ViewModel() {
                 playbackTimeMs = null,
                 bezierNodes = if (safeFrame != s.currentFrameIndex) emptyList() else s.bezierNodes,
                 isBezierClosed = if (safeFrame != s.currentFrameIndex) false else s.isBezierClosed,
-                activeSelection = if (safeFrame != s.currentFrameIndex) SelectionRegion(isActive = false) else s.activeSelection,
+                activeSelection = if (targetChanged) SelectionRegion(isActive = false) else s.activeSelection,
                 project = s.project.copy(lastActiveFrameIndex = safeFrame, updatedAt = System.currentTimeMillis())
             )
         }
@@ -2623,6 +2725,7 @@ class KodanimaViewModel : ViewModel() {
                 tick = tick
             )
             val safeLayer = layerIndex.coerceIn(0, (updatedProj.frames[celFrameIdx].layers.size - 1).coerceAtLeast(0))
+            val targetChanged = celFrameIdx != state.currentFrameIndex || safeLayer != state.activeLayerIndex || state.activeTargetIsFrameLocalLayer
             multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
             state.copy(
                 project = updatedProj,
@@ -2631,7 +2734,8 @@ class KodanimaViewModel : ViewModel() {
                 currentFrameIndex = celFrameIdx,
                 currentTimelineTick = tick.coerceAtLeast(0),
                 activeScrubTimeMs = null,
-                playbackTimeMs = null
+                playbackTimeMs = null,
+                activeSelection = if (targetChanged) SelectionRegion(isActive = false) else state.activeSelection
             )
         }
         updateUndoRedoAvailability()
@@ -2969,35 +3073,70 @@ class KodanimaViewModel : ViewModel() {
         }
     }
 
+    private fun resolveActiveTargetFrameIndex(state: EditorUiState): Int {
+        val frames = state.project.frames
+        if (frames.isEmpty()) return 0
+        val fallback = state.currentFrameIndex.coerceIn(0, frames.lastIndex)
+        if (state.activeTargetIsFrameLocalLayer && frames[fallback].localLayers.isNotEmpty()) {
+            return fallback
+        }
+        val resolved = TimelineTrackEngine.resolveCelAtTick(
+            state.project,
+            state.activeLayerIndex,
+            state.currentTimelineTick
+        )?.frameIndex
+        return (resolved ?: fallback).coerceIn(0, frames.lastIndex)
+    }
+
     fun performMagicWand(x: Float, y: Float) {
         val state = _uiState.value
         val proj = state.project
-        val currFrame = proj.frames.getOrNull(state.currentFrameIndex) ?: return
-        val useLocal = state.activeTargetIsFrameLocalLayer && currFrame.localLayers.isNotEmpty()
+        if (proj.frames.isEmpty()) return
+        val targetFrameIdx = resolveActiveTargetFrameIndex(state)
+        val currFrame = proj.frames.getOrNull(targetFrameIdx) ?: return
+        val useLocal = isUsingLocalLayer(state, currFrame)
         val targetList = if (useLocal) currFrame.localLayers else currFrame.layers
-        val validLayerIdx = state.let {
-            val raw = if (useLocal) it.activeLocalLayerIndex else it.activeLayerIndex
-            raw.coerceIn(0, targetList.lastIndex)
-        }
-        val layerStrokes = targetList.getOrNull(validLayerIdx)?.strokes ?: emptyList()
+        if (targetList.isEmpty()) return
+        val validLayerIdx = (if (useLocal) state.activeLocalLayerIndex else state.activeLayerIndex)
+            .coerceIn(0, targetList.lastIndex)
+        val targetLayer = targetList[validLayerIdx]
+        val layerStrokes = targetLayer.strokes
+
+        // Render ONLY the active editing layer (never Onion Skin, Symbols, or other layers)
+        val isolatedLayerFrame = Frame(
+            id = currFrame.id,
+            layers = listOf(
+                targetLayer.copy(
+                    isVisible = true,
+                    opacity = if (targetLayer.opacity <= 0f) 1f else targetLayer.opacity
+                )
+            )
+        )
 
         viewModelScope.launch {
-            val wandResult = withContext(KodanimaDispatchers.backgroundRender) {
-                var bmp: Bitmap? = null
-                try {
-                    bmp = KodanimaGraphicsEngine.renderFrameToBitmap(
-                        currFrame,
-                        proj.resolution.width,
-                        proj.resolution.height,
-                        android.graphics.Color.WHITE
-                    )
-                    val px = x.toInt().coerceIn(0, bmp.width - 1)
-                    val py = y.toInt().coerceIn(0, bmp.height - 1)
-                    KodanimaGraphicsEngine.createMagicWandRegion(bmp, px, py, tolerance = 24)
-                } finally {
-                    KodanimaBitmapPool.release(bmp)
+            val wandResult = try {
+                withContext(KodanimaDispatchers.backgroundRender) {
+                    var bmp: Bitmap? = null
+                    try {
+                        bmp = KodanimaGraphicsEngine.renderFrameToBitmap(
+                            isolatedLayerFrame,
+                            proj.resolution.width.coerceAtLeast(1),
+                            proj.resolution.height.coerceAtLeast(1),
+                            android.graphics.Color.WHITE
+                        )
+                        val px = x.toInt().coerceIn(0, (bmp.width - 1).coerceAtLeast(0))
+                        val py = y.toInt().coerceIn(0, (bmp.height - 1).coerceAtLeast(0))
+                        KodanimaGraphicsEngine.createMagicWandRegion(bmp, px, py, tolerance = 24)
+                    } finally {
+                        KodanimaBitmapPool.release(bmp)
+                    }
                 }
+            } catch (_: Throwable) {
+                clearSelection()
+                return@launch
             }
+            val latest = _uiState.value
+            if (resolveActiveTargetFrameIndex(latest) != targetFrameIdx) return@launch
             if (wandResult.boundary.size < 3) {
                 clearSelection()
                 return@launch
@@ -3033,7 +3172,8 @@ class KodanimaViewModel : ViewModel() {
         val maxY = closed.maxOf { it.y }
 
         val state = _uiState.value
-        val currFrame = state.project.frames.getOrNull(state.currentFrameIndex)
+        val frameIdx = resolveActiveTargetFrameIndex(state)
+        val currFrame = state.project.frames.getOrNull(frameIdx)
         val useLocal = currFrame != null && state.activeTargetIsFrameLocalLayer && currFrame.localLayers.isNotEmpty()
         val targetList = if (useLocal) currFrame!!.localLayers else (currFrame?.layers ?: emptyList())
         val validLayerIdx = if (targetList.isNotEmpty()) {
@@ -3042,7 +3182,7 @@ class KodanimaViewModel : ViewModel() {
         } else 0
         val strokes = targetList.getOrNull(validLayerIdx)?.strokes ?: emptyList()
 
-        // Split strokes cleanly along polygon intersections so only segments INSIDE are captured
+        // Split strokes cleanly along polygon intersections so only segments INSIDE the active layer/cel are captured
         val split = SelectionGeometryHelper.splitStrokesByPolygon(strokes, closed)
 
         _uiState.update {
@@ -3067,9 +3207,11 @@ class KodanimaViewModel : ViewModel() {
         val state = _uiState.value
         val sel = state.activeSelection
         if (!sel.isActive || sel.points.size < 3) return
-        val currFrame = state.project.frames.getOrNull(state.currentFrameIndex) ?: return
+        val frameIdx = resolveActiveTargetFrameIndex(state)
+        val currFrame = state.project.frames.getOrNull(frameIdx) ?: return
         val useLocal = isUsingLocalLayer(state, currFrame)
         val targetList = if (useLocal) currFrame.localLayers else currFrame.layers
+        if (targetList.isEmpty()) return
         val validLayerIdx = (if (useLocal) state.activeLocalLayerIndex else state.activeLayerIndex)
             .coerceIn(0, targetList.lastIndex)
         val strokes = targetList.getOrNull(validLayerIdx)?.strokes ?: emptyList()
@@ -3117,7 +3259,8 @@ class KodanimaViewModel : ViewModel() {
         val sel = state.activeSelection
         if (!sel.isActive || sel.points.size < 3) return sel
         if (sel.capturedStrokes.isNotEmpty() || sel.hiddenSourceStrokeIds.isNotEmpty()) return sel
-        val currFrame = state.project.frames.getOrNull(state.currentFrameIndex) ?: return sel
+        val frameIdx = resolveActiveTargetFrameIndex(state)
+        val currFrame = state.project.frames.getOrNull(frameIdx) ?: return sel
         val useLocal = isUsingLocalLayer(state, currFrame)
         val targetList = if (useLocal) currFrame.localLayers else currFrame.layers
         if (targetList.isEmpty()) return sel
@@ -3215,9 +3358,11 @@ class KodanimaViewModel : ViewModel() {
     fun pasteSelection() {
         if (clipboardStrokes.isEmpty()) return
         val stateBefore = _uiState.value
-        val frameIdx = stateBefore.currentFrameIndex
+        val frameIdx = resolveActiveTargetFrameIndex(stateBefore)
         val currFrameBefore = stateBefore.project.frames.getOrNull(frameIdx) ?: return
         val useLocal = isUsingLocalLayer(stateBefore, currFrameBefore)
+        val targetListBefore = if (useLocal) currFrameBefore.localLayers else currFrameBefore.layers
+        if (targetListBefore.isEmpty()) return
         val myId = stateBefore.userAccount.id
         val pasted = clipboardStrokes.map { stroke ->
             SelectionGeometryHelper.withRecomputedBounds(
@@ -3231,7 +3376,7 @@ class KodanimaViewModel : ViewModel() {
         }
         var appliedLayerIdx = 0
         _uiState.update { state ->
-            val currFrame = state.project.frames.getOrNull(state.currentFrameIndex) ?: return@update state
+            val currFrame = state.project.frames.getOrNull(frameIdx) ?: return@update state
             val updatedFrame = if (useLocal && currFrame.localLayers.isNotEmpty()) {
                 val validIdx = state.activeLocalLayerIndex.coerceIn(0, currFrame.localLayers.lastIndex)
                 appliedLayerIdx = validIdx
@@ -3239,16 +3384,16 @@ class KodanimaViewModel : ViewModel() {
                 val updatedLayers = currFrame.localLayers.toMutableList()
                 updatedLayers[validIdx] = currLayer.copy(strokes = currLayer.strokes + pasted)
                 currFrame.copy(localLayers = updatedLayers)
-            } else {
+            } else if (currFrame.layers.isNotEmpty()) {
                 val validIdx = state.activeLayerIndex.coerceIn(0, currFrame.layers.lastIndex)
                 appliedLayerIdx = validIdx
                 val currLayer = currFrame.layers[validIdx]
                 val updatedLayers = currFrame.layers.toMutableList()
                 updatedLayers[validIdx] = currLayer.copy(strokes = currLayer.strokes + pasted)
                 currFrame.copy(layers = updatedLayers)
-            }
+            } else return@update state
             val updatedFrames = state.project.frames.toMutableList()
-            updatedFrames[state.currentFrameIndex] = updatedFrame
+            updatedFrames[frameIdx] = updatedFrame
 
             val minX = pasted.flatMap { it.points }.minOfOrNull { it.x } ?: 0f
             val minY = pasted.flatMap { it.points }.minOfOrNull { it.y } ?: 0f
@@ -3292,10 +3437,14 @@ class KodanimaViewModel : ViewModel() {
         val stateBefore = _uiState.value
         val sel = ensureSelectionCaptured(stateBefore)
         if (!sel.isActive) return
-        val frameIdx = stateBefore.currentFrameIndex
+        val frameIdx = resolveActiveTargetFrameIndex(stateBefore)
         val currFrame = stateBefore.project.frames.getOrNull(frameIdx) ?: return
         val useLocal = isUsingLocalLayer(stateBefore, currFrame)
         val targetList = if (useLocal) currFrame.localLayers else currFrame.layers
+        if (targetList.isEmpty()) {
+            clearSelection()
+            return
+        }
         val validLayerIdx = (if (useLocal) stateBefore.activeLocalLayerIndex else stateBefore.activeLayerIndex)
             .coerceIn(0, targetList.lastIndex)
         val currLayer = targetList[validLayerIdx]
@@ -3317,7 +3466,7 @@ class KodanimaViewModel : ViewModel() {
             pushUndoOp(CanvasOp.ReplaceStrokes(myId, currFrame.id, validLayerIdx, removedList, outsideKeep, isLocalLayer = useLocal))
         }
         _uiState.update { state ->
-            val f = state.project.frames.getOrNull(state.currentFrameIndex) ?: return@update state
+            val f = state.project.frames.getOrNull(frameIdx) ?: return@update state
             val updatedFrame = if (useLocal && f.localLayers.isNotEmpty()) {
                 val validLocal = validLayerIdx.coerceIn(0, f.localLayers.lastIndex)
                 val l = f.localLayers[validLocal]
@@ -3325,16 +3474,16 @@ class KodanimaViewModel : ViewModel() {
                 val updatedLayers = f.localLayers.toMutableList()
                 updatedLayers[validLocal] = l.copy(strokes = remainingStrokes)
                 f.copy(localLayers = updatedLayers)
-            } else {
+            } else if (f.layers.isNotEmpty()) {
                 val validMain = validLayerIdx.coerceIn(0, f.layers.lastIndex)
                 val l = f.layers[validMain]
                 val remainingStrokes = l.strokes.filter { it.id !in removeIds } + outsideKeep
                 val updatedLayers = f.layers.toMutableList()
                 updatedLayers[validMain] = l.copy(strokes = remainingStrokes)
                 f.copy(layers = updatedLayers)
-            }
+            } else return@update state
             val updatedFrames = state.project.frames.toMutableList()
-            updatedFrames[state.currentFrameIndex] = updatedFrame
+            updatedFrames[frameIdx] = updatedFrame
             val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
             multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
             state.copy(
@@ -3355,10 +3504,11 @@ class KodanimaViewModel : ViewModel() {
         val stateBefore = _uiState.value
         val sel = stateBefore.activeSelection
         if (!sel.isActive || sel.points.size < 3) return
-        val frameIdx = stateBefore.currentFrameIndex
+        val frameIdx = resolveActiveTargetFrameIndex(stateBefore)
         val currFrame = stateBefore.project.frames.getOrNull(frameIdx) ?: return
         val useLocal = isUsingLocalLayer(stateBefore, currFrame)
         val targetList = if (useLocal) currFrame.localLayers else currFrame.layers
+        if (targetList.isEmpty()) return
         val validLayerIdx = (if (useLocal) stateBefore.activeLocalLayerIndex else stateBefore.activeLayerIndex)
             .coerceIn(0, targetList.lastIndex)
         val myId = stateBefore.userAccount.id
@@ -3396,22 +3546,22 @@ class KodanimaViewModel : ViewModel() {
         }
         pushUndoOp(CanvasOp.AddStroke(myId, currFrame.id, validLayerIdx, fillStroke, isLocalLayer = useLocal))
         _uiState.update { state ->
-            val f = state.project.frames.getOrNull(state.currentFrameIndex) ?: return@update state
+            val f = state.project.frames.getOrNull(frameIdx) ?: return@update state
             val updatedFrame = if (useLocal && f.localLayers.isNotEmpty()) {
                 val validLocal = validLayerIdx.coerceIn(0, f.localLayers.lastIndex)
                 val l = f.localLayers[validLocal]
                 val updatedLayers = f.localLayers.toMutableList()
                 updatedLayers[validLocal] = l.copy(strokes = l.strokes + fillStroke)
                 f.copy(localLayers = updatedLayers)
-            } else {
+            } else if (f.layers.isNotEmpty()) {
                 val validMain = validLayerIdx.coerceIn(0, f.layers.lastIndex)
                 val l = f.layers[validMain]
                 val updatedLayers = f.layers.toMutableList()
                 updatedLayers[validMain] = l.copy(strokes = l.strokes + fillStroke)
                 f.copy(layers = updatedLayers)
-            }
+            } else return@update state
             val updatedFrames = state.project.frames.toMutableList()
-            updatedFrames[state.currentFrameIndex] = updatedFrame
+            updatedFrames[frameIdx] = updatedFrame
             val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
             multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
             state.copy(
@@ -3469,10 +3619,11 @@ class KodanimaViewModel : ViewModel() {
         val sel = stateBefore.activeSelection
         if (!sel.isActive) return
         if (sel.offsetX != 0f || sel.offsetY != 0f || sel.scaleX != 1f || sel.scaleY != 1f || sel.rotationDegrees != 0f) {
-            val frameIdx = stateBefore.currentFrameIndex
+            val frameIdx = resolveActiveTargetFrameIndex(stateBefore)
             val currFrame = stateBefore.project.frames.getOrNull(frameIdx) ?: return
             val useLocal = isUsingLocalLayer(stateBefore, currFrame)
             val targetList = if (useLocal) currFrame.localLayers else currFrame.layers
+            if (targetList.isEmpty()) return
             val validLayerIdx = (if (useLocal) stateBefore.activeLocalLayerIndex else stateBefore.activeLayerIndex)
                 .coerceIn(0, targetList.lastIndex)
             val currLayer = targetList[validLayerIdx]
@@ -3493,7 +3644,7 @@ class KodanimaViewModel : ViewModel() {
             }
 
             _uiState.update { state ->
-                val f = state.project.frames.getOrNull(state.currentFrameIndex) ?: return@update state
+                val f = state.project.frames.getOrNull(frameIdx) ?: return@update state
                 val updatedFrame = if (useLocal && f.localLayers.isNotEmpty()) {
                     val validLocal = validLayerIdx.coerceIn(0, f.localLayers.lastIndex)
                     val l = f.localLayers[validLocal]
@@ -3501,16 +3652,16 @@ class KodanimaViewModel : ViewModel() {
                     val updatedLayers = f.localLayers.toMutableList()
                     updatedLayers[validLocal] = l.copy(strokes = otherStrokes + replacementStrokes)
                     f.copy(localLayers = updatedLayers)
-                } else {
+                } else if (f.layers.isNotEmpty()) {
                     val validMain = validLayerIdx.coerceIn(0, f.layers.lastIndex)
                     val l = f.layers[validMain]
                     val otherStrokes = l.strokes.filter { it.id !in targetOldIds }
                     val updatedLayers = f.layers.toMutableList()
                     updatedLayers[validMain] = l.copy(strokes = otherStrokes + replacementStrokes)
                     f.copy(layers = updatedLayers)
-                }
+                } else return@update state
                 val updatedFrames = state.project.frames.toMutableList()
-                updatedFrames[state.currentFrameIndex] = updatedFrame
+                updatedFrames[frameIdx] = updatedFrame
                 val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
                 multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
                 state.copy(
@@ -3697,16 +3848,18 @@ class KodanimaViewModel : ViewModel() {
 
     fun addStrokeToCurrentLayer(stroke: DrawingStroke) {
         val initial = _uiState.value
-        val initFrame = initial.project.frames.getOrNull(initial.currentFrameIndex) ?: return
+        val initFrameIdx = resolveActiveTargetFrameIndex(initial)
+        val initFrame = initial.project.frames.getOrNull(initFrameIdx) ?: return
         val useLocalInit = isUsingLocalLayer(initial, initFrame)
         if (!useLocalInit && TimelineTrackEngine.resolveCelAtTick(initial.project, initial.activeLayerIndex, initial.currentTimelineTick) == null) {
             activateOrAddCelOnLayerAtTick(initial.activeLayerIndex, initial.currentTimelineTick)
         }
         val stateBefore = _uiState.value
-        val frameIndex = stateBefore.currentFrameIndex
+        val frameIndex = resolveActiveTargetFrameIndex(stateBefore)
         val currFrame = stateBefore.project.frames.getOrNull(frameIndex) ?: return
         val useLocal = isUsingLocalLayer(stateBefore, currFrame)
         val targetList = if (useLocal) currFrame.localLayers else currFrame.layers
+        if (targetList.isEmpty()) return
         val validLayerIndex = (if (useLocal) stateBefore.activeLocalLayerIndex else stateBefore.activeLayerIndex)
             .coerceIn(0, targetList.lastIndex)
         addStrokeToSpecificLayer(stroke, frameIndex, validLayerIndex, useLocal)
@@ -3858,14 +4011,16 @@ class KodanimaViewModel : ViewModel() {
                 isLocalLayer = useLocal
             )
         }
+        NativeRustBridge.notifyPenUp()
     }
 
     fun clearActiveLayer() {
         val stateBefore = _uiState.value
-        val frameIdx = stateBefore.currentFrameIndex
+        val frameIdx = resolveActiveTargetFrameIndex(stateBefore)
         val currFrameBefore = stateBefore.project.frames.getOrNull(frameIdx) ?: return
         val useLocal = isUsingLocalLayer(stateBefore, currFrameBefore)
         val targetList = if (useLocal) currFrameBefore.localLayers else currFrameBefore.layers
+        if (targetList.isEmpty()) return
         val validLayerIdx = (if (useLocal) stateBefore.activeLocalLayerIndex else stateBefore.activeLayerIndex)
             .coerceIn(0, targetList.lastIndex)
         val currLayer = targetList[validLayerIdx]
@@ -3874,23 +4029,29 @@ class KodanimaViewModel : ViewModel() {
         val myId = stateBefore.userAccount.id
         pushUndoOp(CanvasOp.RemoveStrokes(myId, currFrameBefore.id, validLayerIdx, removedList, isLocalLayer = useLocal))
         _uiState.update { state ->
-            val f = state.project.frames[frameIdx]
+            val f = state.project.frames.getOrNull(frameIdx) ?: return@update state
             val updatedFrame = if (useLocal && f.localLayers.isNotEmpty()) {
-                val l = f.localLayers[validLayerIdx]
+                val safeLocal = validLayerIdx.coerceIn(0, f.localLayers.lastIndex)
+                val l = f.localLayers[safeLocal]
                 val updatedLayers = f.localLayers.toMutableList()
-                updatedLayers[validLayerIdx] = l.copy(strokes = emptyList())
+                updatedLayers[safeLocal] = l.copy(strokes = emptyList())
                 f.copy(localLayers = updatedLayers)
-            } else {
-                val l = f.layers[validLayerIdx]
+            } else if (f.layers.isNotEmpty()) {
+                val safeMain = validLayerIdx.coerceIn(0, f.layers.lastIndex)
+                val l = f.layers[safeMain]
                 val updatedLayers = f.layers.toMutableList()
-                updatedLayers[validLayerIdx] = l.copy(strokes = emptyList())
+                updatedLayers[safeMain] = l.copy(strokes = emptyList())
                 f.copy(layers = updatedLayers)
-            }
+            } else return@update state
             val updatedFrames = state.project.frames.toMutableList()
             updatedFrames[frameIdx] = updatedFrame
             val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
             multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
-            state.copy(project = updatedProj, statusMessage = "Camada limpa!")
+            state.copy(
+                project = updatedProj,
+                activeSelection = SelectionRegion(isActive = false),
+                statusMessage = "Camada limpa!"
+            )
         }
         updateUndoRedoAvailability()
         if (_uiState.value.multiplayerRole != com.example.model.MultiplayerRole.NONE) {
@@ -4467,6 +4628,7 @@ class KodanimaViewModel : ViewModel() {
 
     fun setMultiplayerEnabled(enabled: Boolean) {
         updatePreferences { it.copy(isMultiplayerEnabled = enabled) }
+        val statusJson = NativeRustBridge.setRustModuleEnabled("lan_server", enabled)
         if (!enabled) {
             if (_uiState.value.multiplayerRole == com.example.model.MultiplayerRole.HOST || _uiState.value.isLocalServerActive) {
                 multiplayerEngine.shutdownHostAndNotify("o dono da casa saiu :(")
@@ -4486,10 +4648,12 @@ class KodanimaViewModel : ViewModel() {
                     connectedFriends = emptyList(),
                     remoteCursors = emptyMap(),
                     remoteLiveStrokes = emptyMap(),
-                    discoveredRooms = emptyList()
+                    discoveredRooms = emptyList(),
+                    rustOrchestratorStatusJson = statusJson
                 )
             }
         } else {
+            _uiState.update { it.copy(rustOrchestratorStatusJson = statusJson) }
             startDiscoveringRooms()
         }
     }
@@ -4505,10 +4669,12 @@ class KodanimaViewModel : ViewModel() {
         val targetFrame = state.project.frames.getOrNull(matchedFrameIdx) ?: currFrame
         perFrameLocalTarget[targetFrame.id] = false to 0
         _uiState.update {
+            val targetChanged = clamped != it.activeLayerIndex || matchedFrameIdx != it.currentFrameIndex || it.activeTargetIsFrameLocalLayer
             it.copy(
                 activeLayerIndex = clamped,
                 activeTargetIsFrameLocalLayer = false,
-                currentFrameIndex = matchedFrameIdx
+                currentFrameIndex = matchedFrameIdx,
+                activeSelection = if (targetChanged) SelectionRegion(isActive = false) else it.activeSelection
             )
         }
         if (matchedFrameIdx != state.currentFrameIndex) {
@@ -9086,36 +9252,95 @@ class KodanimaViewModel : ViewModel() {
             val pivotX = minX + srcW * registrationPreset.normX
             val pivotY = minY + srcH * registrationPreset.normY
 
-            // Clear encapsulated cells from source timeline, collapsing redundant empty whole layers into a single host layer
+            // Cut converted frames/cels out of the source Layer(s) so they move INTO the Symbol instead of duplicating
             val collapseWholeLayers = !useCellMask && targetLayers.size > 1 && targetFrames.size == frames.size
             val dropLayerSet = if (collapseWholeLayers) targetLayers.drop(1).toSet() else emptySet()
-            val cleanedFrames = frames.mapIndexed { fIdx, frame ->
-                val isTargetFrame = fIdx in targetFrames
-                val updatedLayers = frame.layers.mapIndexedNotNull { lIdx, layer ->
-                    if (lIdx in dropLayerSet) {
+            val targetFrameSet = targetFrames.toSet()
+
+            val cleanedFrames: List<Frame> = if (captureAllLayers) {
+                // Record original timeline start ticks BEFORE cutting so trailing frames keep their
+                // true timeline positions and never collapse onto the newly created SymbolInstance.
+                var runningTick = 0
+                val origStartTicks = frames.map { f ->
+                    val tick = runningTick
+                    runningTick += max(1, f.holdFrames)
+                    tick
+                }
+                val lastCutIndex = targetFrames.lastOrNull() ?: -1
+                val remainingFrames = frames.mapIndexedNotNull { fIdx, frame ->
+                    if (fIdx in targetFrameSet) {
+                        null
+                    } else if (fIdx > lastCutIndex) {
+                        val origTick = origStartTicks[fIdx]
+                        frame.copy(
+                            layers = frame.layers.map { l ->
+                                if (l.celStartTick == null) l.copy(celStartTick = origTick) else l
+                            }
+                        )
+                    } else {
+                        frame
+                    }
+                }
+                if (remainingFrames.isNotEmpty()) {
+                    remainingFrames
+                } else {
+                    val templateLayers = frames.firstOrNull()?.layers?.mapIndexedNotNull { lIdx, l ->
+                        if (lIdx in dropLayerSet) null
+                        else l.copy(
+                            name = if (lIdx == firstLayer) symbolName else l.name,
+                            strokes = emptyList(),
+                            imageAttachment = null,
+                            referenceImageUri = null,
+                            celStartTick = null,
+                            celHoldTicks = 0
+                        )
+                    }?.ifEmpty { listOf(Layer(name = symbolName)) } ?: listOf(Layer(name = symbolName))
+                    listOf(Frame(layers = templateLayers, holdFrames = 1))
+                }
+            } else {
+                val mappedFrames = frames.mapIndexedNotNull { fIdx, frame ->
+                    val isTargetFrame = fIdx in targetFrameSet
+                    val updatedLayers = frame.layers.mapIndexedNotNull { lIdx, layer ->
+                        if (lIdx in dropLayerSet) {
+                            null
+                        } else {
+                            val shouldClear = isTargetFrame && (lIdx in targetLayers) && (!useCellMask || ((lIdx to fIdx) in selCells))
+                            when {
+                                collapseWholeLayers && lIdx == firstLayer -> layer.copy(
+                                    name = symbolName,
+                                    strokes = emptyList(),
+                                    imageAttachment = null,
+                                    referenceImageUri = null,
+                                    celStartTick = null,
+                                    celHoldTicks = 0
+                                )
+                                shouldClear -> layer.copy(
+                                    strokes = emptyList(),
+                                    imageAttachment = null,
+                                    referenceImageUri = null,
+                                    celStartTick = null,
+                                    celHoldTicks = 0
+                                )
+                                else -> layer
+                            }
+                        }
+                    }.ifEmpty { listOf(Layer(name = symbolName)) }
+                    val nextLocal = if (isTargetFrame && captureAllLayers) emptyList() else frame.localLayers
+                    val frameCompletelyEmptyAfterCut = isTargetFrame &&
+                        updatedLayers.all { it.strokes.isEmpty() && it.imageAttachment == null && it.referenceImageUri == null } &&
+                        nextLocal.isEmpty()
+                    if (frameCompletelyEmptyAfterCut && frames.size > 1) {
                         null
                     } else {
-                        val shouldClear = isTargetFrame && (lIdx in targetLayers) && (!useCellMask || ((lIdx to fIdx) in selCells))
-                        when {
-                            collapseWholeLayers && lIdx == firstLayer -> layer.copy(
-                                name = symbolName,
-                                strokes = emptyList(),
-                                imageAttachment = null,
-                                referenceImageUri = null
-                            )
-                            shouldClear -> layer.copy(
-                                strokes = emptyList(),
-                                imageAttachment = null,
-                                referenceImageUri = null
-                            )
-                            else -> layer
-                        }
+                        frame.copy(layers = updatedLayers, localLayers = nextLocal)
                     }
-                }.ifEmpty { listOf(Layer(name = symbolName)) }
-                frame.copy(
-                    layers = updatedLayers,
-                    localLayers = if (isTargetFrame && captureAllLayers) emptyList() else frame.localLayers
-                )
+                }
+                if (mappedFrames.isNotEmpty()) {
+                    mappedFrames
+                } else {
+                    val fallbackLayer = Layer(name = symbolName)
+                    listOf(Frame(layers = listOf(fallbackLayer), holdFrames = 1))
+                }
             }
 
             val totalDurationTicks = maxOf(
@@ -9138,6 +9363,16 @@ class KodanimaViewModel : ViewModel() {
                 sourceHeight = srcH,
                 symbolInstances = capturedNestedInstances
             )
+            val endNewTick = startTick + totalDurationTicks
+            var targetSymbolTrack = state.activeSymbolTrackIndex.coerceAtLeast(0)
+            while (remainingParentInstances.any { existing ->
+                    existing.layerIndex.coerceAtLeast(0) == targetSymbolTrack &&
+                        startTick < existing.startTick + max(1, existing.durationTicks) &&
+                        endNewTick > existing.startTick
+                }
+            ) {
+                targetSymbolTrack++
+            }
             val newInstance = TimelineSymbolInstance(
                 id = UUID.randomUUID().toString(),
                 symbolId = newSymDef.id,
@@ -9152,9 +9387,12 @@ class KodanimaViewModel : ViewModel() {
                 pivotX = pivotX,
                 pivotY = pivotY,
                 hasCustomPivot = true,
-                layerIndex = firstLayer.coerceIn(0, (cleanedFrames.firstOrNull()?.layers?.size ?: 1) - 1),
+                layerIndex = targetSymbolTrack,
                 keyframes = listOf(SymbolInstanceKeyframe(frameIndex = 0))
             )
+
+            val safeNextFrameIdx = firstFrame.coerceIn(0, (cleanedFrames.size - 1).coerceAtLeast(0))
+            val safeNextLayerIdx = firstLayer.coerceIn(0, (cleanedFrames[safeNextFrameIdx].layers.size - 1).coerceAtLeast(0))
 
             val updatedProject = state.project.copy(
                 frames = cleanedFrames,
@@ -9165,13 +9403,17 @@ class KodanimaViewModel : ViewModel() {
             val nextState = syncActiveSymbolSnapshot(
                 state.copy(
                     project = updatedProject,
-                    activeLayerIndex = newInstance.layerIndex,
+                    currentFrameIndex = safeNextFrameIdx,
+                    currentTimelineTick = startTick,
+                    activeLayerIndex = safeNextLayerIdx,
+                    activeSymbolTrackIndex = targetSymbolTrack,
                     isCreateSymbolDialogOpen = false,
                     selectedTimelineFrames = emptySet(),
                     selectedTimelineLayers = emptySet(),
                     selectedTimelineCellKeys = emptySet(),
                     selectedSymbolInstanceId = newInstance.id,
-                    statusMessage = "Símbolo '${newSymDef.name}' (${behavior.labelPt}) criado na Biblioteca!"
+                    activeSelection = SelectionRegion(isActive = false),
+                    statusMessage = "Símbolo '${newSymDef.name}' (${behavior.labelPt}) criado e quadros movidos para dentro!"
                 )
             )
             multiplayerEngine.updateHostedProjectSnapshot(canonicalProject(nextState))
@@ -9187,7 +9429,15 @@ class KodanimaViewModel : ViewModel() {
         _uiState.update { it.copy(isSymbolLibraryOpen = open) }
     }
 
-    fun placeSymbolInstanceFromLibrary(symbolId: String, startTick: Int? = null) {
+    fun selectSymbolTrackIndex(trackIndex: Int) {
+        _uiState.update { it.copy(activeSymbolTrackIndex = trackIndex.coerceAtLeast(0)) }
+    }
+
+    fun placeSymbolInstanceFromLibrary(
+        symbolId: String,
+        startTick: Int? = null,
+        createNewSymbolLayer: Boolean = false
+    ) {
         _uiState.update { state ->
             val sym = state.project.symbols.firstOrNull { it.id == symbolId } ?: return@update state
             // Guard against direct self-recursion when placing inside an edited symbol
@@ -9195,11 +9445,18 @@ class KodanimaViewModel : ViewModel() {
                 return@update state.copy(statusMessage = "Um símbolo não pode conter uma instância de si mesmo.")
             }
             val instanceCount = state.project.symbolInstances.count { it.symbolId == symbolId }
+            val maxExistingTrack = state.project.symbolInstances.maxOfOrNull { it.layerIndex.coerceAtLeast(0) } ?: -1
+            val targetTrack = if (createNewSymbolLayer) {
+                if (state.project.symbolInstances.isEmpty()) 0 else maxExistingTrack + 1
+            } else {
+                state.activeSymbolTrackIndex.coerceAtLeast(0)
+            }
+            val desiredStart = (startTick ?: state.currentTimelineTick).coerceAtLeast(0)
             val newInst = TimelineSymbolInstance(
                 id = UUID.randomUUID().toString(),
                 symbolId = sym.id,
                 name = if (instanceCount == 0) sym.name else "${sym.name} (${instanceCount + 1})",
-                startTick = (startTick ?: state.currentTimelineTick).coerceAtLeast(0),
+                startTick = desiredStart,
                 durationTicks = max(1, sym.totalInternalTicks),
                 autoInterpolate = true,
                 isVisible = true,
@@ -9209,7 +9466,7 @@ class KodanimaViewModel : ViewModel() {
                 pivotX = sym.pivotX,
                 pivotY = sym.pivotY,
                 hasCustomPivot = sym.hasCustomPivot,
-                layerIndex = state.activeLayerIndex,
+                layerIndex = targetTrack,
                 keyframes = listOf(SymbolInstanceKeyframe(frameIndex = 0))
             )
             val updatedProj = state.project.copy(
@@ -9219,9 +9476,11 @@ class KodanimaViewModel : ViewModel() {
             val next = syncActiveSymbolSnapshot(
                 state.copy(
                     project = updatedProj,
+                    activeSymbolTrackIndex = targetTrack,
                     selectedSymbolInstanceId = newInst.id,
+                    isSymbolTransformMode = true,
                     isSymbolLibraryOpen = false,
-                    statusMessage = "Instância de '${sym.name}' adicionada ao quadro ${newInst.startTick + 1}."
+                    statusMessage = "Instância de '${sym.name}' inserida na Camada de Símbolo S${targetTrack + 1} (Q${newInst.startTick + 1})."
                 )
             )
             multiplayerEngine.updateHostedProjectSnapshot(canonicalProject(next))
@@ -9305,6 +9564,7 @@ class KodanimaViewModel : ViewModel() {
                 symbolEditStack = syncedCurrent.symbolEditStack + crumb,
                 selectedSymbolInstanceId = null,
                 isSymbolTransformMode = false,
+                activeSymbolTrackIndex = 0,
                 selectedTimelineFrames = emptySet(),
                 selectedTimelineLayers = emptySet(),
                 selectedTimelineCellKeys = emptySet(),
@@ -9369,6 +9629,7 @@ class KodanimaViewModel : ViewModel() {
                 symbolEditStack = remainingStack,
                 selectedSymbolInstanceId = restoreCrumb.instanceId,
                 isSymbolTransformMode = false,
+                activeSymbolTrackIndex = 0,
                 selectedTimelineFrames = emptySet(),
                 selectedTimelineLayers = emptySet(),
                 selectedTimelineCellKeys = emptySet(),

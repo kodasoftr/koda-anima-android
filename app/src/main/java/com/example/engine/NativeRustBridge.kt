@@ -1,6 +1,7 @@
 package com.example.engine
 
 import com.example.model.AntiAliasingMode
+import java.nio.ByteBuffer
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -118,6 +119,33 @@ object NativeRustBridge {
     ): Boolean
 
     @JvmStatic
+    external fun nativeStampKritaStrokeDirectBuffer(
+        targetDirect: ByteBuffer,
+        width: Int,
+        height: Int,
+        pointsXypFlat: FloatArray,
+        argbColor: Int,
+        brushSize: Float,
+        spacing: Float,
+        hardness: Float,
+        strokeOpacity: Float,
+        flow: Float,
+        angleDeg: Float,
+        aspectRatio: Float,
+        tipAlpha: ByteArray?,
+        tipW: Int,
+        tipH: Int,
+        isRgbaByteOrder: Boolean,
+        outDirtyRect: IntArray?
+    ): Boolean
+
+    @JvmStatic
+    external fun nativeCreateSymbolTimelineJson(
+        timelineJson: String,
+        requestJson: String
+    ): String?
+
+    @JvmStatic
     external fun nativeEncodeLanDeltaBinary(packetJson: String): ByteArray?
 
     @JvmStatic
@@ -134,6 +162,52 @@ object NativeRustBridge {
 
     @JvmStatic
     external fun nativeStopMdnsRoom()
+
+    @JvmStatic
+    external fun nativeGetHardwareCapabilitiesJson(
+        supportsVulkan: Boolean,
+        glesMajor: Int,
+        gpuRendererHint: String
+    ): String?
+
+    @JvmStatic
+    external fun nativeSetPowerProfile(profileCode: String): String?
+
+    @JvmStatic
+    external fun nativeSetThermalState(thermalCode: String): String?
+
+    @JvmStatic
+    external fun nativeSetRustModuleEnabled(moduleId: String, enabled: Boolean): String?
+
+    @JvmStatic
+    external fun nativeGetOrchestratorStatusJson(): String?
+
+    @JvmStatic
+    external fun nativeNotifyPenUp()
+
+    @JvmStatic
+    external fun nativeSetActiveColor(argbColor: Int): Int
+
+    @JvmStatic
+    external fun nativeGetActiveColor(): Int
+
+    @JvmStatic
+    external fun nativeResolveLocale(rawLocaleTag: String): String?
+
+    @JvmStatic
+    external fun nativeGetTranslationCatalogJson(localeTag: String): String?
+
+    @JvmStatic
+    external fun nativeBlitDirtyRectToNativeSurface(
+        surface: android.view.Surface,
+        srcDirect: ByteBuffer,
+        width: Int,
+        height: Int,
+        minX: Int,
+        minY: Int,
+        maxX: Int,
+        maxY: Int
+    ): Boolean
 
     /**
      * Task 1: Sutherland-Hodgman 3D near-plane clipper (`camZ >= nearZ`) across Rust JNI or pure-Kotlin math.
@@ -285,6 +359,47 @@ object NativeRustBridge {
         }
     }
 
+    fun stampKritaStrokeDirectBufferNative(
+        targetDirect: ByteBuffer,
+        width: Int,
+        height: Int,
+        pointsXypFlat: FloatArray,
+        argbColor: Int,
+        brushSize: Float,
+        spacing: Float,
+        hardness: Float,
+        strokeOpacity: Float,
+        flow: Float,
+        angleDeg: Float = 0f,
+        aspectRatio: Float = 1f,
+        tipAlpha: ByteArray? = null,
+        tipW: Int = 0,
+        tipH: Int = 0,
+        isRgbaByteOrder: Boolean = true,
+        outDirtyRect: IntArray? = null
+    ): Boolean {
+        if (!isNativeAvailable() || !targetDirect.isDirect) return false
+        return try {
+            nativeStampKritaStrokeDirectBuffer(
+                targetDirect, width, height, pointsXypFlat, argbColor,
+                brushSize, spacing, hardness, strokeOpacity, flow,
+                angleDeg, aspectRatio, tipAlpha, tipW, tipH,
+                isRgbaByteOrder, outDirtyRect
+            )
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun createSymbolTimelineJsonOrNull(timelineJson: String, requestJson: String): String? {
+        if (!isNativeAvailable()) return null
+        return try {
+            nativeCreateSymbolTimelineJson(timelineJson, requestJson)?.takeIf { it.isNotBlank() }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     fun encodeLanDeltaBinaryOrNull(packetJson: String): ByteArray? {
         if (!isNativeAvailable()) return null
         return try {
@@ -372,5 +487,238 @@ object NativeRustBridge {
             unified
         }
         return noScheme.removePrefix("./").substringAfterLast('/').trim()
+    }
+
+    // --- Hybrid Hardware Capabilities, Rust Module Orchestrator, Active Color & i18n ---
+
+    @Volatile private var fallbackPowerProfile: String = "NORMAL"
+    @Volatile private var fallbackThermalState: String = "COOL"
+    @Volatile private var fallbackActiveColor: Int = 0xFF00D2FF.toInt()
+    @Volatile private var fallbackLocaleCode: String = "en"
+    @Volatile private var fallbackPenUpCount: Long = 0L
+
+    private val fallbackModuleStates: MutableMap<String, Boolean> = java.util.Collections.synchronizedMap(
+        linkedMapOf(
+            "canvas_renderer" to true,
+            "stage_3d" to true,
+            "lan_server" to true,
+            "video_export" to false,
+            "brush_parser" to false,
+            "audio_synth" to false,
+            "frame_interp" to false
+        )
+    )
+
+    fun probeHardwareCapabilitiesJson(
+        supportsVulkan: Boolean,
+        glesMajor: Int,
+        gpuRendererHint: String
+    ): String {
+        if (isNativeAvailable()) {
+            try {
+                nativeGetHardwareCapabilitiesJson(supportsVulkan, glesMajor, gpuRendererHint)
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { return it }
+            } catch (_: Throwable) {}
+        }
+        val abis = (android.os.Build.SUPPORTED_ABIS as? Array<*>)?.map { it?.toString()?.lowercase().orEmpty() } ?: emptyList()
+        val primaryAbi = abis.firstOrNull().orEmpty()
+        val simd = when {
+            primaryAbi.contains("arm64") -> "AARCH64_NEON"
+            primaryAbi.contains("armeabi") -> "ARMV7_NEON"
+            primaryAbi.contains("x86_64") -> "X86_64_AVX2"
+            else -> "SCALAR"
+        }
+        val simdLanes = when (simd) {
+            "X86_64_AVX2" -> 8
+            "AARCH64_NEON", "ARMV7_NEON" -> 4
+            else -> 1
+        }
+        val lowerHint = gpuRendererHint.lowercase()
+        val isSw = lowerHint.contains("swiftshader") || lowerHint.contains("llvmpipe")
+        val backend = when {
+            isSw && !supportsVulkan -> "SOFTWARE_FALLBACK"
+            supportsVulkan -> "VULKAN"
+            glesMajor >= 3 -> "OPENGL_ES_3"
+            glesMajor >= 2 -> "OPENGL_ES_2"
+            else -> "SOFTWARE_FALLBACK"
+        }
+        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(2)
+        return org.json.JSONObject().apply {
+            put("target_os", "android")
+            put("target_arch", primaryAbi.ifBlank { "arm64-v8a" })
+            put("cpu_cores", cores)
+            put("simd_level", simd)
+            put("simd_lanes", simdLanes)
+            put("active_gpu_backend", backend)
+            put("fallback_chain", org.json.JSONArray(listOf("VULKAN", "OPENGL_ES_3", "OPENGL_ES_2", "SOFTWARE_FALLBACK")))
+            put("zero_copy_native_window", isNativeAvailable())
+            put("gpu_vendor_hint", gpuRendererHint)
+        }.toString()
+    }
+
+    fun setPowerProfile(profileCode: String): String {
+        val norm = when (profileCode.trim().uppercase()) {
+            "ECO" -> "ECO"
+            "TURBO" -> "TURBO"
+            else -> "NORMAL"
+        }
+        fallbackPowerProfile = norm
+        if (norm == "ECO") {
+            fallbackModuleStates["stage_3d"] = false
+            fallbackModuleStates["video_export"] = false
+            fallbackModuleStates["audio_synth"] = false
+            fallbackModuleStates["frame_interp"] = false
+        }
+        if (isNativeAvailable()) {
+            try {
+                nativeSetPowerProfile(norm)?.takeIf { it.isNotBlank() }?.let { return it }
+            } catch (_: Throwable) {}
+        }
+        return buildFallbackOrchestratorJson()
+    }
+
+    fun setThermalState(thermalCode: String): String {
+        val norm = when (thermalCode.trim().uppercase()) {
+            "WARM" -> "WARM"
+            "THROTTLED" -> "THROTTLED"
+            else -> "COOL"
+        }
+        fallbackThermalState = norm
+        if (isNativeAvailable()) {
+            try {
+                nativeSetThermalState(norm)?.takeIf { it.isNotBlank() }?.let { return it }
+            } catch (_: Throwable) {}
+        }
+        return buildFallbackOrchestratorJson()
+    }
+
+    fun setRustModuleEnabled(moduleId: String, enabled: Boolean): String {
+        val key = moduleId.trim().lowercase()
+        fallbackModuleStates[key] = enabled
+        if (key == "lan_server" && !enabled) {
+            try {
+                if (isNativeAvailable()) nativeStopMdnsRoom()
+            } catch (_: Throwable) {}
+        }
+        if (isNativeAvailable()) {
+            try {
+                nativeSetRustModuleEnabled(key, enabled)?.takeIf { it.isNotBlank() }?.let { return it }
+            } catch (_: Throwable) {}
+        }
+        return buildFallbackOrchestratorJson()
+    }
+
+    fun getOrchestratorStatusJson(): String {
+        if (isNativeAvailable()) {
+            try {
+                nativeGetOrchestratorStatusJson()?.takeIf { it.isNotBlank() }?.let { return it }
+            } catch (_: Throwable) {}
+        }
+        return buildFallbackOrchestratorJson()
+    }
+
+    fun notifyPenUp() {
+        fallbackPenUpCount += 1L
+        if (isNativeAvailable()) {
+            try {
+                nativeNotifyPenUp()
+            } catch (_: Throwable) {}
+        }
+    }
+
+    fun setActiveColor(argbColor: Long): Long {
+        val colorInt = argbColor.toInt()
+        fallbackActiveColor = colorInt
+        if (isNativeAvailable()) {
+            try {
+                val res = nativeSetActiveColor(colorInt)
+                return res.toLong() and 0xFFFFFFFFL
+            } catch (_: Throwable) {}
+        }
+        return colorInt.toLong() and 0xFFFFFFFFL
+    }
+
+    fun getActiveColor(): Long {
+        if (isNativeAvailable()) {
+            try {
+                return nativeGetActiveColor().toLong() and 0xFFFFFFFFL
+            } catch (_: Throwable) {}
+        }
+        return fallbackActiveColor.toLong() and 0xFFFFFFFFL
+    }
+
+    fun resolveLocale(rawTag: String): String {
+        if (isNativeAvailable()) {
+            try {
+                nativeResolveLocale(rawTag)?.takeIf { it.isNotBlank() }?.let {
+                    fallbackLocaleCode = it
+                    return it
+                }
+            } catch (_: Throwable) {}
+        }
+        val clean = rawTag.trim().replace('_', '-').lowercase()
+        val prefix = clean.substringBefore('-')
+        val resolved = when (prefix) {
+            "pt", "en", "es", "ja", "ko", "fr", "de", "zh", "ru", "ar", "hi", "it" -> prefix
+            else -> "en"
+        }
+        fallbackLocaleCode = resolved
+        return resolved
+    }
+
+    fun getTranslationCatalogJson(rawTag: String): String {
+        if (isNativeAvailable()) {
+            try {
+                nativeGetTranslationCatalogJson(rawTag)?.takeIf { it.isNotBlank() }?.let { return it }
+            } catch (_: Throwable) {}
+        }
+        val resolved = resolveLocale(rawTag)
+        val strings = com.example.model.I18nManager.stringsFor(resolved)
+        return org.json.JSONObject().apply {
+            put("code", strings.code)
+            put("app_subtitle", strings.appSubtitle)
+            put("new_project", strings.newProject)
+            put("import_project", strings.importProject)
+            put("saved_projects", strings.savedProjects)
+            put("apply", strings.apply)
+            put("cancel", strings.cancel)
+        }.toString()
+    }
+
+    fun getFallbackPenUpCountForTest(): Long = fallbackPenUpCount
+
+    private fun buildFallbackOrchestratorJson(): String {
+        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(2)
+        val baseCap = when (fallbackPowerProfile) {
+            "ECO" -> 1
+            "TURBO" -> cores.coerceIn(2, 8)
+            else -> (cores / 2).coerceIn(2, 4)
+        }
+        val effectiveWorkers = when (fallbackThermalState) {
+            "THROTTLED" -> 1
+            "WARM" -> (baseCap / 2).coerceAtLeast(1)
+            else -> baseCap
+        }
+        val fpsCap = when (fallbackPowerProfile) {
+            "ECO" -> 60
+            "TURBO" -> 240
+            else -> 120
+        }
+        val lanOn = fallbackModuleStates["lan_server"] == true
+        return org.json.JSONObject().apply {
+            put("power_profile", fallbackPowerProfile)
+            put("thermal_state", fallbackThermalState)
+            put("fps_cap", fpsCap)
+            put("effective_worker_cap", effectiveWorkers)
+            put("stroke_active", false)
+            put("strict_dirty_rects", fallbackPowerProfile == "ECO")
+            put("lan_active_threads", if (lanOn) 1 else 0)
+            put("lan_active_sockets", if (lanOn) 1 else 0)
+            put("pen_up_park_count", fallbackPenUpCount)
+            put("modules", org.json.JSONObject().apply {
+                fallbackModuleStates.forEach { (k, v) -> put(k, v) }
+            })
+        }.toString()
     }
 }

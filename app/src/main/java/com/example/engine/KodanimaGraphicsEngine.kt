@@ -1848,22 +1848,30 @@ object KodanimaGraphicsEngine {
         if (points.isEmpty()) return
 
         val scratch = scratchThreadLocal.get()!!
+        val params = resolveDynamicParams(stroke)
         val baseColor = stroke.color.toInt()
         val originalAlpha = (baseColor ushr 24) and 0xFF
         val effStrokeOpacity = ((originalAlpha / 255f) * stroke.opacity * alphaMultiplier).coerceIn(0f, 1f)
+        val isBrushOpacityTool = stroke.tool == ToolType.PEN ||
+            stroke.tool == ToolType.PENCIL ||
+            stroke.tool == ToolType.BRUSH ||
+            stroke.tool == ToolType.BEZIER_PEN ||
+            stroke.tool == ToolType.EYEDROPPER ||
+            stroke.tool == ToolType.MAGIC_WAND ||
+            (stroke.tool == ToolType.LASSO && !stroke.isFilled)
+        val totalStrokeCeiling = if (isBrushOpacityTool) {
+            (effStrokeOpacity * params.opacityScale).coerceIn(0f, 1f)
+        } else {
+            effStrokeOpacity
+        }
         val isolateSemiTransparentStroke = points.size > 1 &&
-            effStrokeOpacity < 0.999f &&
-            stroke.tool != ToolType.ERASER &&
-            stroke.tool != ToolType.BUCKET &&
-            stroke.tool != ToolType.LINE &&
-            stroke.tool != ToolType.RECTANGLE &&
-            stroke.tool != ToolType.CIRCLE &&
-            !(stroke.tool == ToolType.LASSO && stroke.isFilled)
+            totalStrokeCeiling < 0.999f &&
+            isBrushOpacityTool
 
         val finalAlpha = if (isolateSemiTransparentStroke) {
             255
         } else {
-            (effStrokeOpacity * 255f).toInt().coerceIn(0, 255)
+            (totalStrokeCeiling * 255f).roundToInt().coerceIn(0, 255)
         }
         val strokeColor = (finalAlpha shl 24) or (baseColor and 0x00FFFFFF)
 
@@ -1908,7 +1916,7 @@ object KodanimaGraphicsEngine {
             }
             val pad = stroke.brushSize * 1.85f + 16f
             val isoPaint = scratch.strokeIsolationPaint.apply {
-                alpha = (effStrokeOpacity * 255f).toInt().coerceIn(0, 255)
+                alpha = (totalStrokeCeiling * 255f).roundToInt().coerceIn(0, 255)
                 colorFilter = null
                 xfermode = null
             }
@@ -2021,8 +2029,8 @@ object KodanimaGraphicsEngine {
                     }
                 }
                 ToolType.BEZIER_PEN -> {
-                    val params = resolveDynamicParams(stroke)
-                    val bezAlpha = ((originalAlpha * stroke.opacity * params.opacityScale * params.flow * alphaMultiplier).toInt()).coerceIn(6, 255)
+                    val bezRawAlpha = (strokeColor ushr 24) and 0xFF
+                    val bezAlpha = if (bezRawAlpha <= 0 || params.flow <= 0.002f) 0 else (bezRawAlpha * params.flow).roundToInt().coerceIn(1, 255)
                     val bezColor = (bezAlpha shl 24) or (baseColor and 0x00FFFFFF)
                     val p = scratch.strokePaint.apply {
                         color = bezColor
@@ -2145,7 +2153,9 @@ object KodanimaGraphicsEngine {
         scratch: StrokeScratch,
         densityMultiplier: Float
     ) {
-        val effectiveOrigAlpha = (((strokeColor ushr 24) and 0xFF) * params.opacityScale * params.flow).toInt().coerceIn(8, 255)
+        val rawStrokeAlpha = (strokeColor ushr 24) and 0xFF
+        if (rawStrokeAlpha <= 0 || params.flow <= 0.002f) return
+        val effectiveOrigAlpha = (rawStrokeAlpha * params.flow).roundToInt().coerceIn(1, 255)
         val rgb = strokeColor and 0x00FFFFFF
         val tipBmp = resolveTipStampBitmap(params.tipStampBase64)
         val secTipBmp = if (params.dualShapeEnabled) resolveTipStampBitmap(params.secondaryTipStampBase64) else null
@@ -2342,7 +2352,7 @@ object KodanimaGraphicsEngine {
         val grainMod = if (params.grainAmount > 0.1f) {
             1f - params.grainAmount * 0.42f * fastHashNoise(drawX, drawY, dabIdx * 5 + 1)
         } else 1f
-        val dabAlpha = (alpha * grainMod).toInt().coerceIn(4, 255)
+        val dabAlpha = (alpha * grainMod).roundToInt().coerceIn(1, 255)
 
         val secRawRgb = (params.secondaryColor.toInt() and 0x00FFFFFF)
         val dabRgb = if (params.dualColorEnabled) {
@@ -2437,10 +2447,10 @@ object KodanimaGraphicsEngine {
                             overrideXfermode = DST_IN_XFERMODE
                         )
                         canvas.restore()
-                    } else {
-                        // "combine": stamps secondary shape/tip alongside primary shape
+                    } else if (secTipBmp != null || params.secondaryShapeKind != params.shapeKind) {
+                        // "combine": stamps genuinely distinct secondary shape/tip alongside primary shape
                         val secColor = if (params.dualColorEnabled) secRawRgb else dabRgb
-                        val secAlpha = (dabAlpha * 0.80f).toInt().coerceIn(4, 255)
+                        val secAlpha = (dabAlpha * 0.80f).roundToInt().coerceIn(1, 255)
                         val offsetX = halfW * 0.14f * ((dabIdx and 1) * 2 - 1)
                         val offsetY = halfH * 0.14f * (((dabIdx ushr 1) and 1) * 2 - 1)
                         canvas.save()
@@ -2539,7 +2549,9 @@ object KodanimaGraphicsEngine {
 
         val engine = params.engineKind
         val baseWidth = stroke.brushSize * params.sizeScale
-        val effectiveOrigAlpha = (((strokeColor ushr 24) and 0xFF) * params.opacityScale * params.flow).toInt().coerceIn(8, 255)
+        val rawStrokeAlpha = (strokeColor ushr 24) and 0xFF
+        if (rawStrokeAlpha <= 0 || params.flow <= 0.002f) return
+        val effectiveOrigAlpha = (rawStrokeAlpha * params.flow).roundToInt().coerceIn(1, 255)
         val rgb = strokeColor and 0x00FFFFFF
         val effColor = (effectiveOrigAlpha shl 24) or rgb
 
@@ -2567,7 +2579,7 @@ object KodanimaGraphicsEngine {
                 KritaBrushEngineKind.PIXEL_OPACITY -> {
                     val softMask = resolveSoftMaskBitmap(params.hardness)
                     val bmpPaint = scratch.layerAlphaPaint
-                    bmpPaint.alpha = (effectiveOrigAlpha * 0.85f).toInt().coerceIn(6, 255)
+                    bmpPaint.alpha = (effectiveOrigAlpha * 0.85f).roundToInt().coerceIn(1, 255)
                     bmpPaint.colorFilter = colorFilterOverride ?: resolveTintFilter(rgb)
                     scratch.rectF.set(p.x - rad * 1.15f, p.y - rad * 1.15f, p.x + rad * 1.15f, p.y + rad * 1.15f)
                     canvas.drawBitmap(softMask, null, scratch.rectF, bmpPaint)
@@ -2576,13 +2588,13 @@ object KodanimaGraphicsEngine {
                 KritaBrushEngineKind.BLENDER_WET_SOFT -> {
                     val wetMask = resolveSoftMaskBitmap(0.24f)
                     val bmpPaint = scratch.layerAlphaPaint
-                    bmpPaint.alpha = (effectiveOrigAlpha * 0.62f).toInt().coerceIn(6, 255)
+                    bmpPaint.alpha = (effectiveOrigAlpha * 0.62f).roundToInt().coerceIn(1, 255)
                     bmpPaint.colorFilter = colorFilterOverride ?: resolveTintFilter(rgb)
                     val outerR = rad * 1.38f
                     scratch.rectF.set(p.x - outerR, p.y - outerR, p.x + outerR, p.y + outerR)
                     canvas.drawBitmap(wetMask, null, scratch.rectF, bmpPaint)
                     bmpPaint.colorFilter = null
-                    paint.alpha = (effectiveOrigAlpha * 0.22f).toInt().coerceIn(4, 255)
+                    paint.alpha = (effectiveOrigAlpha * 0.22f).roundToInt().coerceIn(1, 255)
                     paint.strokeWidth = max(1f, rad * 0.14f)
                     canvas.drawCircle(p.x, p.y, rad * 1.05f, paint)
                 }
@@ -2590,7 +2602,7 @@ object KodanimaGraphicsEngine {
                     val grains = (14 * densityMultiplier).toInt().coerceIn(6, 18)
                     val chalkMask = resolveSoftMaskBitmap(0.55f)
                     val bmpPaint = scratch.layerAlphaPaint
-                    bmpPaint.alpha = (effectiveOrigAlpha * 0.45f).toInt().coerceIn(8, 255)
+                    bmpPaint.alpha = (effectiveOrigAlpha * 0.45f).roundToInt().coerceIn(1, 255)
                     bmpPaint.colorFilter = colorFilterOverride ?: resolveTintFilter(rgb)
                     scratch.rectF.set(p.x - rad * 0.9f, p.y - rad * 0.9f, p.x + rad * 0.9f, p.y + rad * 0.9f)
                     canvas.drawBitmap(chalkMask, null, scratch.rectF, bmpPaint)
@@ -2601,13 +2613,13 @@ object KodanimaGraphicsEngine {
                         val gx = p.x + COS_LUT[lutIdx] * dist
                         val gy = p.y + SIN_LUT[lutIdx] * dist
                         val cr = max(0.8f, rad * (0.14f + 0.16f * fastHashNoise(gx, gy, s)))
-                        fillPaint.alpha = (effectiveOrigAlpha * (0.35f + 0.50f * fastHashNoise(gx, gy, s + 7))).toInt().coerceIn(8, 255)
+                        fillPaint.alpha = (effectiveOrigAlpha * (0.35f + 0.50f * fastHashNoise(gx, gy, s + 7))).roundToInt().coerceIn(1, 255)
                         canvas.drawCircle(gx, gy, cr, fillPaint)
                     }
                 }
                 KritaBrushEngineKind.PENCIL_GRAPHITE, KritaBrushEngineKind.INK_ROUGH,
                 KritaBrushEngineKind.CHARCOAL_SOFT -> {
-                    fillPaint.alpha = (effectiveOrigAlpha * 0.58f).toInt().coerceIn(8, 255)
+                    fillPaint.alpha = (effectiveOrigAlpha * 0.58f).roundToInt().coerceIn(1, 255)
                     canvas.drawCircle(p.x, p.y, rad * 0.85f, fillPaint)
                     val specks = 12
                     val buf = scratch.ensureCapacity(specks * 2)
@@ -2617,7 +2629,7 @@ object KodanimaGraphicsEngine {
                         buf[s * 2] = p.x + COS_LUT[lutIdx] * dist
                         buf[s * 2 + 1] = p.y + SIN_LUT[lutIdx] * dist
                     }
-                    ptPaint.alpha = (effectiveOrigAlpha * 0.82f).toInt().coerceIn(10, 255)
+                    ptPaint.alpha = (effectiveOrigAlpha * 0.82f).roundToInt().coerceIn(1, 255)
                     ptPaint.strokeWidth = if (engine == KritaBrushEngineKind.CHARCOAL_SOFT) 2.6f else 1.8f
                     canvas.drawPoints(buf, 0, specks * 2, ptPaint)
                 }
@@ -2625,14 +2637,14 @@ object KodanimaGraphicsEngine {
                     canvas.save()
                     canvas.translate(p.x, p.y)
                     canvas.rotate(42f)
-                    fillPaint.alpha = (effectiveOrigAlpha * 0.65f).toInt().coerceIn(10, 255)
+                    fillPaint.alpha = (effectiveOrigAlpha * 0.65f).roundToInt().coerceIn(1, 255)
                     canvas.drawRoundRect(-rad * 1.30f, -rad * 0.40f, rad * 1.30f, rad * 0.40f, rad * 0.18f, rad * 0.18f, fillPaint)
                     canvas.restore()
                 }
                 KritaBrushEngineKind.AIRBRUSH_SOFT -> {
                     val softMask = resolveSoftMaskBitmap(0.14f)
                     val bmpPaint = scratch.layerAlphaPaint
-                    bmpPaint.alpha = (effectiveOrigAlpha * 0.52f).toInt().coerceIn(6, 255)
+                    bmpPaint.alpha = (effectiveOrigAlpha * 0.52f).roundToInt().coerceIn(1, 255)
                     bmpPaint.colorFilter = colorFilterOverride ?: resolveTintFilter(rgb)
                     val sprayRad = rad * 1.75f
                     scratch.rectF.set(p.x - sprayRad, p.y - sprayRad, p.x + sprayRad, p.y + sprayRad)
@@ -2646,7 +2658,7 @@ object KodanimaGraphicsEngine {
                         buf[s * 2] = p.x + COS_LUT[lutIdx] * dist
                         buf[s * 2 + 1] = p.y + SIN_LUT[lutIdx] * dist
                     }
-                    ptPaint.alpha = (effectiveOrigAlpha * 0.20f).toInt().coerceIn(4, 90)
+                    ptPaint.alpha = (effectiveOrigAlpha * 0.20f).roundToInt().coerceIn(1, 90)
                     ptPaint.strokeWidth = 1.5f
                     canvas.drawPoints(buf, 0, count * 2, ptPaint)
                 }
@@ -2658,12 +2670,12 @@ object KodanimaGraphicsEngine {
                         val offX = frac * rad * 1.45f
                         val offY = (fastHashNoise(p.x, p.y, k * 7) - 0.5f) * rad * 0.45f
                         val rScale = (1f - abs(frac) * 0.7f) * 0.24f
-                        fillPaint.alpha = (effectiveOrigAlpha * (0.90f - abs(frac) * 0.45f)).toInt().coerceIn(10, 255)
+                        fillPaint.alpha = (effectiveOrigAlpha * (0.90f - abs(frac) * 0.45f)).roundToInt().coerceIn(1, 255)
                         canvas.drawCircle(p.x + offX, p.y + offY, max(0.9f, rad * rScale), fillPaint)
                     }
                 }
                 KritaBrushEngineKind.BRISTLE_GLAZE -> {
-                    fillPaint.alpha = (effectiveOrigAlpha * 0.78f).toInt().coerceIn(8, 255)
+                    fillPaint.alpha = (effectiveOrigAlpha * 0.78f).roundToInt().coerceIn(1, 255)
                     canvas.save()
                     canvas.translate(p.x, p.y)
                     canvas.rotate(24f)
@@ -2721,7 +2733,7 @@ object KodanimaGraphicsEngine {
                     val b0 = (i - 1) * 3
                     val b1 = i * 3
                     val avgPress = ((sm[b0 + 2] + sm[b1 + 2]) * 0.5f).coerceIn(0.15f, 1.05f)
-                    corePaint.alpha = (effectiveOrigAlpha * (0.28f + 0.72f * avgPress * params.hardness)).toInt().coerceIn(8, 255)
+                    corePaint.alpha = (effectiveOrigAlpha * (0.28f + 0.72f * avgPress * params.hardness)).roundToInt().coerceIn(1, 255)
                     corePaint.strokeWidth = max(1.2f, baseWidth * (0.72f + 0.28f * avgPress))
                     canvas.drawLine(sm[b0], sm[b0 + 1], sm[b1], sm[b1 + 1], corePaint)
                 }
@@ -2781,14 +2793,14 @@ object KodanimaGraphicsEngine {
                     }
                 }
                 if (ptCount > 0) {
-                    ptPaint.alpha = (effectiveOrigAlpha * 0.82f).toInt().coerceIn(10, 255)
+                    ptPaint.alpha = (effectiveOrigAlpha * 0.82f).roundToInt().coerceIn(1, 255)
                     ptPaint.strokeWidth = max(1.4f, baseWidth * 0.25f)
                     canvas.drawPoints(scratch.ptsBuffer, 0, ptCount * 2, ptPaint)
                 }
             }
 
             KritaBrushEngineKind.PENCIL_GRAPHITE -> { // Krita Pencil-2B
-                paint.alpha = (effectiveOrigAlpha * 0.65f).toInt().coerceIn(8, 255)
+                paint.alpha = (effectiveOrigAlpha * 0.65f).roundToInt().coerceIn(1, 255)
                 var pointCount = 0
                 val stepDiv = if (densityMultiplier < 0.75f) 4.0f else 2.8f
                 for (i in 1 until smCount) {
@@ -2819,14 +2831,14 @@ object KodanimaGraphicsEngine {
                     }
                 }
                 if (pointCount > 0) {
-                    ptPaint.alpha = (effectiveOrigAlpha * 0.68f).toInt().coerceIn(10, 255)
+                    ptPaint.alpha = (effectiveOrigAlpha * 0.68f).roundToInt().coerceIn(1, 255)
                     ptPaint.strokeWidth = 2.0f
                     canvas.drawPoints(scratch.ptsBuffer, 0, pointCount * 2, ptPaint)
                 }
             }
 
             KritaBrushEngineKind.CHARCOAL_SOFT -> { // Krita Charcoal Rock Soft
-                paint.alpha = (effectiveOrigAlpha * 0.55f).toInt().coerceIn(8, 255)
+                paint.alpha = (effectiveOrigAlpha * 0.55f).roundToInt().coerceIn(1, 255)
                 var ptCount = 0
                 val stepDiv = if (densityMultiplier < 0.75f) 3.4f else 2.2f
                 for (i in 1 until smCount) {
@@ -2859,7 +2871,7 @@ object KodanimaGraphicsEngine {
                     }
                 }
                 if (ptCount > 0) {
-                    ptPaint.alpha = (effectiveOrigAlpha * 0.78f).toInt().coerceIn(10, 255)
+                    ptPaint.alpha = (effectiveOrigAlpha * 0.78f).roundToInt().coerceIn(1, 255)
                     ptPaint.strokeWidth = 2.6f
                     canvas.drawPoints(scratch.ptsBuffer, 0, ptCount * 2, ptPaint)
                 }
@@ -2875,7 +2887,7 @@ object KodanimaGraphicsEngine {
                 }
                 val pad = baseWidth * 1.25f + 4f
                 val layerPaint = scratch.innerLayerSavePaint
-                layerPaint.alpha = (effectiveOrigAlpha * 0.65f).toInt().coerceIn(8, 255)
+                layerPaint.alpha = (effectiveOrigAlpha * 0.65f).roundToInt().coerceIn(1, 255)
                 layerPaint.colorFilter = null
                 layerPaint.xfermode = null
                 val saveId = canvas.saveLayer(minX - pad, minY - pad, maxX + pad, maxY + pad, layerPaint)
@@ -2910,7 +2922,7 @@ object KodanimaGraphicsEngine {
                 for (k in 0 until numBristles) {
                     val frac = (k / denom) - 0.5f
                     val centerBias = (1f - abs(frac) * 1.15f).coerceIn(0.32f, 1.0f)
-                    val bAlpha = (effectiveOrigAlpha * centerBias * (0.94f - params.grainAmount * 0.16f)).toInt().coerceIn(10, 255)
+                    val bAlpha = (effectiveOrigAlpha * centerBias * (0.94f - params.grainAmount * 0.16f)).roundToInt().coerceIn(1, 255)
                     bristlePaints[k].color = (bAlpha shl 24) or rgb
                     bristlePaints[k].colorFilter = colorFilterOverride
                 }
@@ -2958,7 +2970,7 @@ object KodanimaGraphicsEngine {
                 }
                 val pad = baseWidth * 1.1f + 4f
                 val layerPaint = scratch.innerLayerSavePaint
-                layerPaint.alpha = (effectiveOrigAlpha * 0.76f).toInt().coerceIn(10, 255)
+                layerPaint.alpha = (effectiveOrigAlpha * 0.76f).roundToInt().coerceIn(1, 255)
                 layerPaint.colorFilter = null
                 layerPaint.xfermode = null
                 val saveId = canvas.saveLayer(minX - pad, minY - pad, maxX + pad, maxY + pad, layerPaint)
@@ -3027,7 +3039,7 @@ object KodanimaGraphicsEngine {
                             // Soft chalk undertone stamp
                             val baseNoise = fastHashNoise(cx, cy, i * 13)
                             if (baseNoise > 0.18f * grainDensity) {
-                                bmpPaint.alpha = (effectiveOrigAlpha * 0.24f * (0.6f + 0.4f * baseNoise)).toInt().coerceIn(5, 220)
+                                bmpPaint.alpha = (effectiveOrigAlpha * 0.24f * (0.6f + 0.4f * baseNoise)).roundToInt().coerceIn(1, 220)
                                 scratch.rectF.set(cx - halfW * 1.05f, cy - halfW * 1.05f, cx + halfW * 1.05f, cy + halfW * 1.05f)
                                 canvas.drawBitmap(chalkMask, null, scratch.rectF, bmpPaint)
                             }
@@ -3041,7 +3053,7 @@ object KodanimaGraphicsEngine {
                                 val gx = cx + normX * nOff + (dx * invDist) * tOff
                                 val gy = cy + normY * nOff + (dy * invDist) * tOff
                                 val cr = max(0.7f, halfW * (0.12f + 0.16f * tooth))
-                                fillPaint.alpha = (effectiveOrigAlpha * (0.28f + 0.58f * tooth)).toInt().coerceIn(8, 255)
+                                fillPaint.alpha = (effectiveOrigAlpha * (0.28f + 0.58f * tooth)).roundToInt().coerceIn(1, 255)
                                 canvas.drawCircle(gx, gy, cr, fillPaint)
                             }
                             accum = 0f
@@ -3059,8 +3071,8 @@ object KodanimaGraphicsEngine {
                 val bmpPaint = scratch.layerAlphaPaint
                 bmpPaint.colorFilter = colorFilterOverride ?: resolveTintFilter(rgb)
                 bmpPaint.xfermode = null
-                val dabAlpha = (effectiveOrigAlpha * params.flow * 0.22f).toInt().coerceIn(2, 95)
-                val mistAlpha = (effectiveOrigAlpha * params.flow * 0.12f).toInt().coerceIn(2, 48)
+                val dabAlpha = (effectiveOrigAlpha * 0.22f).roundToInt().coerceIn(1, 95)
+                val mistAlpha = (effectiveOrigAlpha * 0.12f).roundToInt().coerceIn(1, 48)
                 val stepDist = max(1.4f, baseWidth * 0.16f)
                 var accum = stepDist
                 var ptCount = 0
@@ -3082,7 +3094,7 @@ object KodanimaGraphicsEngine {
                             val cx = x0 + dx * t; val cy = y0 + dy * t
                             val press = (p0 + (p1 - p0) * t).coerceIn(0.18f, 1.05f)
                             val sprayRad = max(3.5f, baseWidth * 0.92f * press)
-                            bmpPaint.alpha = (dabAlpha * (0.45f + 0.55f * press)).toInt().coerceIn(2, 110)
+                            bmpPaint.alpha = (dabAlpha * (0.45f + 0.55f * press)).roundToInt().coerceIn(1, 110)
                             scratch.rectF.set(cx - sprayRad, cy - sprayRad, cx + sprayRad, cy + sprayRad)
                             canvas.drawBitmap(softMask, null, scratch.rectF, bmpPaint)
                             // Ultra-subtle outer mist specks
@@ -3115,7 +3127,7 @@ object KodanimaGraphicsEngine {
                 bmpPaint.colorFilter = colorFilterOverride ?: resolveTintFilter(rgb)
                 bmpPaint.xfermode = null
                 val stepDist = max(1.5f, baseWidth * 0.20f)
-                val dabAlpha = (effectiveOrigAlpha * params.flow * 0.34f).toInt().coerceIn(3, 145)
+                val dabAlpha = (effectiveOrigAlpha * 0.34f).roundToInt().coerceIn(1, 145)
                 var accum = stepDist
                 for (i in 1 until smCount) {
                     val b0 = (i - 1) * 3; val b1 = i * 3
@@ -3134,7 +3146,7 @@ object KodanimaGraphicsEngine {
                             val cx = x0 + dx * t; val cy = y0 + dy * t
                             val press = (p0 + (p1 - p0) * t).coerceIn(0.20f, 1.05f)
                             val rad = max(2.0f, baseWidth * 0.72f * press)
-                            bmpPaint.alpha = (dabAlpha * (0.55f + 0.45f * press)).toInt().coerceIn(4, 175)
+                            bmpPaint.alpha = (dabAlpha * (0.55f + 0.45f * press)).roundToInt().coerceIn(1, 175)
                             scratch.rectF.set(cx - rad * 1.18f, cy - rad * 1.18f, cx + rad * 1.18f, cy + rad * 1.18f)
                             canvas.drawBitmap(wetMask, null, scratch.rectF, bmpPaint)
                             accum = 0f
@@ -3148,7 +3160,7 @@ object KodanimaGraphicsEngine {
                 // Delicate translucent watercolor core glide
                 val corePaint = scratch.corePaint.apply {
                     color = effColor
-                    alpha = (effectiveOrigAlpha * 0.24f).toInt().coerceIn(4, 96)
+                    alpha = (effectiveOrigAlpha * 0.24f).roundToInt().coerceIn(1, 96)
                     colorFilter = colorFilterOverride
                 }
                 for (i in 1 until smCount) {

@@ -1,16 +1,26 @@
 pub mod archive_batch;
 pub mod archive_relink;
 pub mod frame_interp;
+pub mod hardware_backend;
 pub mod hybrid_renderer;
+pub mod i18n;
 pub mod krita_brush_engine;
 pub mod lan_network;
 pub mod mesh_parser;
+pub mod module_orchestrator;
 pub mod texture_decoder;
+pub mod timeline_symbol;
 
-use jni::objects::{JByteArray, JClass, JFloatArray, JIntArray, JString};
+use jni::objects::{JByteArray, JByteBuffer, JClass, JFloatArray, JIntArray, JObject, JString};
 use jni::sys::{jboolean, jfloat, jint, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
+use std::cell::RefCell;
 use std::path::Path;
+
+thread_local! {
+    static THREAD_STROKE_RENDERER: RefCell<krita_brush_engine::StrokeRenderer> =
+        RefCell::new(krita_brush_engine::StrokeRenderer::new());
+}
 
 #[no_mangle]
 pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativePing(
@@ -284,24 +294,197 @@ pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeStampKrita
     let tip_tuple = tip_bytes_opt
         .as_ref()
         .map(|b| (b.as_slice(), tip_w as usize, tip_h as usize));
-    krita_brush_engine::stamp_krita_stroke_onto_argb(
-        &mut argb_u32,
-        w,
-        h,
-        &points,
-        argb_color as u32,
-        brush_size,
-        spacing,
-        hardness,
-        flow,
-        tip_tuple,
-    );
+    THREAD_STROKE_RENDERER.with(|cell| {
+        if let Ok(mut renderer) = cell.try_borrow_mut() {
+            renderer.render_stroke_argb(
+                &mut argb_u32,
+                w,
+                h,
+                &points,
+                argb_color as u32,
+                brush_size,
+                spacing,
+                hardness,
+                1.0,
+                flow,
+                0.0,
+                1.0,
+                tip_tuple,
+            );
+        } else {
+            krita_brush_engine::stamp_krita_stroke_onto_argb(
+                &mut argb_u32,
+                w,
+                h,
+                &points,
+                argb_color as u32,
+                brush_size,
+                spacing,
+                hardness,
+                flow,
+                tip_tuple,
+            );
+        }
+    });
 
     let out_i32: Vec<i32> = argb_u32.into_iter().map(|v| v as i32).collect();
     if env.set_int_array_region(&target_argb, 0, &out_i32).is_err() {
         return JNI_FALSE;
     }
     JNI_TRUE
+}
+
+/// Zero-copy Direct ByteBuffer Krita brush stroke renderer with dirty-rect reporting.
+/// When `is_rgba_byte_order` is JNI_TRUE (Android `Bitmap.copyPixelsToBuffer` RGBA_8888 bytes),
+/// R and B channels of `argb_color` are swizzled so little-endian `[R, G, B, A]` memory is
+/// blended in-place without intermediate `IntArray` copies.
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeStampKritaStrokeDirectBuffer<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    target_direct: JByteBuffer<'local>,
+    width: jint,
+    height: jint,
+    points_xyp_flat: JFloatArray<'local>,
+    argb_color: jint,
+    brush_size: jfloat,
+    spacing: jfloat,
+    hardness: jfloat,
+    stroke_opacity: jfloat,
+    flow: jfloat,
+    angle_deg: jfloat,
+    aspect_ratio: jfloat,
+    tip_alpha: JByteArray<'local>,
+    tip_w: jint,
+    tip_h: jint,
+    is_rgba_byte_order: jboolean,
+    out_dirty_rect: JIntArray<'local>,
+) -> jboolean {
+    let w = width.max(0) as usize;
+    let h = height.max(0) as usize;
+    let Some(pixel_count) = w.checked_mul(h) else {
+        return JNI_FALSE;
+    };
+    let Some(required_bytes) = pixel_count.checked_mul(4) else {
+        return JNI_FALSE;
+    };
+    if pixel_count == 0 || target_direct.is_null() {
+        return JNI_FALSE;
+    }
+
+    let Ok(ptr) = env.get_direct_buffer_address(&target_direct) else {
+        return JNI_FALSE;
+    };
+    let Ok(cap) = env.get_direct_buffer_capacity(&target_direct) else {
+        return JNI_FALSE;
+    };
+    if ptr.is_null() || cap < required_bytes || (ptr as usize) % std::mem::align_of::<u32>() != 0 {
+        return JNI_FALSE;
+    }
+
+    let Ok(pts_len) = env.get_array_length(&points_xyp_flat) else {
+        return JNI_FALSE;
+    };
+    let mut flat_pts = vec![0.0f32; pts_len.max(0) as usize];
+    if !flat_pts.is_empty() && env.get_float_array_region(&points_xyp_flat, 0, &mut flat_pts).is_err() {
+        return JNI_FALSE;
+    }
+    let points: Vec<[f32; 3]> = flat_pts
+        .chunks_exact(3)
+        .map(|c| [c[0], c[1], c[2]])
+        .collect();
+    if points.is_empty() {
+        return JNI_FALSE;
+    }
+
+    let tip_bytes_opt = if !tip_alpha.is_null() && tip_w > 0 && tip_h > 0 {
+        env.convert_byte_array(&tip_alpha).ok()
+    } else {
+        None
+    };
+    let tip_tuple = tip_bytes_opt
+        .as_ref()
+        .map(|b| (b.as_slice(), tip_w as usize, tip_h as usize));
+
+    let raw_argb = argb_color as u32;
+    let color_for_mem = if is_rgba_byte_order == JNI_TRUE {
+        // Little-endian [R, G, B, A] bytes == 0xAABBGGRR u32
+        (raw_argb & 0xFF00_FF00) | ((raw_argb & 0x00FF_0000) >> 16) | ((raw_argb & 0x0000_00FF) << 16)
+    } else {
+        raw_argb
+    };
+
+    // SAFETY: `ptr` is non-null, 4-byte aligned, and `cap >= pixel_count * 4` verified above.
+    let target_slice = unsafe { std::slice::from_raw_parts_mut(ptr as *mut u32, pixel_count) };
+
+    let dirty = THREAD_STROKE_RENDERER.with(|cell| {
+        if let Ok(mut renderer) = cell.try_borrow_mut() {
+            renderer.render_stroke_argb(
+                target_slice,
+                w,
+                h,
+                &points,
+                color_for_mem,
+                brush_size,
+                spacing,
+                hardness,
+                stroke_opacity,
+                flow,
+                angle_deg,
+                aspect_ratio,
+                tip_tuple,
+            )
+        } else {
+            let mut fallback = krita_brush_engine::StrokeRenderer::new();
+            fallback.render_stroke_argb(
+                target_slice,
+                w,
+                h,
+                &points,
+                color_for_mem,
+                brush_size,
+                spacing,
+                hardness,
+                stroke_opacity,
+                flow,
+                angle_deg,
+                aspect_ratio,
+                tip_tuple,
+            )
+        }
+    });
+
+    if !out_dirty_rect.is_null() {
+        let rect_vals = [
+            dirty.min_x as jint,
+            dirty.min_y as jint,
+            dirty.max_x as jint,
+            dirty.max_y as jint,
+            if dirty.is_empty { 0 } else { 1 },
+        ];
+        let _ = env.set_int_array_region(&out_dirty_rect, 0, &rect_vals);
+    }
+
+    JNI_TRUE
+}
+
+/// Transfers ownership of selected timeline frames into a new Symbol without duplicating parent frames.
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeCreateSymbolTimelineJson<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    timeline_json: JString<'local>,
+    request_json: JString<'local>,
+) -> JString<'local> {
+    let tl_str: String = env.get_string(&timeline_json).map(|s| s.into()).unwrap_or_default();
+    let req_str: String = env.get_string(&request_json).map(|s| s.into()).unwrap_or_default();
+    if tl_str.is_empty() || req_str.is_empty() {
+        return JString::default();
+    }
+    match timeline_symbol::create_symbol_from_json(&tl_str, &req_str) {
+        Ok(out_json) => env.new_string(out_json).unwrap_or_default(),
+        Err(_) => JString::default(),
+    }
 }
 
 /// Task 4 JNI: Encodes a JSON LAN vector event into `KDB1` bincode binary packet bytes.
@@ -367,4 +550,191 @@ pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeStopMdnsRo
     _cls: JClass,
 ) {
     lan_network::stop_mdns_advertisement();
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeGetHardwareCapabilitiesJson<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    supports_vulkan: jboolean,
+    gles_major: jint,
+    gpu_renderer_hint: JString<'local>,
+) -> JString<'local> {
+    let hint: String = env
+        .get_string(&gpu_renderer_hint)
+        .map(|s| s.into())
+        .unwrap_or_default();
+    let report = hardware_backend::probe_hardware_report(
+        supports_vulkan == JNI_TRUE,
+        gles_major,
+        &hint,
+    );
+    match serde_json::to_string(&report) {
+        Ok(json) => env.new_string(json).unwrap_or_default(),
+        Err(_) => JString::default(),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeSetPowerProfile<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    profile_code: JString<'local>,
+) -> JString<'local> {
+    let raw: String = env.get_string(&profile_code).map(|s| s.into()).unwrap_or_default();
+    let mode = module_orchestrator::PowerProfileMode::from_str_lossy(&raw);
+    let snap = module_orchestrator::set_power_profile(mode);
+    match serde_json::to_string(&snap) {
+        Ok(json) => env.new_string(json).unwrap_or_default(),
+        Err(_) => JString::default(),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeSetThermalState<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    thermal_code: JString<'local>,
+) -> JString<'local> {
+    let raw: String = env.get_string(&thermal_code).map(|s| s.into()).unwrap_or_default();
+    let state = module_orchestrator::ThermalState::from_str_lossy(&raw);
+    let snap = module_orchestrator::set_thermal_state(state);
+    match serde_json::to_string(&snap) {
+        Ok(json) => env.new_string(json).unwrap_or_default(),
+        Err(_) => JString::default(),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeSetRustModuleEnabled<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    module_id: JString<'local>,
+    enabled: jboolean,
+) -> JString<'local> {
+    let raw: String = env.get_string(&module_id).map(|s| s.into()).unwrap_or_default();
+    if let Some(mid) = module_orchestrator::RustModuleId::from_str_lossy(&raw) {
+        let snap = module_orchestrator::set_module_enabled(mid, enabled == JNI_TRUE);
+        if let Ok(json) = serde_json::to_string(&snap) {
+            return env.new_string(json).unwrap_or_default();
+        }
+    }
+    let fallback = module_orchestrator::get_snapshot();
+    match serde_json::to_string(&fallback) {
+        Ok(json) => env.new_string(json).unwrap_or_default(),
+        Err(_) => JString::default(),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeGetOrchestratorStatusJson<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> JString<'local> {
+    let snap = module_orchestrator::get_snapshot();
+    match serde_json::to_string(&snap) {
+        Ok(json) => env.new_string(json).unwrap_or_default(),
+        Err(_) => JString::default(),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeNotifyPenUp(
+    _env: JNIEnv,
+    _cls: JClass,
+) {
+    module_orchestrator::record_pen_up();
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeSetActiveColor(
+    _env: JNIEnv,
+    _cls: JClass,
+    argb_color: jint,
+) -> jint {
+    i18n::set_active_color(argb_color as u32) as jint
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeGetActiveColor(
+    _env: JNIEnv,
+    _cls: JClass,
+) -> jint {
+    i18n::get_active_color() as jint
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeResolveLocale<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    raw_locale_tag: JString<'local>,
+) -> JString<'local> {
+    let raw: String = env.get_string(&raw_locale_tag).map(|s| s.into()).unwrap_or_default();
+    let code = i18n::resolve_and_set_locale(&raw);
+    env.new_string(code).unwrap_or_default()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeGetTranslationCatalogJson<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    locale_tag: JString<'local>,
+) -> JString<'local> {
+    let raw: String = env.get_string(&locale_tag).map(|s| s.into()).unwrap_or_default();
+    let json = i18n::catalog_json_for_tag(&raw);
+    env.new_string(json).unwrap_or_default()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeBlitDirtyRectToNativeSurface<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    surface: JObject<'local>,
+    src_direct: JByteBuffer<'local>,
+    width: jint,
+    height: jint,
+    min_x: jint,
+    min_y: jint,
+    max_x: jint,
+    max_y: jint,
+) -> jboolean {
+    let w = width.max(0) as usize;
+    let h = height.max(0) as usize;
+    let Some(pixel_count) = w.checked_mul(h) else {
+        return JNI_FALSE;
+    };
+    let Some(req_bytes) = pixel_count.checked_mul(4) else {
+        return JNI_FALSE;
+    };
+    if pixel_count == 0 || surface.is_null() || src_direct.is_null() {
+        return JNI_FALSE;
+    }
+    let Ok(ptr) = env.get_direct_buffer_address(&src_direct) else {
+        return JNI_FALSE;
+    };
+    let Ok(cap) = env.get_direct_buffer_capacity(&src_direct) else {
+        return JNI_FALSE;
+    };
+    if ptr.is_null() || cap < req_bytes || (ptr as usize) % std::mem::align_of::<u32>() != 0 {
+        return JNI_FALSE;
+    }
+    // SAFETY: `ptr` verified non-null, 4-byte aligned, `cap >= req_bytes`.
+    let src_rgba = unsafe { std::slice::from_raw_parts(ptr as *const u32, pixel_count) };
+    let env_raw = env.get_native_interface() as *mut std::ffi::c_void;
+    let surf_raw = surface.as_raw() as *mut std::ffi::c_void;
+    // SAFETY: `env_raw` and `surf_raw` are active JNI pointers within this call frame.
+    let ok = unsafe {
+        hardware_backend::blit_dirty_rect_to_android_surface(
+            env_raw,
+            surf_raw,
+            src_rgba,
+            w,
+            h,
+            min_x.max(0) as usize,
+            min_y.max(0) as usize,
+            max_x.max(0) as usize,
+            max_y.max(0) as usize,
+        )
+    };
+    if ok { JNI_TRUE } else { JNI_FALSE }
 }

@@ -455,7 +455,11 @@ fun ProcreateBrushPickerSheet(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Tam: ${brushSize.toInt()}px", fontSize = 9.sp, color = textColor.copy(alpha = 0.8f))
+                        Text(
+                            text = if (selectedTool == ToolType.ERASER) "Tam. Borracha: ${brushSize.toInt()}px" else "Tam: ${brushSize.toInt()}px",
+                            fontSize = 9.sp,
+                            color = textColor.copy(alpha = 0.8f)
+                        )
                         Slider(
                             value = brushSize,
                             onValueChange = onChangeSize,

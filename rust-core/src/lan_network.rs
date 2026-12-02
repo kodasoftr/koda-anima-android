@@ -108,10 +108,16 @@ pub fn encode_binary_delta(packet: &LanWirePacket) -> Result<Vec<u8>, LanEngineE
 
 /// Decodes a `KDB1`-prefixed binary delta frame back into a strongly-typed `LanWirePacket`.
 pub fn decode_binary_delta(frame: &[u8]) -> Result<LanWirePacket, LanEngineError> {
-    if frame.len() < 5 || frame[..4] != BINARY_DELTA_MAGIC {
+    if frame.get(..4) != Some(&BINARY_DELTA_MAGIC) {
         return Err(LanEngineError::InvalidBinaryMagic);
     }
-    bincode::deserialize(&frame[4..]).map_err(|e| LanEngineError::SerializationFailed(e.to_string()))
+    let Some(body) = frame.get(4..) else {
+        return Err(LanEngineError::InvalidBinaryMagic);
+    };
+    if body.is_empty() {
+        return Err(LanEngineError::InvalidBinaryMagic);
+    }
+    bincode::deserialize(body).map_err(|e| LanEngineError::SerializationFailed(e.to_string()))
 }
 
 struct MdnsHandle {
@@ -120,9 +126,14 @@ struct MdnsHandle {
 }
 
 static MDNS_STATE: OnceLock<Arc<Mutex<Option<MdnsHandle>>>> = OnceLock::new();
+static QUIC_STATE: OnceLock<Mutex<Option<quinn::Endpoint>>> = OnceLock::new();
 
 fn mdns_mutex() -> &'static Arc<Mutex<Option<MdnsHandle>>> {
     MDNS_STATE.get_or_init(|| Arc::new(Mutex::new(None)))
+}
+
+fn quic_mutex() -> &'static Mutex<Option<quinn::Endpoint>> {
+    QUIC_STATE.get_or_init(|| Mutex::new(None))
 }
 
 /// Registers this Kodanima Studio room/device automatically via mDNS (`_kodanima._tcp.local.`)
@@ -175,6 +186,23 @@ pub fn stop_mdns_advertisement() {
     }
 }
 
+/// Completely tears down both mDNS advertisements and any active QUIC endpoint so zero
+/// background threads, timers, or open UDP/TCP sockets remain alive when LAN is disabled.
+pub fn shutdown_lan_completely() {
+    stop_mdns_advertisement();
+    if let Ok(mut guard) = quic_mutex().lock() {
+        if let Some(ep) = guard.take() {
+            ep.close(0u32.into(), b"lan_disabled");
+        }
+    }
+}
+
+pub fn is_lan_running() -> bool {
+    let mdns_on = mdns_mutex().lock().map(|g| g.is_some()).unwrap_or(false);
+    let quic_on = quic_mutex().lock().map(|g| g.is_some()).unwrap_or(false);
+    mdns_on || quic_on
+}
+
 /// Builds a self-signed TLS 1.3 QUIC server config (`quinn`) for ultra-low-latency LAN delta streaming.
 pub fn create_quic_server_endpoint(bind_addr: SocketAddr) -> Result<quinn::Endpoint, LanEngineError> {
     let cert = rcgen::generate_simple_self_signed(vec!["kodanima.local".to_string()])
@@ -185,6 +213,10 @@ pub fn create_quic_server_endpoint(bind_addr: SocketAddr) -> Result<quinn::Endpo
     );
     let server_cfg = quinn::ServerConfig::with_single_cert(vec![cert_der], priv_key)
         .map_err(|e| LanEngineError::QuicTransportError(e.to_string()))?;
-    quinn::Endpoint::server(server_cfg, bind_addr)
-        .map_err(|e| LanEngineError::QuicTransportError(e.to_string()))
+    let endpoint = quinn::Endpoint::server(server_cfg, bind_addr)
+        .map_err(|e| LanEngineError::QuicTransportError(e.to_string()))?;
+    if let Ok(mut guard) = quic_mutex().lock() {
+        *guard = Some(endpoint.clone());
+    }
+    Ok(endpoint)
 }

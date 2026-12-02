@@ -463,45 +463,59 @@ fun SymbolContextualControls(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .padding(horizontal = 6.dp, vertical = 2.dp)
             .testTag("symbol_context_bar"),
         color = surface,
-        shape = RoundedCornerShape(14.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
-        shadowElevation = 8.dp
+        shape = RoundedCornerShape(10.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, accent.copy(alpha = 0.42f)),
+        shadowElevation = 6.dp
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 if (hasMultiSelection) {
-                    Button(
-                        onClick = onCreateSymbolClick,
-                        colors = ButtonDefaults.buttonColors(containerColor = accent),
+                    Surface(
                         modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("create_symbol_contextual_btn")
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onCreateSymbolClick)
+                            .testTag("create_symbol_contextual_btn"),
+                        color = accent
                     ) {
-                        Icon(Icons.Default.Extension, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Criar Símbolo ($selectionCountLabel)", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Default.Extension, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
+                            Text("Criar Símbolo ($selectionCountLabel)", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
-                    OutlinedButton(
-                        onClick = onClearSelectionClick,
+                    Surface(
                         modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("clear_timeline_selection_btn")
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onClearSelectionClick)
+                            .testTag("clear_timeline_selection_btn"),
+                        color = card,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, textSecondary.copy(alpha = 0.3f))
                     ) {
-                        Icon(Icons.Default.Close, contentDescription = "Limpar seleção", tint = textSecondary, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Limpar", color = textSecondary, fontSize = 12.sp)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Limpar seleção", tint = textSecondary, modifier = Modifier.size(13.dp))
+                            Text("Limpar", color = textSecondary, fontSize = 10.5.sp)
+                        }
                     }
                 }
 
@@ -511,157 +525,195 @@ fun SymbolContextualControls(
                     val behTag = if (selectedInstance.behavior == SymbolBehavior.MOVIE_CLIP) "MC" else "G"
 
                     Surface(
-                        color = accent.copy(alpha = 0.2f),
-                        shape = RoundedCornerShape(8.dp)
+                        color = accent.copy(alpha = 0.18f),
+                        shape = RoundedCornerShape(7.dp),
+                        modifier = Modifier.height(32.dp)
                     ) {
-                        Text(
-                            text = "[$behTag] ${selectedInstance.name}",
-                            color = accent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
-                        )
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 7.dp)) {
+                            Text(
+                                text = "[$behTag] ${selectedInstance.name}",
+                                color = accent,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
                     }
 
-                    Button(
-                        onClick = { onEnterEditClick(selectedInstance.id) },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00BFA5)),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("edit_symbol_btn")
-                    ) {
-                        Icon(Icons.Default.Edit, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Editar Símbolo", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-
+                    // Compact Edit button
                     Surface(
                         modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onEnterEditClick(selectedInstance.id) }
+                            .testTag("edit_symbol_btn"),
+                        color = Color(0xFF00BFA5)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(Icons.Default.Edit, contentDescription = "Editar símbolo", tint = Color.White, modifier = Modifier.size(13.dp))
+                            Text("Editar", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    // Compact Move toggle button
+                    Surface(
+                        modifier = Modifier
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
                             .clickable(onClick = onToggleTransformMode)
                             .testTag("symbol_transform_mode_btn"),
                         color = if (isTransformMode) accent else card,
                         border = androidx.compose.foundation.BorderStroke(1.dp, accent.copy(alpha = 0.5f))
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            Icon(Icons.Default.OpenWith, contentDescription = "Mover", tint = if (isTransformMode) Color.White else textPrimary, modifier = Modifier.size(16.dp))
-                            Text("Mover", color = if (isTransformMode) Color.White else textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Icon(Icons.Default.OpenWith, contentDescription = "Mover", tint = if (isTransformMode) Color.White else textPrimary, modifier = Modifier.size(13.dp))
+                            Text("Mover", color = if (isTransformMode) Color.White else textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    // Compact Quick Rotate (-15° / angle / +15°)
+                    Surface(
+                        modifier = Modifier
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onUpdateTransform(selectedInstance.id, null, null, eval.rotationZ - 15f, null) }
+                            .testTag("symbol_rotate_ccw_btn"),
+                        color = card,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, accent.copy(alpha = 0.35f))
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 7.dp)) {
+                            Text("-15°", color = textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onUpdateTransform(selectedInstance.id, null, null, eval.rotationZ + 15f, null) }
+                            .testTag("symbol_rotate_cw_btn"),
+                        color = card,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, accent.copy(alpha = 0.35f))
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 7.dp)) {
+                            Text("+15°", color = textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                         }
                     }
 
                     Surface(
                         modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
                             .clickable { onInsertKeyframeF6(selectedInstance.id) }
                             .testTag("symbol_insert_keyframe_btn"),
                         color = card,
                         border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFFB300).copy(alpha = 0.65f))
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+                            modifier = Modifier.padding(horizontal = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Icon(Icons.Default.Add, contentDescription = null, tint = Color(0xFFFFCA28), modifier = Modifier.size(16.dp))
-                            Text("Keyframe", color = Color(0xFFFFCA28), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Icon(Icons.Default.Add, contentDescription = "Keyframe", tint = Color(0xFFFFCA28), modifier = Modifier.size(13.dp))
+                            Text("Kf", color = Color(0xFFFFCA28), fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                         }
                     }
 
                     Surface(
                         modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
                             .clickable { onExtendDurationF5(selectedInstance.id) }
                             .testTag("symbol_extend_f5_btn"),
                         color = card,
                         border = androidx.compose.foundation.BorderStroke(1.dp, textSecondary.copy(alpha = 0.35f))
                     ) {
-                        Text(
-                            text = "+F5 (${selectedInstance.durationTicks}q)",
-                            color = textPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 13.dp)
-                        )
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 7.dp)) {
+                            Text(
+                                text = "+F5 (${selectedInstance.durationTicks}q)",
+                                color = textPrimary,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
                     }
 
                     Surface(
                         modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
                             .clickable { onToggleAutoInterpolate(selectedInstance.id) }
                             .testTag("symbol_auto_interp_btn"),
                         color = if (selectedInstance.autoInterpolate) accent.copy(alpha = 0.22f) else card,
                         border = androidx.compose.foundation.BorderStroke(1.dp, if (selectedInstance.autoInterpolate) accent else textSecondary.copy(alpha = 0.3f))
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+                            modifier = Modifier.padding(horizontal = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = if (selectedInstance.autoInterpolate) accent else textSecondary, modifier = Modifier.size(15.dp))
-                            Text("Tween", color = if (selectedInstance.autoInterpolate) accent else textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = if (selectedInstance.autoInterpolate) accent else textSecondary, modifier = Modifier.size(12.dp))
+                            Text("Tween", color = if (selectedInstance.autoInterpolate) accent else textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
 
                     Surface(
                         modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
                             .clickable { showInspectorDetails = !showInspectorDetails }
                             .testTag("symbol_inspector_toggle_btn"),
                         color = if (showInspectorDetails) accent.copy(alpha = 0.2f) else card
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+                            modifier = Modifier.padding(horizontal = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            Icon(Icons.Default.Tune, contentDescription = "Ajustes", tint = textPrimary, modifier = Modifier.size(15.dp))
-                            Text("Ajustes", color = textPrimary, fontSize = 12.sp)
+                            Icon(Icons.Default.Tune, contentDescription = "Ajustes", tint = textPrimary, modifier = Modifier.size(13.dp))
+                            Text("Ajustes", color = textPrimary, fontSize = 10.5.sp)
                         }
                     }
 
                     if (symbolCount > 0) {
                         Surface(
                             modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .height(32.dp)
+                                .clip(RoundedCornerShape(8.dp))
                                 .clickable(onClick = onOpenLibraryClick)
                                 .testTag("symbol_library_btn"),
                             color = card
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+                                modifier = Modifier.padding(horizontal = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
-                                Icon(Icons.Default.FolderSpecial, contentDescription = "Biblioteca", tint = accent, modifier = Modifier.size(15.dp))
-                                Text("Biblioteca ($symbolCount)", color = textPrimary, fontSize = 12.sp)
+                                Icon(Icons.Default.FolderSpecial, contentDescription = "Biblioteca", tint = accent, modifier = Modifier.size(13.dp))
+                                Text("Bib ($symbolCount)", color = textPrimary, fontSize = 10.5.sp)
                             }
                         }
                     }
 
-                    IconButton(
-                        onClick = { onDeleteInstance(selectedInstance.id) },
+                    Box(
                         modifier = Modifier
-                            .size(48.dp)
-                            .testTag("symbol_delete_instance_btn")
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFFEF5350).copy(alpha = 0.14f))
+                            .clickable { onDeleteInstance(selectedInstance.id) }
+                            .testTag("symbol_delete_instance_btn"),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.Delete, contentDescription = "Remover Instância", tint = Color(0xFFEF5350))
+                        Icon(Icons.Default.Delete, contentDescription = "Remover Instância", tint = Color(0xFFEF5350), modifier = Modifier.size(15.dp))
                     }
 
-                    if (showInspectorDetails) {
-                        Spacer(Modifier.width(4.dp))
-                    }
-
-                    // Sync unused eval reference safely in expanded inspector below
                     if (false) {
                         Text("${eval.scaleX} $localTick")
                     }
@@ -674,28 +726,30 @@ fun SymbolContextualControls(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(card, RoundedCornerShape(10.dp))
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .background(card, RoundedCornerShape(8.dp))
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         SymbolBehavior.entries.forEach { beh ->
                             val sel = selectedInstance.behavior == beh
                             Surface(
                                 modifier = Modifier
-                                    .heightIn(min = 40.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .height(30.dp)
+                                    .clip(RoundedCornerShape(7.dp))
                                     .clickable { onChangeBehavior(selectedInstance.id, beh) },
                                 color = if (sel) accent.copy(alpha = 0.25f) else surface,
                                 border = androidx.compose.foundation.BorderStroke(1.dp, if (sel) accent else textSecondary.copy(alpha = 0.25f))
                             ) {
-                                Text(beh.labelPt, color = textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp))
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
+                                    Text(beh.labelPt, color = textPrimary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
 
@@ -704,38 +758,40 @@ fun SymbolContextualControls(
                                 val sel = selectedInstance.playMode == mode
                                 Surface(
                                     modifier = Modifier
-                                        .heightIn(min = 40.dp)
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .height(30.dp)
+                                        .clip(RoundedCornerShape(7.dp))
                                         .clickable { onChangePlayMode(selectedInstance.id, mode) }
                                         .testTag("symbol_play_mode_${mode.name.lowercase()}"),
                                     color = if (sel) Color(0xFF00BFA5).copy(alpha = 0.25f) else surface,
                                     border = androidx.compose.foundation.BorderStroke(1.dp, if (sel) Color(0xFF00BFA5) else textSecondary.copy(alpha = 0.25f))
                                 ) {
-                                    Text(mode.labelPt, color = textPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp))
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
+                                        Text(mode.labelPt, color = textPrimary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                                    }
                                 }
                             }
                             Text(
-                                text = "1º Quadro: ${selectedInstance.firstFrameOffset + 1}",
+                                text = "1ºQ:${selectedInstance.firstFrameOffset + 1}",
                                 color = textSecondary,
-                                fontSize = 11.sp
+                                fontSize = 10.sp
                             )
                             Surface(
                                 modifier = Modifier
-                                    .size(40.dp)
+                                    .size(28.dp)
                                     .clip(CircleShape)
                                     .clickable { onChangeFirstFrameOffset(selectedInstance.id, (selectedInstance.firstFrameOffset - 1).coerceAtLeast(0)) },
                                 color = surface
                             ) {
-                                Box(contentAlignment = Alignment.Center) { Text("-", color = textPrimary, fontWeight = FontWeight.Bold) }
+                                Box(contentAlignment = Alignment.Center) { Text("-", color = textPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
                             }
                             Surface(
                                 modifier = Modifier
-                                    .size(40.dp)
+                                    .size(28.dp)
                                     .clip(CircleShape)
                                     .clickable { onChangeFirstFrameOffset(selectedInstance.id, selectedInstance.firstFrameOffset + 1) },
                                 color = surface
                             ) {
-                                Box(contentAlignment = Alignment.Center) { Text("+", color = textPrimary, fontWeight = FontWeight.Bold) }
+                                Box(contentAlignment = Alignment.Center) { Text("+", color = textPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
                             }
                         }
 
@@ -743,53 +799,56 @@ fun SymbolContextualControls(
                         val nextCurve = curves[(curves.indexOf(eval.easing) + 1) % curves.size]
                         Surface(
                             modifier = Modifier
-                                .heightIn(min = 40.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                                .height(30.dp)
+                                .clip(RoundedCornerShape(7.dp))
                                 .clickable { onChangeEasing(selectedInstance.id, localTick, nextCurve) }
                                 .testTag("symbol_easing_cycle_btn"),
                             color = surface,
                             border = androidx.compose.foundation.BorderStroke(1.dp, accent.copy(alpha = 0.4f))
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
-                                Icon(Icons.Default.Timeline, contentDescription = null, tint = accent, modifier = Modifier.size(14.dp))
-                                Text("Curva: ${eval.easing.labelPt}", color = textPrimary, fontSize = 11.sp)
+                                Icon(Icons.Default.Timeline, contentDescription = null, tint = accent, modifier = Modifier.size(12.dp))
+                                Text("Curva: ${eval.easing.labelPt}", color = textPrimary, fontSize = 10.sp)
                             }
                         }
                     }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Escala ${(eval.scaleX * 100).roundToInt()}%", color = textSecondary, fontSize = 11.sp)
+                            Text("Escala ${(eval.scaleX * 100).roundToInt()}%", color = textSecondary, fontSize = 10.sp)
                             Slider(
                                 value = eval.scaleX.coerceIn(0.2f, 3.0f),
                                 onValueChange = { s -> onUpdateTransform(selectedInstance.id, s, s, null, null) },
                                 valueRange = 0.2f..3.0f,
+                                modifier = Modifier.height(26.dp),
                                 colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Rotação ${eval.rotationZ.roundToInt()}°", color = textSecondary, fontSize = 11.sp)
+                            Text("Rotação ${eval.rotationZ.roundToInt()}°", color = textSecondary, fontSize = 10.sp)
                             Slider(
                                 value = eval.rotationZ.coerceIn(-180f, 180f),
                                 onValueChange = { r -> onUpdateTransform(selectedInstance.id, null, null, r, null) },
                                 valueRange = -180f..180f,
+                                modifier = Modifier.height(26.dp),
                                 colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Alpha ${(eval.opacity * 100).roundToInt()}%", color = textSecondary, fontSize = 11.sp)
+                            Text("Alpha ${(eval.opacity * 100).roundToInt()}%", color = textSecondary, fontSize = 10.sp)
                             Slider(
                                 value = eval.opacity.coerceIn(0f, 1f),
                                 onValueChange = { a -> onUpdateTransform(selectedInstance.id, null, null, null, a) },
                                 valueRange = 0f..1f,
+                                modifier = Modifier.height(26.dp),
                                 colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
                             )
                         }
@@ -804,8 +863,10 @@ fun SymbolContextualControls(
 fun SymbolLibrarySheet(
     symbols: List<TimelineSymbolDefinition>,
     theme: KodanimaTheme,
+    currentSymbolTrackIndex: Int = 0,
+    hasExistingInstances: Boolean = false,
     onDismiss: () -> Unit,
-    onPlaceInstance: (String) -> Unit,
+    onPlaceInstance: (symbolId: String, createNewSymbolLayer: Boolean) -> Unit,
     onDuplicateSymbol: (String) -> Unit
 ) {
     val accent = Color(theme.accent)
@@ -813,13 +874,14 @@ fun SymbolLibrarySheet(
     val cardColor = Color(theme.bg)
     val textPrimary = Color(theme.text)
     val textSecondary = textPrimary.copy(alpha = 0.72f)
+    var createNewLayer by remember { mutableStateOf(false) }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             modifier = Modifier
                 .widthIn(max = 460.dp)
                 .fillMaxWidth()
-                .heightIn(max = 520.dp)
+                .heightIn(max = 540.dp)
                 .testTag("symbol_library_sheet"),
             shape = RoundedCornerShape(18.dp),
             color = surfaceColor,
@@ -845,6 +907,68 @@ fun SymbolLibrarySheet(
                     }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Default.Close, contentDescription = "Fechar", tint = textSecondary)
+                    }
+                }
+
+                if (symbols.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Destino na Timeline ao inserir:",
+                            color = textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { createNewLayer = false }
+                                    .testTag("symbol_lib_dest_current"),
+                                color = if (!createNewLayer) accent.copy(alpha = 0.22f) else cardColor,
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.2.dp,
+                                    if (!createNewLayer) accent else textSecondary.copy(alpha = 0.25f)
+                                )
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                                    Text(
+                                        text = if (hasExistingInstances) "Camada Atual (S${currentSymbolTrackIndex + 1})" else "Camada de Símbolo 1",
+                                        color = if (!createNewLayer) accent else textPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { createNewLayer = true }
+                                    .testTag("symbol_lib_dest_new"),
+                                color = if (createNewLayer) Color(0xFF00BFA5).copy(alpha = 0.22f) else cardColor,
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.2.dp,
+                                    if (createNewLayer) Color(0xFF00BFA5) else textSecondary.copy(alpha = 0.25f)
+                                )
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                                    Text(
+                                        text = "+ Nova Camada Símbolo",
+                                        color = if (createNewLayer) Color(0xFF00BFA5) else textPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -897,15 +1021,15 @@ fun SymbolLibrarySheet(
                                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                                         IconButton(
                                             onClick = { onDuplicateSymbol(sym.id) },
-                                            modifier = Modifier.size(48.dp)
+                                            modifier = Modifier.size(40.dp)
                                         ) {
-                                            Icon(Icons.Default.ContentCopy, contentDescription = "Duplicar", tint = textSecondary, modifier = Modifier.size(18.dp))
+                                            Icon(Icons.Default.ContentCopy, contentDescription = "Duplicar", tint = textSecondary, modifier = Modifier.size(16.dp))
                                         }
                                         Button(
-                                            onClick = { onPlaceInstance(sym.id) },
+                                            onClick = { onPlaceInstance(sym.id, createNewLayer) },
                                             colors = ButtonDefaults.buttonColors(containerColor = accent),
                                             modifier = Modifier
-                                                .heightIn(min = 48.dp)
+                                                .heightIn(min = 38.dp)
                                                 .testTag("symbol_lib_insert_${sym.id}")
                                         ) {
                                             Text("Inserir", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)

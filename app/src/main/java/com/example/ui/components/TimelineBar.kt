@@ -149,6 +149,9 @@ fun TimelineBar(
     onSelectSymbolInstance: ((String?) -> Unit)? = null,
     onEnterSymbolEdit: ((String) -> Unit)? = null,
     onResizeSymbolDuration: ((String, Int) -> Unit)? = null,
+    activeSymbolTrackIndex: Int = 0,
+    onSelectSymbolTrack: ((Int) -> Unit)? = null,
+    onMoveSymbolStart: ((String, Int) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val scrollState = rememberScrollState()
@@ -184,6 +187,8 @@ fun TimelineBar(
     var isMultiSelectMode by remember { mutableStateOf(false) }
     var draggingSymbolId by remember { mutableStateOf<String?>(null) }
     var liveSymbolDur by remember { mutableStateOf<Int?>(null) }
+    var movingSymbolId by remember { mutableStateOf<String?>(null) }
+    var liveSymbolStart by remember { mutableStateOf<Int?>(null) }
 
     val audioAsset = mediaAssets.firstOrNull { it.type == "audio" }
     val safeFps = max(1, fps)
@@ -740,7 +745,9 @@ fun TimelineBar(
             val rowH = 30f
             val tracksBoxMaxH = 92f
             val tracksHeightDp = (effectiveLayers.size.coerceAtLeast(1) * rowH).coerceAtMost(tracksBoxMaxH)
-            val totalPinçaHeightDp = 20f + 2f + tracksHeightDp + (if (symbolInstances.isNotEmpty()) 27f else 0f) + if (audioAsset != null) 25f else 0f
+            val symbolTrackCount = if (symbolInstances.isEmpty()) 0
+            else ((symbolInstances.maxOfOrNull { it.layerIndex.coerceAtLeast(0) } ?: 0) + 1).coerceAtLeast(1)
+            val totalPinçaHeightDp = 20f + 2f + tracksHeightDp + (symbolTrackCount * 27f) + if (audioAsset != null) 25f else 0f
 
             Row(
                 modifier = Modifier
@@ -812,19 +819,27 @@ fun TimelineBar(
                             }
                         }
                     }
-                    if (symbolInstances.isNotEmpty()) {
+                    for (trackIdx in 0 until symbolTrackCount) {
+                        val isSymTrackActive = trackIdx == activeSymbolTrackIndex
                         Spacer(modifier = Modifier.height(3.dp))
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(24.dp)
                                 .clip(RoundedCornerShape(5.dp))
-                                .background(accentColor.copy(alpha = 0.16f)),
+                                .background(if (isSymTrackActive) accentColor.copy(alpha = 0.28f) else accentColor.copy(alpha = 0.14f))
+                                .border(
+                                    width = if (isSymTrackActive) 1.dp else 0.5.dp,
+                                    color = if (isSymTrackActive) accentColor else subtleBorder,
+                                    shape = RoundedCornerShape(5.dp)
+                                )
+                                .clickable { onSelectSymbolTrack?.invoke(trackIdx) }
+                                .testTag("mobile_symbol_track_row_$trackIdx"),
                             contentAlignment = Alignment.Center
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Icon(Icons.Default.Extension, contentDescription = "Símbolos", tint = accentColor, modifier = Modifier.size(11.dp))
-                                Text("Símb.", fontSize = 8.sp, fontWeight = FontWeight.Bold, color = accentColor)
+                                Icon(Icons.Default.Extension, contentDescription = "Símbolos S${trackIdx + 1}", tint = accentColor, modifier = Modifier.size(11.dp))
+                                Text("Sím.${trackIdx + 1}", fontSize = 8.sp, fontWeight = FontWeight.Bold, color = accentColor)
                             }
                         }
                     }
@@ -1137,20 +1152,25 @@ fun TimelineBar(
                                 }
                             }
 
-                            // 2b. Dedicated Flash CS3 Symbol Instances Track Row (Spans, Badges, Diamonds, Stretch, Double-Tap Edit)
-                            if (symbolInstances.isNotEmpty()) {
+                            // 2b. Dedicated Flash CS3 Symbol Instances Track Rows (Multi-Track, Move, Stretch, Diamonds, Double-Tap Edit)
+                            for (trackIdx in 0 until symbolTrackCount) {
+                                val trackSymbols = symbolInstances.filter { it.layerIndex.coerceAtLeast(0) == trackIdx }
+                                val isSymTrackActive = trackIdx == activeSymbolTrackIndex
                                 Spacer(modifier = Modifier.height(3.dp))
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(24.dp)
                                         .clip(RoundedCornerShape(5.dp))
-                                        .background(accentColor.copy(alpha = 0.08f))
+                                        .background(if (isSymTrackActive) accentColor.copy(alpha = 0.14f) else accentColor.copy(alpha = 0.06f))
                                 ) {
-                                    symbolInstances.forEach { inst ->
+                                    trackSymbols.forEach { inst ->
                                         val displayDur = if (draggingSymbolId == inst.id && liveSymbolDur != null) {
                                             liveSymbolDur!!
                                         } else inst.durationTicks.coerceAtLeast(1)
+                                        val displayStart = (if (movingSymbolId == inst.id && liveSymbolStart != null) {
+                                            liveSymbolStart!!
+                                        } else inst.startTick).coerceAtLeast(0)
                                         val isInstSelected = inst.id == selectedSymbolInstanceId
                                         val spanWidthDp = (displayDur * dpPerTick - 2f).coerceAtLeast(30f).dp
                                         val behBadge = if (inst.behavior == SymbolBehavior.MOVIE_CLIP) "MC" else "G"
@@ -1163,7 +1183,7 @@ fun TimelineBar(
                                         val barAccent = if (inst.behavior == SymbolBehavior.MOVIE_CLIP) Color(0xFF00BFA5) else accentColor
                                         Box(
                                             modifier = Modifier
-                                                .offset(x = (inst.startTick * dpPerTick).dp)
+                                                .offset(x = (displayStart * dpPerTick).dp)
                                                 .width(spanWidthDp)
                                                 .fillMaxHeight()
                                                 .clip(RoundedCornerShape(5.dp))
@@ -1176,8 +1196,42 @@ fun TimelineBar(
                                                     color = if (isInstSelected) barAccent else barAccent.copy(alpha = 0.6f),
                                                     shape = RoundedCornerShape(5.dp)
                                                 )
+                                                .pointerInput(inst.id, inst.startTick) {
+                                                    var accum = 0f
+                                                    val tickPx = with(density) { dpPerTick.dp.toPx() }.coerceAtLeast(1f)
+                                                    detectHorizontalDragGestures(
+                                                        onDragStart = {
+                                                            accum = 0f
+                                                            movingSymbolId = inst.id
+                                                            liveSymbolStart = inst.startTick
+                                                            onSelectSymbolTrack?.invoke(trackIdx)
+                                                            onSelectSymbolInstance?.invoke(inst.id)
+                                                        },
+                                                        onHorizontalDrag = { change, dragAmount ->
+                                                            change.consume()
+                                                            accum += dragAmount
+                                                            val delta = (accum / tickPx).roundToInt()
+                                                            liveSymbolStart = (inst.startTick + delta).coerceAtLeast(0)
+                                                        },
+                                                        onDragEnd = {
+                                                            val finalStart = liveSymbolStart ?: inst.startTick
+                                                            movingSymbolId = null
+                                                            liveSymbolStart = null
+                                                            if (finalStart != inst.startTick) {
+                                                                onMoveSymbolStart?.invoke(inst.id, finalStart)
+                                                            }
+                                                        },
+                                                        onDragCancel = {
+                                                            movingSymbolId = null
+                                                            liveSymbolStart = null
+                                                        }
+                                                    )
+                                                }
                                                 .combinedClickable(
-                                                    onClick = { onSelectSymbolInstance?.invoke(inst.id) },
+                                                    onClick = {
+                                                        onSelectSymbolTrack?.invoke(trackIdx)
+                                                        onSelectSymbolInstance?.invoke(inst.id)
+                                                    },
                                                     onDoubleClick = { onEnterSymbolEdit?.invoke(inst.id) }
                                                 )
                                                 .testTag("mobile_symbol_span_${inst.id}")

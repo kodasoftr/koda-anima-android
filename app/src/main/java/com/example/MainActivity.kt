@@ -124,8 +124,15 @@ class MainActivity : ComponentActivity() {
 
             MyApplicationTheme(kodanimaTheme = uiState.preferences.theme) {
                 val colorScheme = MaterialTheme.colorScheme
+                val resolvedLangCode = uiState.preferences.appLanguage.ifBlank {
+                    com.example.model.I18nManager.detectSystemLanguageCode()
+                }
+                val appStrings = remember(resolvedLangCode) {
+                    com.example.model.I18nManager.stringsFor(resolvedLangCode)
+                }
                 CompositionLocalProvider(
-                    LocalDensity provides customDensity
+                    LocalDensity provides customDensity,
+                    com.example.model.LocalAppStrings provides appStrings
                 ) {
                     Surface(
                         modifier = Modifier.fillMaxSize(),

@@ -14,6 +14,7 @@ import android.os.SystemClock
 import androidx.annotation.RequiresApi
 import com.example.model.DrawingStroke
 import com.example.model.Layer
+import com.example.model.LayerBlendEffect
 import com.example.model.OnionSkinSettings
 import com.example.model.ToolType
 import kotlin.math.abs
@@ -557,6 +558,11 @@ class CanvasTileCache(
         currentBytes = 0
         currentRenderNodes = 0
         drainQuarantineOnUiThread(forceAll = true)
+    }
+
+    @Synchronized
+    fun remove(key: TileKey) {
+        removeInternal(key)
     }
 
     private fun removeInternal(key: TileKey) {
@@ -1237,10 +1243,21 @@ class CanvasTileEngine(
             TileSliceSpec.LayersSlice(sliceTag, contentHash, layers, projWidth, projHeight, densityMult)
         } else null
         val stampAlpha = (layers?.lastOrNull { it.isVisible }?.opacity ?: 1.0f).coerceIn(0f, 1f)
+        val canEraserCopyOnWrite = stroke.tool == ToolType.ERASER &&
+            layers?.size == 1 &&
+            !layers[0].isClippingMask &&
+            layers[0].blendEffect == LayerBlendEffect.NORMAL
+        val activeLod = activePlan?.lodLevel
 
         for (oldTile in existingTiles) {
             if (oldTile.bitmap.isRecycled) continue
-            val updatedTile = if (stroke.tool == ToolType.ERASER && specForFullRender != null) {
+            // Skip synchronous full re-rasterization of off-LOD tiles on UI thread during erase/stroke lift;
+            // evict the stale off-LOD tile so rapid zoom fallbacks don't flash un-erased content.
+            if (activeLod != null && oldTile.key.lodLevel != activeLod && stroke.tool == ToolType.ERASER) {
+                tileCache.remove(oldTile.key)
+                continue
+            }
+            val updatedTile = if (stroke.tool == ToolType.ERASER && !canEraserCopyOnWrite && specForFullRender != null) {
                 renderTile(
                     spec = specForFullRender,
                     key = oldTile.key,
@@ -1317,6 +1334,47 @@ class CanvasTileEngine(
                 }
             }
         }
+    }
+
+    /**
+     * Fast O(1) blit of cached visible tiles onto an offscreen canvas (e.g. eraser work buffer)
+     * when every visible tile for [sliceTag]/[contentHash] at [plan].lodLevel is already cached or known empty.
+     * Returns true if the cache completely covered the visible area, false if caller should fall back to vector draw.
+     */
+    fun tryBlitCompleteVisibleSlice(
+        canvas: Canvas,
+        projToDestMatrix: Matrix,
+        plan: TilePlan,
+        sliceTag: String,
+        contentHash: Int
+    ): Boolean {
+        val visible = plan.visibleTileRect
+        for (ty in visible.top..visible.bottom) {
+            for (tx in visible.left..visible.right) {
+                val key = TileKey(sliceTag, contentHash, plan.lodLevel, tx, ty)
+                if (!tileCache.isKnownEmpty(key) && tileCache.get(key) == null) {
+                    return false
+                }
+            }
+        }
+        val paint = tileDrawPaint.apply { isFilterBitmap = true }
+        canvas.save()
+        canvas.concat(projToDestMatrix)
+        for (ty in visible.top..visible.bottom) {
+            for (tx in visible.left..visible.right) {
+                val key = TileKey(sliceTag, contentHash, plan.lodLevel, tx, ty)
+                val tile = tileCache.get(key) ?: continue
+                if (tile.bitmap.isRecycled) continue
+                canvas.save()
+                canvas.translate(tile.projBounds.left, tile.projBounds.top)
+                val invLod = 1f / tile.lodScale
+                canvas.scale(invLod, invLod)
+                canvas.drawBitmap(tile.bitmap, 0f, 0f, paint)
+                canvas.restore()
+            }
+        }
+        canvas.restore()
+        return true
     }
 
     /**

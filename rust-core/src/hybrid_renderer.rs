@@ -136,8 +136,8 @@ pub fn clip_quad_near_plane(
     let mut clipped = Vec::with_capacity(8);
     let len = poly.len();
     for i in 0..len {
-        let cur = poly[i];
-        let prev = poly[(i + len - 1) % len];
+        let Some(&cur) = poly.get(i) else { continue };
+        let Some(&prev) = poly.get((i + len - 1) % len) else { continue };
         let cur_in = cur.cz >= near_z;
         let prev_in = prev.cz >= near_z;
 
@@ -200,9 +200,9 @@ pub fn rasterize_unified_layer_rgba(
     let transform = Transform::from_translate(-world_min_x, -world_min_y).post_scale(sx, sy);
 
     for st in strokes {
-        if st.points.is_empty() {
+        let Some(&first) = st.points.first() else {
             continue;
-        }
+        };
         let a = (((st.argb_color >> 24) & 0xFF) as f32 / 255.0 * st.opacity.clamp(0.0, 1.0))
             .clamp(0.0, 1.0);
         if a <= 0.002 {
@@ -216,23 +216,25 @@ pub fn rasterize_unified_layer_rgba(
         paint.set_color(Color::from_rgba8(r, g, b, (a * 255.0).round() as u8));
 
         if st.points.len() == 1 {
-            let p = st.points[0];
-            let rad = (st.brush_size * p[2].clamp(0.1, 2.0) * 0.5).max(0.75);
-            if let Some(circle) = PathBuilder::from_circle(p[0], p[1], rad) {
+            let rad = (st.brush_size * first[2].clamp(0.1, 2.0) * 0.5).max(0.75);
+            if let Some(circle) = PathBuilder::from_circle(first[0], first[1], rad) {
                 pixmap.fill_path(&circle, &paint, FillRule::Winding, transform, None);
             }
             continue;
         }
 
         let mut pb = PathBuilder::new();
-        pb.move_to(st.points[0][0], st.points[0][1]);
-        for i in 1..st.points.len() - 1 {
-            let cur = st.points[i];
-            let nxt = st.points[i + 1];
-            pb.quad_to(cur[0], cur[1], (cur[0] + nxt[0]) * 0.5, (cur[1] + nxt[1]) * 0.5);
+        pb.move_to(first[0], first[1]);
+        if let Some(rest) = st.points.get(1..) {
+            for pair in rest.windows(2) {
+                let cur = pair[0];
+                let nxt = pair[1];
+                pb.quad_to(cur[0], cur[1], (cur[0] + nxt[0]) * 0.5, (cur[1] + nxt[1]) * 0.5);
+            }
         }
-        let last = st.points[st.points.len() - 1];
-        pb.line_to(last[0], last[1]);
+        if let Some(&last) = st.points.last() {
+            pb.line_to(last[0], last[1]);
+        }
         if let Some(path) = pb.finish() {
             let stroke_cfg = Stroke {
                 width: st.brush_size.max(0.8),

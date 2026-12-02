@@ -76,32 +76,40 @@ pub fn normalize_mesh_geometry(
     }
 }
 
+fn read_vec3(slice: &[f32], idx: usize) -> Option<[f32; 3]> {
+    let base = idx.checked_mul(3)?;
+    Some([
+        *slice.get(base)?,
+        *slice.get(base + 1)?,
+        *slice.get(base + 2)?,
+    ])
+}
+
+fn read_vec2(slice: &[f32], idx: usize) -> Option<[f32; 2]> {
+    let base = idx.checked_mul(2)?;
+    Some([*slice.get(base)?, *slice.get(base + 1)?])
+}
+
 fn compute_smooth_normals(pos: &[f32], indices: &[u32]) -> Vec<f32> {
     let mut n = vec![0.0f32; pos.len()];
     for tri in indices.chunks_exact(3) {
         let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-        if i0 * 3 + 2 >= pos.len() || i1 * 3 + 2 >= pos.len() || i2 * 3 + 2 >= pos.len() {
+        let (Some(p0), Some(p1), Some(p2)) = (read_vec3(pos, i0), read_vec3(pos, i1), read_vec3(pos, i2)) else {
             continue;
-        }
-        let e1 = [
-            pos[i1 * 3] - pos[i0 * 3],
-            pos[i1 * 3 + 1] - pos[i0 * 3 + 1],
-            pos[i1 * 3 + 2] - pos[i0 * 3 + 2],
-        ];
-        let e2 = [
-            pos[i2 * 3] - pos[i0 * 3],
-            pos[i2 * 3 + 1] - pos[i0 * 3 + 1],
-            pos[i2 * 3 + 2] - pos[i0 * 3 + 2],
-        ];
+        };
+        let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+        let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
         let cr = [
             e1[1] * e2[2] - e1[2] * e2[1],
             e1[2] * e2[0] - e1[0] * e2[2],
             e1[0] * e2[1] - e1[1] * e2[0],
         ];
         for idx in [i0, i1, i2] {
-            n[idx * 3] += cr[0];
-            n[idx * 3 + 1] += cr[1];
-            n[idx * 3 + 2] += cr[2];
+            if let Some(dst) = n.get_mut(idx * 3..idx * 3 + 3) {
+                dst[0] += cr[0];
+                dst[1] += cr[1];
+                dst[2] += cr[2];
+            }
         }
     }
     for v in n.chunks_exact_mut(3) {
@@ -120,10 +128,10 @@ fn compute_smooth_normals(pos: &[f32], indices: &[u32]) -> Vec<f32> {
 fn generate_box_uvs(pos: &[f32], normals: &[f32]) -> Vec<f32> {
     let v_count = pos.len() / 3;
     let mut out = Vec::with_capacity(v_count * 2);
-    for i in 0..v_count {
-        let x = pos[i * 3];
-        let y = pos[i * 3 + 1];
-        let z = pos[i * 3 + 2];
+    for (i, chunk) in pos.chunks_exact(3).enumerate() {
+        let x = chunk[0];
+        let y = chunk[1];
+        let z = chunk[2];
         let nx = normals.get(i * 3).copied().unwrap_or(0.0).abs();
         let ny = normals.get(i * 3 + 1).copied().unwrap_or(1.0).abs();
         let nz = normals.get(i * 3 + 2).copied().unwrap_or(0.0).abs();
@@ -145,20 +153,23 @@ fn compute_tangents(pos: &[f32], norm: &[f32], uvs: &[f32], indices: &[u32]) -> 
     let mut tan1 = vec![0.0f32; v_count * 3];
     for tri in indices.chunks_exact(3) {
         let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-        if i0 >= v_count || i1 >= v_count || i2 >= v_count {
+        let (Some(p0), Some(p1), Some(p2)) = (read_vec3(pos, i0), read_vec3(pos, i1), read_vec3(pos, i2)) else {
             continue;
-        }
-        let x1 = pos[i1 * 3] - pos[i0 * 3];
-        let x2 = pos[i2 * 3] - pos[i0 * 3];
-        let y1 = pos[i1 * 3 + 1] - pos[i0 * 3 + 1];
-        let y2 = pos[i2 * 3 + 1] - pos[i0 * 3 + 1];
-        let z1 = pos[i1 * 3 + 2] - pos[i0 * 3 + 2];
-        let z2 = pos[i2 * 3 + 2] - pos[i0 * 3 + 2];
+        };
+        let (Some(uv0), Some(uv1), Some(uv2)) = (read_vec2(uvs, i0), read_vec2(uvs, i1), read_vec2(uvs, i2)) else {
+            continue;
+        };
+        let x1 = p1[0] - p0[0];
+        let x2 = p2[0] - p0[0];
+        let y1 = p1[1] - p0[1];
+        let y2 = p2[1] - p0[1];
+        let z1 = p1[2] - p0[2];
+        let z2 = p2[2] - p0[2];
 
-        let s1 = uvs[i1 * 2] - uvs[i0 * 2];
-        let s2 = uvs[i2 * 2] - uvs[i0 * 2];
-        let t1 = uvs[i1 * 2 + 1] - uvs[i0 * 2 + 1];
-        let t2 = uvs[i2 * 2 + 1] - uvs[i0 * 2 + 1];
+        let s1 = uv1[0] - uv0[0];
+        let s2 = uv2[0] - uv0[0];
+        let t1 = uv1[1] - uv0[1];
+        let t2 = uv2[1] - uv0[1];
         let denom = s1 * t2 - s2 * t1;
         if denom.abs() < 1e-8 {
             continue;
@@ -170,27 +181,29 @@ fn compute_tangents(pos: &[f32], norm: &[f32], uvs: &[f32], indices: &[u32]) -> 
             (t2 * z1 - t1 * z2) * r,
         ];
         for idx in [i0, i1, i2] {
-            tan1[idx * 3] += sdir[0];
-            tan1[idx * 3 + 1] += sdir[1];
-            tan1[idx * 3 + 2] += sdir[2];
+            if let Some(dst) = tan1.get_mut(idx * 3..idx * 3 + 3) {
+                dst[0] += sdir[0];
+                dst[1] += sdir[1];
+                dst[2] += sdir[2];
+            }
         }
     }
 
     let mut out = vec![0.0f32; v_count * 4];
-    for i in 0..v_count {
-        let n = [norm[i * 3], norm[i * 3 + 1], norm[i * 3 + 2]];
-        let t = [tan1[i * 3], tan1[i * 3 + 1], tan1[i * 3 + 2]];
+    for (i, dst) in out.chunks_exact_mut(4).enumerate() {
+        let n = read_vec3(norm, i).unwrap_or([0.0, 1.0, 0.0]);
+        let t = read_vec3(&tan1, i).unwrap_or([1.0, 0.0, 0.0]);
         let dot = n[0] * t[0] + n[1] * t[1] + n[2] * t[2];
         let ortho = [t[0] - n[0] * dot, t[1] - n[1] * dot, t[2] - n[2] * dot];
         let len = (ortho[0] * ortho[0] + ortho[1] * ortho[1] + ortho[2] * ortho[2]).sqrt();
         if len > 1e-6 {
-            out[i * 4] = ortho[0] / len;
-            out[i * 4 + 1] = ortho[1] / len;
-            out[i * 4 + 2] = ortho[2] / len;
-            out[i * 4 + 3] = 1.0;
+            dst[0] = ortho[0] / len;
+            dst[1] = ortho[1] / len;
+            dst[2] = ortho[2] / len;
+            dst[3] = 1.0;
         } else {
-            out[i * 4] = 1.0;
-            out[i * 4 + 3] = 1.0;
+            dst[0] = 1.0;
+            dst[3] = 1.0;
         }
     }
     out

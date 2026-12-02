@@ -356,6 +356,22 @@ data class ColorPaletteConfig(
     val maxSlots: Int get() = (cols.coerceIn(2, 12) * rows.coerceIn(1, 8))
 }
 
+enum class RustPowerProfile(val id: String, val fpsCap: Int) {
+    ECO("ECO", 60),
+    NORMAL("NORMAL", 120),
+    TURBO("TURBO", 240);
+
+    companion object {
+        fun fromId(raw: String?): RustPowerProfile {
+            return when (raw?.trim()?.uppercase()) {
+                "ECO" -> ECO
+                "TURBO" -> TURBO
+                else -> NORMAL
+            }
+        }
+    }
+}
+
 data class AppPreferences(
     val uiMode: AppUiMode = AppUiMode.MOBILE,
     val theme: KodanimaTheme = KodanimaTheme.ROXO_BLACK,
@@ -365,6 +381,8 @@ data class AppPreferences(
     val enableChunkCulling: Boolean = true,   // Sistema de chunks: só desenha o que estiver dentro da tela ao dar zoom
     val enableGpuAcceleration: Boolean = true,// Renderização acelerada por hardware GPU Skia
     val lowPowerMode: Boolean = false,        // Otimização para dispositivos com baixa performance
+    val rustPowerProfile: RustPowerProfile = RustPowerProfile.NORMAL,
+    val appLanguage: String = "",             // Vazio = detecta idioma do sistema operacional na 1ª execução
     val autoCompressOnClose: Boolean = true,  // Compacta em .koda2d ao fechar e apaga pasta temporária
     val customProjectsDirectory: String = "", // Pasta personalizada para salvar projetos .koda2d
     val autoSaveIntervalSeconds: Int = 30,

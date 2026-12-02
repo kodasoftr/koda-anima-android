@@ -80,12 +80,15 @@ import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.MaterialTheme
 import com.example.engine.CursorHelper
+import com.example.engine.NativeRustBridge
 import com.example.engine.PermissionHelper
 import com.example.model.AppScreen
 import com.example.model.AppUiMode
+import com.example.model.LocalAppStrings
 import com.example.model.NetworkTransportMode
 import com.example.model.PressureCurve
 import com.example.model.PressureMode
+import com.example.model.RustPowerProfile
 import com.example.ui.theme.NeonGreen
 import com.example.ui.theme.OrangeAccent
 import com.example.viewmodel.KodanimaViewModel
@@ -97,6 +100,7 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val strings = LocalAppStrings.current
     val prefs = uiState.preferences
     val tabletSettings = prefs.tabletSettings
     val context = LocalContext.current
@@ -154,7 +158,7 @@ fun SettingsScreen(
                     ) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Voltar",
+                            contentDescription = strings.back,
                             tint = MaterialTheme.colorScheme.onSurface
                         )
                     }
@@ -163,13 +167,13 @@ fun SettingsScreen(
 
                     Column {
                         Text(
-                            text = "Configurações do Kodanima 2D v${com.example.BuildConfig.VERSION_NAME}",
+                            text = "${strings.settingsTitlePrefix} v${com.example.BuildConfig.VERSION_NAME}",
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Aparência, 10 Temas, Mesa Digitalizadora, Rede e Motor",
+                            text = strings.settingsSubtitle,
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -879,6 +883,147 @@ fun SettingsScreen(
                 }
             }
 
+            // Section 7B: Configurações de Módulos Rust (Orquestrador de Energia, Ciclo de Vida e SIMD/GPU)
+            val hwProfile = remember { com.example.engine.HardwareCapabilitiesEngine.currentProfile }
+            val rustHwJson = remember(hwProfile) {
+                NativeRustBridge.probeHardwareCapabilitiesJson(
+                    supportsVulkan = hwProfile.supportsVulkan,
+                    glesMajor = if (hwProfile.supportsNativeOpenGLES3D) 3 else 2,
+                    gpuRendererHint = hwProfile.gpuRenderer
+                )
+            }
+            val orchestratorJson = remember(uiState.rustOrchestratorStatusJson, prefs.rustPowerProfile, prefs.isMultiplayerEnabled) {
+                uiState.rustOrchestratorStatusJson.ifBlank { NativeRustBridge.getOrchestratorStatusJson() }
+            }
+            val parsedHw = remember(rustHwJson) {
+                try { org.json.JSONObject(rustHwJson) } catch (_: Exception) { org.json.JSONObject() }
+            }
+            val parsedOrch = remember(orchestratorJson) {
+                try { org.json.JSONObject(orchestratorJson) } catch (_: Exception) { org.json.JSONObject() }
+            }
+            val modulesObj = parsedOrch.optJSONObject("modules") ?: org.json.JSONObject()
+            val activeThermal = parsedOrch.optString("thermal_state", "COOL")
+            val effectiveWorkers = parsedOrch.optInt("effective_worker_cap", 2)
+            val activeFpsCap = parsedOrch.optInt("fps_cap", prefs.rustPowerProfile.fpsCap)
+            val lanActiveThreads = parsedOrch.optInt("lan_active_threads", 0)
+            val lanActiveSockets = parsedOrch.optInt("lan_active_sockets", 0)
+
+            SectionHeader(
+                title = strings.rustModulesTitle,
+                subtitle = strings.rustModulesSubtitle
+            )
+
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(14.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("rust_modules_settings_section")
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val powerCards = listOf(
+                        Triple(RustPowerProfile.ECO, strings.modeEcoTitle, strings.modeEcoDesc) to "power_mode_eco",
+                        Triple(RustPowerProfile.NORMAL, strings.modeNormalTitle, strings.modeNormalDesc) to "power_mode_normal",
+                        Triple(RustPowerProfile.TURBO, strings.modeTurboTitle, strings.modeTurboDesc) to "power_mode_turbo"
+                    )
+                    powerCards.forEach { (triple, tag) ->
+                        val (profile, title, desc) = triple
+                        val isSel = prefs.rustPowerProfile == profile
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .border(
+                                    width = if (isSel) 2.dp else 1.dp,
+                                    color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                .clickable { viewModel.setRustPowerProfile(profile) }
+                                .testTag(tag),
+                            color = if (isSel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = title,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = desc,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        lineHeight = 14.sp
+                                    )
+                                }
+                                if (isSel) {
+                                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                }
+                            }
+                        }
+                    }
+
+                    // Module Lifecycle Switches (Zero-idle threads/sockets when disabled)
+                    val moduleEntries = listOf(
+                        Triple("lan_server", strings.modLanLabel, prefs.isMultiplayerEnabled),
+                        Triple("stage_3d", strings.modStage3dLabel, modulesObj.optBoolean("stage_3d", prefs.rustPowerProfile != RustPowerProfile.ECO)),
+                        Triple("video_export", strings.modVideoExportLabel, modulesObj.optBoolean("video_export", false)),
+                        Triple("audio_synth", strings.modAudioSynthLabel, modulesObj.optBoolean("audio_synth", false)),
+                        Triple("frame_interp", strings.modFrameInterpLabel, modulesObj.optBoolean("frame_interp", false))
+                    )
+                    moduleEntries.forEach { (modId, modLabel, isModOn) ->
+                        val statusBadge = if (isModOn) {
+                            if (modId == "lan_server") "${strings.statusActive} (${lanActiveThreads}T / ${lanActiveSockets}S)" else strings.statusActive
+                        } else {
+                            strings.statusOffIdle
+                        }
+                        SettingToggleRow(
+                            title = modLabel,
+                            subtitle = statusBadge,
+                            checked = isModOn,
+                            onCheckedChange = { checked -> viewModel.setRustModuleEnabled(modId, checked) }
+                        )
+                    }
+
+                    // Live Hardware & Kernel Telemetry Strip
+                    val activeGpu = parsedHw.optString("active_gpu_backend", if (hwProfile.supportsVulkan) "VULKAN" else "OPENGL_ES_3")
+                    val simdLevel = parsedHw.optString("simd_level", "AARCH64_NEON")
+                    val simdLanes = parsedHw.optInt("simd_lanes", 4)
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp)),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.09f)
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                text = strings.hardwareSummaryTitle,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "GPU: $activeGpu • SIMD: $simdLevel (${simdLanes}x) • ${activeFpsCap} Hz",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "${strings.thermalLabel}: $activeThermal • ${strings.workersLabel}: $effectiveWorkers",
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
             // Section 8: Armazenamento e Projetos Compactados (.koda2d)
             SectionHeader(
                 title = "Armazenamento & Compactação (.koda2d)",
@@ -1202,7 +1347,6 @@ fun SettingsScreen(
             }
 
             // Pipeline Status Banner
-            val hwProfile = remember { com.example.engine.HardwareCapabilitiesEngine.currentProfile }
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1236,7 +1380,7 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = "Backend: ${if (hwProfile.supportsVulkan) hwProfile.vulkanVersionString else "OpenGL ES 3.x"} + Skia NEON Batching • Cache O(1) + BitmapPool (${hwProfile.bitmapPoolMaxBytes / (1024 * 1024)} MB)",
+                            text = "Backend: ${if (hwProfile.supportsVulkan) hwProfile.vulkanVersionString else "OpenGL ES 3.x"} + Rust SIMD (${parsedHw.optString("simd_level", "NEON")}) • BitmapPool (${hwProfile.bitmapPoolMaxBytes / (1024 * 1024)} MB)",
                             fontSize = 10.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
                         )

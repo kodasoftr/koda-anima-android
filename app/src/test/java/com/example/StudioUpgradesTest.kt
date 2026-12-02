@@ -2311,7 +2311,7 @@ class StudioUpgradesTest {
             focalPx = 320f,
             vpCx = 80f,
             vpCy = 60f,
-            worldUnitScale = 1.0f
+            worldUnitScale = 0.35f
         )
         assertNotNull(renderRes)
         val outBmp = renderRes!!.first

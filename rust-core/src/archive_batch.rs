@@ -200,6 +200,16 @@ fn extract_rar_entries(
     Ok(())
 }
 
+fn read_u16_le(bytes: &[u8], off: usize) -> Option<u16> {
+    let s = bytes.get(off..off.checked_add(2)?)?;
+    Some(u16::from_le_bytes([s[0], s[1]]))
+}
+
+fn read_u32_le(bytes: &[u8], off: usize) -> Option<u32> {
+    let s = bytes.get(off..off.checked_add(4)?)?;
+    Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
 fn extract_rar4_stored_fallback(bytes: &[u8], dest_dir: &Path) -> Result<(), BatchArchiveError> {
     if bytes.len() < 14 || !is_rar_magic(bytes) {
         return Err(BatchArchiveError::CorruptArchive("Invalid RAR header".to_string()));
@@ -207,39 +217,48 @@ fn extract_rar4_stored_fallback(bytes: &[u8], dest_dir: &Path) -> Result<(), Bat
     let mut pos = 7usize;
     let mut count = 0usize;
     while pos + 7 <= bytes.len() {
-        let head_type = bytes[pos + 2];
-        let flags = u16::from_le_bytes([bytes[pos + 3], bytes[pos + 4]]) as usize;
-        let head_size = (u16::from_le_bytes([bytes[pos + 5], bytes[pos + 6]]) as usize).max(7);
-        if pos + head_size > bytes.len() {
+        let Some(&head_type) = bytes.get(pos + 2) else { break };
+        let Some(flags_u16) = read_u16_le(bytes, pos + 3) else { break };
+        let Some(head_u16) = read_u16_le(bytes, pos + 5) else { break };
+        let flags = flags_u16 as usize;
+        let head_size = (head_u16 as usize).max(7);
+        if pos.saturating_add(head_size) > bytes.len() {
             break;
         }
         if head_type == 0x74 && pos + 32 <= bytes.len() {
-            let pack_len = u32::from_le_bytes([bytes[pos + 7], bytes[pos + 8], bytes[pos + 9], bytes[pos + 10]]) as usize;
-            let method = bytes[pos + 25];
-            let name_size = (u16::from_le_bytes([bytes[pos + 26], bytes[pos + 27]]) as usize).min(512);
+            let pack_len = read_u32_le(bytes, pos + 7).unwrap_or(0) as usize;
+            let method = bytes.get(pos + 25).copied().unwrap_or(0);
+            let name_size = (read_u16_le(bytes, pos + 26).unwrap_or(0) as usize).min(512);
             let name_offset = pos + if (flags & 0x0100) != 0 { 40 } else { 32 };
             let data_start = pos + head_size;
             let safe_len = pack_len.min(bytes.len().saturating_sub(data_start));
-            if method == 0x30 && name_offset + name_size <= data_start && safe_len > 0 {
-                let raw_name = String::from_utf8_lossy(&bytes[name_offset..name_offset + name_size]);
-                if let Some(rel) = sanitize_archive_rel_path(&raw_name) {
-                    let out_path = dest_dir.join(rel);
-                    if let Some(parent) = out_path.parent() {
-                        let _ = fs::create_dir_all(parent);
+            if method == 0x30 && safe_len > 0 {
+                if let (Some(name_slice), Some(data_slice)) = (
+                    bytes.get(name_offset..name_offset.saturating_add(name_size)),
+                    bytes.get(data_start..data_start.saturating_add(safe_len)),
+                ) {
+                    if name_offset.saturating_add(name_size) <= data_start {
+                        let raw_name = String::from_utf8_lossy(name_slice);
+                        if let Some(rel) = sanitize_archive_rel_path(&raw_name) {
+                            let out_path = dest_dir.join(rel);
+                            if let Some(parent) = out_path.parent() {
+                                let _ = fs::create_dir_all(parent);
+                            }
+                            let _ = fs::write(out_path, data_slice);
+                            count += 1;
+                        }
                     }
-                    let _ = fs::write(out_path, &bytes[data_start..data_start + safe_len]);
-                    count += 1;
                 }
             }
-            pos = data_start + safe_len;
+            pos = data_start.saturating_add(safe_len);
             continue;
         }
-        let add_size = if (flags & 0x8000) != 0 && pos + 11 <= bytes.len() {
-            u32::from_le_bytes([bytes[pos + 7], bytes[pos + 8], bytes[pos + 9], bytes[pos + 10]]) as usize
+        let add_size = if (flags & 0x8000) != 0 {
+            read_u32_le(bytes, pos + 7).unwrap_or(0) as usize
         } else {
             0
         };
-        pos += head_size + add_size;
+        pos = pos.saturating_add(head_size).saturating_add(add_size);
     }
     if count == 0 {
         return Err(BatchArchiveError::CorruptArchive("No readable files extracted from RAR".to_string()));

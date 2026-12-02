@@ -59,14 +59,16 @@ fn decode_tiff_to_argb8(bytes: &[u8]) -> Option<DecodedTexture> {
 
     match img {
         tiff::decoder::DecodingResult::U8(v) => {
-            let channels = (v.len() / total.max(1)).max(1);
-            for i in 0..total {
-                let base = i * channels;
+            if total == 0 || v.is_empty() {
+                return None;
+            }
+            let channels = (v.len() / total).max(1);
+            for chunk in v.chunks_exact(channels).take(total) {
                 let (r, g, b, a) = match channels {
-                    1 => (v[base], v[base], v[base], 255),
-                    2 => (v[base], v[base], v[base], v[base + 1]),
-                    3 => (v[base], v[base + 1], v[base + 2], 255),
-                    _ => (v[base], v[base + 1], v[base + 2], v[base + 3]),
+                    1 => (chunk[0], chunk[0], chunk[0], 255),
+                    2 => (chunk[0], chunk[0], chunk[0], chunk[1]),
+                    3 => (chunk[0], chunk[1], chunk[2], 255),
+                    _ => (chunk[0], chunk[1], chunk[2], chunk[3]),
                 };
                 if a < 255 {
                     has_alpha = true;
@@ -77,16 +79,18 @@ fn decode_tiff_to_argb8(bytes: &[u8]) -> Option<DecodedTexture> {
             }
         }
         tiff::decoder::DecodingResult::U16(v) => {
-            let channels = (v.len() / total.max(1)).max(1);
-            for i in 0..total {
-                let base = i * channels;
-                let r = (v[base] >> 8) as u8;
-                let g = (v[base + (1 % channels)] >> 8) as u8;
-                let b = (v[base + (2 % channels)] >> 8) as u8;
+            if total == 0 || v.is_empty() {
+                return None;
+            }
+            let channels = (v.len() / total).max(1);
+            for chunk in v.chunks_exact(channels).take(total) {
+                let r = (chunk.first().copied().unwrap_or(0) >> 8) as u8;
+                let g = (chunk.get(1 % channels).copied().unwrap_or(0) >> 8) as u8;
+                let b = (chunk.get(2 % channels).copied().unwrap_or(0) >> 8) as u8;
                 let a = if channels >= 4 {
-                    (v[base + 3] >> 8) as u8
+                    (chunk.get(3).copied().unwrap_or(0xFFFF) >> 8) as u8
                 } else if channels == 2 {
-                    (v[base + 1] >> 8) as u8
+                    (chunk.get(1).copied().unwrap_or(0xFFFF) >> 8) as u8
                 } else {
                     255
                 };

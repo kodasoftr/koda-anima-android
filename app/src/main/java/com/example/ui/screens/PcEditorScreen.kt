@@ -1773,6 +1773,8 @@ private fun BoxScope.PcEditorBottomTimelineSection(
     var timelineContextMenuCel by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var draggingSymbolId by remember { mutableStateOf<String?>(null) }
     var liveSymbolDur by remember { mutableStateOf<Int?>(null) }
+    var movingSymbolId by remember { mutableStateOf<String?>(null) }
+    var liveSymbolStart by remember { mutableStateOf<Int?>(null) }
 
     val isProf = uiState.preferences.timelineLayoutMode == TimelineLayoutMode.HERITAGE_PROFISSIONAL
     val selectedInst = remember(uiState.project.symbolInstances, uiState.selectedSymbolInstanceId) {
@@ -2283,8 +2285,9 @@ private fun BoxScope.PcEditorBottomTimelineSection(
                 }
 
                 val projectLayers = uiState.project.frames.firstOrNull()?.layers ?: listOf(Layer(name = "Camada 1"))
-                val hasSymbolsRow = uiState.project.symbolInstances.isNotEmpty()
-                val timelineBodyHeight = (24 + (projectLayers.size * 26) + (if (hasSymbolsRow) 26 else 0) + 48).coerceIn(120, 246).dp
+                val symbolTrackCount = if (uiState.project.symbolInstances.isEmpty()) 0
+                else ((uiState.project.symbolInstances.maxOfOrNull { it.layerIndex.coerceAtLeast(0) } ?: 0) + 1).coerceAtLeast(1)
+                val timelineBodyHeight = (24 + (projectLayers.size * 26) + (symbolTrackCount * 26) + 48).coerceIn(120, 272).dp
 
                 Row(
                     modifier = Modifier
@@ -2397,27 +2400,37 @@ private fun BoxScope.PcEditorBottomTimelineSection(
                                     )
                                 }
                             }
-                            if (hasSymbolsRow) {
+                            for (trackIdx in 0 until symbolTrackCount) {
+                                val trackCount = uiState.project.symbolInstances.count { it.layerIndex.coerceAtLeast(0) == trackIdx }
+                                val isSymTrackActive = trackIdx == uiState.activeSymbolTrackIndex
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(26.dp)
-                                        .background(Color(currentTheme.accent).copy(alpha = 0.14f))
-                                        .border(0.5.dp, Color(currentTheme.accent).copy(alpha = 0.45f))
-                                        .padding(horizontal = 6.dp),
+                                        .background(
+                                            if (isSymTrackActive) Color(currentTheme.accent).copy(alpha = 0.24f)
+                                            else Color(currentTheme.accent).copy(alpha = 0.10f)
+                                        )
+                                        .border(
+                                            width = if (isSymTrackActive) 1.dp else 0.5.dp,
+                                            color = if (isSymTrackActive) Color(currentTheme.accent) else Color(currentTheme.accent).copy(alpha = 0.4f)
+                                        )
+                                        .clickable { viewModel.selectSymbolTrackIndex(trackIdx) }
+                                        .padding(horizontal = 6.dp)
+                                        .testTag("pc_symbol_track_row_$trackIdx"),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
                                         Icons.Default.Extension,
-                                        contentDescription = "Símbolos",
+                                        contentDescription = "Símbolos S${trackIdx + 1}",
                                         tint = Color(currentTheme.accent),
                                         modifier = Modifier.size(12.dp)
                                     )
                                     Spacer(modifier = Modifier.width(5.dp))
                                     Text(
-                                        text = "Símbolos (${uiState.project.symbolInstances.size})",
+                                        text = "Símbolo ${trackIdx + 1} ($trackCount)",
                                         fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
+                                        fontWeight = if (isSymTrackActive) FontWeight.ExtraBold else FontWeight.Bold,
                                         color = Color(currentTheme.accent),
                                         maxLines = 1
                                     )
@@ -2952,19 +2965,27 @@ private fun BoxScope.PcEditorBottomTimelineSection(
                                     }
                                 }
 
-                                // PC Dedicated Symbol Instances Track Row (Spans, [G]/[MC], Diamonds, Stretch, Double-Click Edit)
-                                if (hasSymbolsRow) {
+                                // PC Dedicated Symbol Instances Track Rows (Multi-Track, Move, Stretch, [G]/[MC], Diamonds, Double-Click Edit)
+                                for (trackIdx in 0 until symbolTrackCount) {
+                                    val trackSymbols = uiState.project.symbolInstances.filter { it.layerIndex.coerceAtLeast(0) == trackIdx }
+                                    val isSymTrackActive = trackIdx == uiState.activeSymbolTrackIndex
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(26.dp)
-                                            .background(Color(currentTheme.accent).copy(alpha = 0.08f))
+                                            .background(
+                                                if (isSymTrackActive) Color(currentTheme.accent).copy(alpha = 0.12f)
+                                                else Color(currentTheme.accent).copy(alpha = 0.06f)
+                                            )
                                             .border(0.5.dp, Color(currentTheme.accent).copy(alpha = 0.35f))
                                     ) {
-                                        uiState.project.symbolInstances.forEach { inst ->
+                                        trackSymbols.forEach { inst ->
                                             val displayDur = if (draggingSymbolId == inst.id && liveSymbolDur != null) {
                                                 liveSymbolDur!!
                                             } else inst.durationTicks.coerceAtLeast(1)
+                                            val displayStart = (if (movingSymbolId == inst.id && liveSymbolStart != null) {
+                                                liveSymbolStart!!
+                                            } else inst.startTick).coerceAtLeast(0)
                                             val isInstSelected = inst.id == uiState.selectedSymbolInstanceId
                                             val barAccent = if (inst.behavior == SymbolBehavior.MOVIE_CLIP) adaptiveGreen else Color(currentTheme.accent)
                                             val behTag = if (inst.behavior == SymbolBehavior.MOVIE_CLIP) "MC" else "G"
@@ -2976,7 +2997,7 @@ private fun BoxScope.PcEditorBottomTimelineSection(
                                             }
                                             Box(
                                                 modifier = Modifier
-                                                    .offset(x = tickWidth * inst.startTick)
+                                                    .offset(x = tickWidth * displayStart)
                                                     .width((tickWidth * displayDur).coerceAtLeast(tickWidth))
                                                     .fillMaxHeight()
                                                     .padding(horizontal = 0.5.dp, vertical = 2.dp)
@@ -2990,8 +3011,41 @@ private fun BoxScope.PcEditorBottomTimelineSection(
                                                         color = if (isInstSelected) barAccent else barAccent.copy(alpha = 0.65f),
                                                         shape = RoundedCornerShape(4.dp)
                                                     )
+                                                    .pointerInput(inst.id, inst.startTick, uiState.timelineZoom) {
+                                                        var accum = 0f
+                                                        detectHorizontalDragGestures(
+                                                            onDragStart = {
+                                                                accum = 0f
+                                                                movingSymbolId = inst.id
+                                                                liveSymbolStart = inst.startTick
+                                                                viewModel.selectSymbolTrackIndex(trackIdx)
+                                                                viewModel.selectSymbolInstance(inst.id)
+                                                            },
+                                                            onDragEnd = {
+                                                                val finalStart = liveSymbolStart ?: inst.startTick
+                                                                movingSymbolId = null
+                                                                liveSymbolStart = null
+                                                                if (finalStart != inst.startTick) {
+                                                                    viewModel.moveSymbolInstanceStart(inst.id, finalStart)
+                                                                }
+                                                            },
+                                                            onDragCancel = {
+                                                                movingSymbolId = null
+                                                                liveSymbolStart = null
+                                                            }
+                                                        ) { change, dragAmount ->
+                                                            change.consume()
+                                                            accum += dragAmount
+                                                            val unitPx = tickWidth.toPx().coerceAtLeast(1f)
+                                                            val delta = kotlin.math.round(accum / unitPx).toInt()
+                                                            liveSymbolStart = (inst.startTick + delta).coerceAtLeast(0)
+                                                        }
+                                                    }
                                                     .combinedClickable(
-                                                        onClick = { viewModel.selectSymbolInstance(inst.id) },
+                                                        onClick = {
+                                                            viewModel.selectSymbolTrackIndex(trackIdx)
+                                                            viewModel.selectSymbolInstance(inst.id)
+                                                        },
                                                         onDoubleClick = { viewModel.enterSymbolEdit(inst.id) }
                                                     )
                                                     .testTag("pc_symbol_span_${inst.id}")
@@ -3272,6 +3326,9 @@ private fun PcEditorDialogsAndModals(
                 recentColors = uiState.recentColors,
                 onColorSelected = { newColor ->
                     viewModel.setColor(newColor, recordToRecents = false)
+                },
+                onApplyColor = { newColor ->
+                    viewModel.applyColorFromColorWheel(newColor)
                 },
                 onDismiss = {
                     viewModel.recordRecentColor(uiState.currentColor)
@@ -3699,8 +3756,12 @@ private fun PcEditorDialogsAndModals(
         SymbolLibrarySheet(
             symbols = uiState.project.symbols,
             theme = currentTheme,
+            currentSymbolTrackIndex = uiState.activeSymbolTrackIndex,
+            hasExistingInstances = uiState.project.symbolInstances.isNotEmpty(),
             onDismiss = { viewModel.setSymbolLibraryOpen(false) },
-            onPlaceInstance = { viewModel.placeSymbolInstanceFromLibrary(it) },
+            onPlaceInstance = { symbolId, createNew ->
+                viewModel.placeSymbolInstanceFromLibrary(symbolId, createNewSymbolLayer = createNew)
+            },
             onDuplicateSymbol = { viewModel.duplicateSymbolDefinition(it) }
         )
     }

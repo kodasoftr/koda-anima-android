@@ -490,7 +490,10 @@ fun AnimationEditorScreen(
                             onOpenSymbolLibrary = { viewModel.setSymbolLibraryOpen(true) },
                             onSelectSymbolInstance = { viewModel.selectSymbolInstance(it) },
                             onEnterSymbolEdit = { viewModel.enterSymbolEdit(it) },
-                            onResizeSymbolDuration = { id, dur -> viewModel.resizeSymbolInstanceDuration(id, dur) }
+                            onResizeSymbolDuration = { id, dur -> viewModel.resizeSymbolInstanceDuration(id, dur) },
+                            activeSymbolTrackIndex = uiState.activeSymbolTrackIndex,
+                            onSelectSymbolTrack = { viewModel.selectSymbolTrackIndex(it) },
+                            onMoveSymbolStart = { id, tick -> viewModel.moveSymbolInstanceStart(id, tick) }
                         )
                     }
                 }
@@ -1098,12 +1101,15 @@ fun AnimationEditorScreen(
                 ProcreateBrushPickerSheet(
                     visible = showProcreateBrushes && !uiState.isZenModeActive && !uiState.isCameraTimelineOpen,
                     activePreset = uiState.activeBrushPreset,
-                    brushSize = uiState.brushSize,
+                    brushSize = if (uiState.selectedTool == ToolType.ERASER) uiState.eraserSize else uiState.brushSize,
                     brushOpacity = uiState.brushOpacity,
                     importedBrushes = uiState.importedKritaBrushes,
                     theme = currentTheme,
                     onSelectPreset = { viewModel.selectBrushPreset(it) },
-                    onChangeSize = { viewModel.setBrushSize(it) },
+                    onChangeSize = { size ->
+                        if (uiState.selectedTool == ToolType.ERASER) viewModel.setEraserSize(size)
+                        else viewModel.setBrushSize(size)
+                    },
                     onChangeOpacity = { viewModel.setBrushOpacity(it) },
                     onRequestImportKrita = { kritaBrushPicker.launch(arrayOf("*/*")) },
                     onDeleteImportedBrush = { viewModel.deleteImportedKritaBrush(context, it) },
@@ -1631,6 +1637,7 @@ fun AnimationEditorScreen(
                 initialColor = uiState.currentColor,
                 recentColors = uiState.recentColors,
                 onColorSelected = { viewModel.setColor(it, recordToRecents = false) },
+                onApplyColor = { viewModel.applyColorFromColorWheel(it) },
                 onDismiss = {
                     viewModel.recordRecentColor(uiState.currentColor)
                     viewModel.closeDialog()
@@ -1761,8 +1768,12 @@ fun AnimationEditorScreen(
         SymbolLibrarySheet(
             symbols = uiState.project.symbols,
             theme = currentTheme,
+            currentSymbolTrackIndex = uiState.activeSymbolTrackIndex,
+            hasExistingInstances = uiState.project.symbolInstances.isNotEmpty(),
             onDismiss = { viewModel.setSymbolLibraryOpen(false) },
-            onPlaceInstance = { viewModel.placeSymbolInstanceFromLibrary(it) },
+            onPlaceInstance = { symbolId, createNew ->
+                viewModel.placeSymbolInstanceFromLibrary(symbolId, createNewSymbolLayer = createNew)
+            },
             onDuplicateSymbol = { viewModel.duplicateSymbolDefinition(it) }
         )
     }

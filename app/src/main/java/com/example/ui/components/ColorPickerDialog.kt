@@ -17,17 +17,22 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -63,8 +68,10 @@ fun ColorPickerDialog(
     initialColor: Long,
     recentColors: List<Long>,
     onColorSelected: (Long) -> Unit,
+    onApplyColor: ((Long) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
+    val strings = com.example.model.LocalAppStrings.current
     val argb = initialColor.toInt()
     val r = ((argb ushr 16) and 0xFF) / 255f
     val g = ((argb ushr 8) and 0xFF) / 255f
@@ -112,6 +119,7 @@ fun ColorPickerDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -122,15 +130,20 @@ fun ColorPickerDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Roda de Cores (Estilo Krita)",
+                        text = strings.colorWheelTitle,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("color_wheel_close_button")
+                    ) {
                         Icon(
                             Icons.Default.Close,
-                            contentDescription = "Fechar",
+                            contentDescription = strings.close,
                             tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
                         )
                     }
@@ -297,7 +310,7 @@ fun ColorPickerDialog(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column {
                                     Text(
-                                        text = "Cor Ativa no Pincel",
+                                        text = strings.activeBrushColor,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurface
@@ -310,26 +323,13 @@ fun ColorPickerDialog(
                                     )
                                 }
                             }
-
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                            ) {
-                                Text(
-                                    text = "Aplicação instantânea",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                )
-                            }
                         }
 
                         Spacer(modifier = Modifier.height(10.dp))
 
                         // Complementary & Harmonic Colors (Desktop Windows / Krita Harmonies)
                         Text(
-                            text = "Cores Complementares & Harmonias",
+                            text = strings.harmoniesTitle,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
@@ -391,7 +391,7 @@ fun ColorPickerDialog(
 
                         // Recent colors
                         Text(
-                            text = "Cores Recentes",
+                            text = strings.recentColorsTitle,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
@@ -419,6 +419,47 @@ fun ColorPickerDialog(
                                             onColorSelected(c)
                                         }
                                 )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onDismiss,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("color_wheel_cancel_button"),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text(strings.cancel, fontWeight = FontWeight.SemiBold)
+                            }
+                            Button(
+                                onClick = {
+                                    if (onApplyColor != null) {
+                                        onApplyColor(currentColorLong)
+                                    } else {
+                                        onColorSelected(currentColorLong)
+                                        onDismiss()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("color_wheel_apply_button"),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                )
+                            ) {
+                                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(strings.apply, fontWeight = FontWeight.Bold)
                             }
                         }
                     }

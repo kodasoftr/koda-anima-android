@@ -110,15 +110,29 @@ object RustKritaBrushEngine {
         val list = parseViaNativeRustOrNull(rawBytes, fileName, startingId)
             ?: parseFallbackPackage(rawBytes, fileName, startingId, emptyMap(), null)
         return if (list.isEmpty()) {
-            KritaBrushParseResult.Error("Nenhum brush .kpp, .bundle, .gbr, .gih ou .pat válido encontrado.")
+            KritaBrushParseResult.Error("Nenhum brush .kpp, .bundle, .gbr, .gih, .abr ou .pat válido encontrado.")
         } else {
             KritaBrushParseResult.Success(list)
         }
     }
 
+    private val directStrokeBufferThreadLocal = ThreadLocal<ByteBuffer>()
+
+    private fun borrowDirectRgbaBuffer(requiredBytes: Int): ByteBuffer {
+        val existing = directStrokeBufferThreadLocal.get()
+        if (existing != null && existing.capacity() >= requiredBytes) {
+            existing.clear()
+            return existing
+        }
+        val alloc = ByteBuffer.allocateDirect(requiredBytes).order(ByteOrder.nativeOrder())
+        directStrokeBufferThreadLocal.set(alloc)
+        return alloc
+    }
+
     /**
-     * Renders a Krita brush stroke directly into an ARGB Bitmap via the Rust `stamp_krita_stroke_onto_argb`
-     * engine when native libraries are loaded, or falls back cleanly to the Android 2D Canvas engine.
+     * Renders a Krita brush stroke directly into an ARGB Bitmap via the zero-copy Rust
+     * `nativeStampKritaStrokeDirectBuffer` engine when native libraries are loaded,
+     * separating `strokeOpacity` from per-dab `flow`, or falls back cleanly to Android 2D Canvas.
      */
     fun stampStrokeOntoBitmap(
         targetBitmap: Bitmap,
@@ -129,12 +143,11 @@ object RustKritaBrushEngine {
         if (NativeRustBridge.isNativeAvailable() &&
             stroke.tool != ToolType.ERASER &&
             !params.dualShapeEnabled &&
-            !params.dualColorEnabled
+            !params.dualColorEnabled &&
+            !params.innerDotsEnabled
         ) {
             val w = targetBitmap.width
             val h = targetBitmap.height
-            val buf = IntArray(w * h)
-            targetBitmap.getPixels(buf, 0, w, 0, 0, w, h)
             val flatPts = FloatArray(stroke.points.size * 3)
             stroke.points.forEachIndexed { i, pt ->
                 flatPts[i * 3] = pt.x
@@ -149,16 +162,53 @@ object RustKritaBrushEngine {
                     tipAlpha = a; tipW = tw; tipH = th
                 }
             }
+            val strokeOpacity = (params.opacityScale * stroke.opacity).coerceIn(0f, 1f)
+            val byteCount = w * h * 4
+            if (targetBitmap.config == Bitmap.Config.ARGB_8888 && byteCount > 0) {
+                val directBuf = borrowDirectRgbaBuffer(byteCount)
+                directBuf.clear()
+                targetBitmap.copyPixelsToBuffer(directBuf)
+                directBuf.rewind()
+                val dirtyRect = IntArray(5)
+                val stampedDirect = NativeRustBridge.stampKritaStrokeDirectBufferNative(
+                    targetDirect = directBuf,
+                    width = w,
+                    height = h,
+                    pointsXypFlat = flatPts,
+                    argbColor = stroke.color.toInt(),
+                    brushSize = stroke.brushSize * params.sizeScale,
+                    spacing = params.spacing,
+                    hardness = params.hardness,
+                    strokeOpacity = strokeOpacity,
+                    flow = params.flow,
+                    angleDeg = params.angleDeg,
+                    aspectRatio = params.aspectRatio,
+                    tipAlpha = tipAlpha,
+                    tipW = tipW,
+                    tipH = tipH,
+                    isRgbaByteOrder = true,
+                    outDirtyRect = dirtyRect
+                )
+                if (stampedDirect) {
+                    directBuf.rewind()
+                    targetBitmap.copyPixelsFromBuffer(directBuf)
+                    return
+                }
+            }
+            val buf = IntArray(w * h)
+            targetBitmap.getPixels(buf, 0, w, 0, 0, w, h)
+            val colorWithStrokeOpacity = (((((stroke.color.toInt() ushr 24) and 0xFF) * strokeOpacity).toInt().coerceIn(0, 255)) shl 24) or
+                (stroke.color.toInt() and 0x00FFFFFF)
             val stamped = NativeRustBridge.stampKritaStrokeArgbNative(
                 targetArgb = buf,
                 width = w,
                 height = h,
                 pointsXypFlat = flatPts,
-                argbColor = (stroke.color.toInt()),
+                argbColor = colorWithStrokeOpacity,
                 brushSize = stroke.brushSize * params.sizeScale,
                 spacing = params.spacing,
                 hardness = params.hardness,
-                flow = params.flow * params.opacityScale * stroke.opacity,
+                flow = params.flow,
                 tipAlpha = tipAlpha,
                 tipW = tipW,
                 tipH = tipH
@@ -242,7 +292,7 @@ object RustKritaBrushEngine {
                     dualShapeEnabled = dyn.optBoolean("dual_shape_enabled", false),
                     secondaryShapeKind = dyn.optString("secondary_shape_kind", "circle").ifBlank { "circle" },
                     dualShapeScale = dyn.optDouble("dual_shape_scale", 0.68).toFloat().coerceIn(0.2f, 1.5f),
-                    dualShapeBlendMode = dyn.optString("dual_shape_blend_mode", "combine").ifBlank { "combine" }
+                    dualShapeBlendMode = dyn.optString("dual_shape_blend_mode", "mask").ifBlank { "mask" }
                 )
                 out.add(
                     BrushPreset(
@@ -275,12 +325,16 @@ object RustKritaBrushEngine {
         sharedTips: Map<String, ByteArray>,
         collectedTipsOut: MutableMap<String, ByteArray>?
     ): List<BrushPreset> {
+        val isKppExt = displayName.endsWith(".kpp", ignoreCase = true)
         return when {
             isZipSignature(rawBytes) -> parseBundleBytes(rawBytes, startingId, sharedTips, collectedTipsOut)
             isPngSignature(rawBytes) -> {
                 val kpp = parseKppBytes(rawBytes, displayName, startingId, externalBrushTips = sharedTips)
                 if (kpp != null) listOf(kpp)
-                else {
+                else if (isKppExt) {
+                    // Never turn a `.kpp` preview thumbnail (e.g. 3 sample strokes) into a brush tip
+                    emptyList()
+                } else {
                     val pt = parsePngTipPresetBytes(rawBytes, displayName, startingId)
                     if (pt != null) collectedTipsOut?.put(displayName, rawBytes)
                     listOfNotNull(pt)
@@ -294,6 +348,8 @@ object RustKritaBrushEngine {
                 collectedTipsOut?.put(displayName, rawBytes)
                 listOfNotNull(parsePatPresetBytes(rawBytes, displayName, startingId))
             }
+            displayName.endsWith(".abr", ignoreCase = true) || isAbrSignature(rawBytes) ->
+                parseAbrBytes(rawBytes, displayName, startingId)
             isRawXmlPreset(rawBytes) -> listOfNotNull(parseRawPresetXmlBytes(rawBytes, displayName, startingId, sharedTips))
             isJsonContent(rawBytes) -> parseJsonPresetBytes(rawBytes, startingId)
             displayName.endsWith(".bundle", ignoreCase = true) || displayName.endsWith(".zip", ignoreCase = true) ->
@@ -316,8 +372,8 @@ object RustKritaBrushEngine {
                     ?: parseGbrBytes(rawBytes, displayName, startingId)
                     ?: parseGihPresetBytes(rawBytes, displayName, startingId)
                     ?: parsePatPresetBytes(rawBytes, displayName, startingId)
-                    ?: parsePngTipPresetBytes(rawBytes, displayName, startingId)
-            )
+                    ?: (if (!isKppExt) parsePngTipPresetBytes(rawBytes, displayName, startingId) else null)
+            ).ifEmpty { parseAbrBytes(rawBytes, displayName, startingId) }
         }
     }
 
@@ -333,6 +389,7 @@ object RustKritaBrushEngine {
         val kppEntries = mutableListOf<Pair<String, ByteArray>>()
         val xmlEntries = mutableListOf<Pair<String, ByteArray>>()
         val jsonEntries = mutableListOf<Pair<String, ByteArray>>()
+        val abrEntries = mutableListOf<Pair<String, ByteArray>>()
         val tipEntries = mutableListOf<Pair<String, ByteArray>>()
         val brushTipMap = HashMap<String, ByteArray>(externalTipsIn)
 
@@ -346,6 +403,7 @@ object RustKritaBrushEngine {
                         try {
                             when {
                                 lower.endsWith(".kpp") -> kppEntries.add(name to zis.readBytes())
+                                lower.endsWith(".abr") -> abrEntries.add(name to zis.readBytes())
                                 lower.endsWith(".json") && !lower.endsWith("manifest.json") -> jsonEntries.add(name to zis.readBytes())
                                 lower.endsWith(".xml") && !lower.endsWith("manifest.xml") -> {
                                     val b = zis.readBytes()
@@ -353,12 +411,15 @@ object RustKritaBrushEngine {
                                 }
                                 lower.endsWith(".gbr") || lower.endsWith(".gih") || lower.endsWith(".png") || lower.endsWith(".pat") -> {
                                     val b = zis.readBytes()
-                                    if (!lower.contains("paintoppresets/")) {
+                                    val isPreviewStrip = lower.contains("previews/") ||
+                                        lower.contains("thumbnails/") ||
+                                        lower.contains("meta-inf/")
+                                    if (!lower.contains("paintoppresets/") && !isPreviewStrip) {
                                         indexTip(brushTipMap, lower, b)
                                         val tipBase = urlDecodeSafe(name.replace('\\', '/')).substringAfterLast('/')
                                         if (tipBase.isNotEmpty()) collectedTipsOut?.put(tipBase, b)
                                         tipEntries.add(name to b)
-                                    } else if (isPngSignature(b) && extractKritaPresetXmlFromPng(b) != null) {
+                                    } else if (!isPreviewStrip && isPngSignature(b) && extractKritaPresetXmlFromPng(b) != null) {
                                         kppEntries.add(name to b)
                                     }
                                 }
@@ -383,6 +444,11 @@ object RustKritaBrushEngine {
                 for (p in parseJsonPresetBytes(bytes, currentId)) {
                     results.add(p.copy(id = currentId++))
                 }
+            }
+            for ((name, bytes) in abrEntries) {
+                val parsedAbr = parseAbrBytes(bytes, name.substringAfterLast('/'), currentId)
+                results.addAll(parsedAbr)
+                currentId += parsedAbr.size
             }
             if (results.isEmpty()) {
                 for ((name, bytes) in tipEntries) {
@@ -439,12 +505,24 @@ object RustKritaBrushEngine {
             .find(clean)?.groupValues?.getOrNull(1)?.lowercase(Locale.ROOT) ?: "paintbrush"
 
         val paramsMap = HashMap<String, String>()
-        Regex("""<param[^>]*\bname\s*=\s*["']([^"']+)["'][^>]*\bvalue\s*=\s*["']([^"']*)["']""", RegexOption.IGNORE_CASE)
-            .findAll(clean).forEach { m -> paramsMap[m.groupValues[1].lowercase(Locale.ROOT)] = unwrapCdata(unescapeXmlEntities(m.groupValues[2])) }
-        Regex("""<param[^>]*\bname\s*=\s*["']([^"']+)["'][^>]*>(.*?)</param>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-            .findAll(clean).forEach { m -> paramsMap[m.groupValues[1].lowercase(Locale.ROOT)] = unwrapCdata(unescapeXmlEntities(m.groupValues[2])) }
+        Regex("""<param\b([^>]*?)\s*/?>""", RegexOption.IGNORE_CASE).findAll(clean).forEach { m ->
+            val attrs = m.groupValues[1]
+            val n = Regex("""\bname\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.getOrNull(1)
+            val v = Regex("""\bvalue\s*=\s*["']([^"']*)["']""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.getOrNull(1)
+            if (!n.isNullOrBlank() && v != null) {
+                paramsMap[n.lowercase(Locale.ROOT)] = unwrapCdata(unescapeXmlEntities(v))
+            }
+        }
+        Regex("""<param\b((?:[^>"']|"[^"]*"|'[^']*')*?)(?<!/)>(.*?)</param>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).findAll(clean).forEach { m ->
+            val attrs = m.groupValues[1]
+            val n = Regex("""\bname\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.getOrNull(1)
+            if (!n.isNullOrBlank()) {
+                val body = unwrapCdata(unescapeXmlEntities(m.groupValues[2]))
+                if (body.isNotBlank()) paramsMap[n.lowercase(Locale.ROOT)] = body
+            }
+        }
 
-        val brushDefXml = paramsMap["brush_definition"] ?: clean
+        val brushDefXml = unwrapCdata(unescapeXmlEntities(paramsMap["brush_definition"] ?: clean))
         val radius = parseXmlFloatAttr(brushDefXml, "radius") ?: parseXmlFloatAttr(clean, "radius")
         val diameter = parseXmlFloatAttr(brushDefXml, "diameter")
             ?: paramsMap["diameter"]?.toFloatOrNull()
@@ -456,9 +534,9 @@ object RustKritaBrushEngine {
         val hardness = softness?.let { (1f - it).coerceIn(0.05f, 1f) } ?: 0.85f
         val spacing = (parseXmlFloatAttr(brushDefXml, "spacing") ?: paramsMap["spacing"]?.toFloatOrNull() ?: 0.12f).coerceIn(0.02f, 1f)
         val rawOp = paramsMap["opacityvalue"]?.toFloatOrNull() ?: paramsMap["opacity"]?.toFloatOrNull() ?: 1f
-        val opacity = (if (rawOp > 1.5f) rawOp / 100f else rawOp).coerceIn(0.05f, 1f)
+        val opacity = (if (rawOp > 1.5f) rawOp / 100f else rawOp).coerceIn(0.01f, 1f)
         val rawFlow = paramsMap["flowvalue"]?.toFloatOrNull() ?: paramsMap["flow"]?.toFloatOrNull() ?: 1f
-        val flow = (if (rawFlow > 1.5f) rawFlow / 100f else rawFlow).coerceIn(0.05f, 1f)
+        val flow = (if (rawFlow > 1.5f) rawFlow / 100f else rawFlow).coerceIn(0.01f, 1f)
         val ratio = (parseXmlFloatAttr(brushDefXml, "ratio") ?: 1f).coerceIn(0.08f, 1f)
         val spikes = (parseXmlFloatAttr(brushDefXml, "spikes")?.toInt() ?: 2).coerceIn(2, 12)
         val scatter = (paramsMap["scatter"]?.toFloatOrNull()
@@ -476,11 +554,11 @@ object RustKritaBrushEngine {
         val dualShapeEnabled = maskEnabledRaw == "true" || maskEnabledRaw == "1"
         val maskCompOp = paramsMap["maskingbrush/compositeop"]?.trim()?.lowercase(Locale.ROOT) ?: ""
         val dualShapeBlendMode = if (
-            maskCompOp.contains("multiply") ||
-            maskCompOp.contains("subtract") ||
-            maskCompOp.contains("mask") ||
-            maskCompOp.contains("alphadarken")
-        ) "mask" else "combine"
+            maskCompOp.contains("combine") ||
+            maskCompOp.contains("addition") ||
+            maskCompOp == "normal" ||
+            maskCompOp == "over"
+        ) "combine" else "mask"
         val dualShapeScale = (paramsMap["maskingbrush/mastersize"]?.toFloatOrNull() ?: 0.68f).coerceIn(0.2f, 1.5f)
         val maskDefXml = (paramsMap["maskingbrush/brush_definition"] ?: "").lowercase(Locale.ROOT)
         val secondaryShapeKind = when {
@@ -604,7 +682,8 @@ object RustKritaBrushEngine {
     fun parseGihPresetBytes(rawBytes: ByteArray, fileName: String, presetId: Int = 1001): BrushPreset? {
         val gimpIdx = indexOfMagic(rawBytes, "GIMP".toByteArray(Charsets.US_ASCII))
         if (gimpIdx < 20) return null
-        val sub = parseGbrBytes(rawBytes.copyOfRange(gimpIdx - 20, rawBytes.size), fileName, presetId) ?: return null
+        val cellStart = gimpIdx - 20
+        val sub = parseGbrBytes(rawBytes.copyOfRange(cellStart, rawBytes.size), fileName, presetId) ?: return null
         val firstLine = rawBytes.toString(Charsets.US_ASCII).lineSequence().firstOrNull()?.trim().orEmpty()
         val name = if (firstLine.isNotBlank() && firstLine.length < 80) firstLine else sub.namePt
         return sub.copy(
@@ -613,6 +692,193 @@ object RustKritaBrushEngine {
             kritaPaintOpId = "gih_hose",
             dynamicParams = sub.dynamicParams.copy(angularJitter = 0.25f)
         )
+    }
+
+    /**
+     * Parses Adobe Photoshop `.abr` sampled brushes (v1/v2 and v6+ `8BIMsamp` with PackBits RLE or raw masks).
+     */
+    fun parseAbrBytes(rawBytes: ByteArray, fileName: String, startingId: Int = 1001): List<BrushPreset> {
+        if (rawBytes.size < 8) return emptyList()
+        val version = readU16Be(rawBytes, 0) ?: return emptyList()
+        val baseName = fileName.substringBeforeLast('.').replace('_', ' ').ifBlank { "Brush ABR" }
+        val results = mutableListOf<BrushPreset>()
+        var nextId = startingId
+
+        if (version == 1 || version == 2) {
+            val count = (readU16Be(rawBytes, 2) ?: 0).coerceAtMost(128)
+            var pos = 4
+            for (idx in 0 until count) {
+                val brushType = readU16Be(rawBytes, pos) ?: break
+                val brushSize = readU32Be(rawBytes, pos + 2)?.toInt() ?: break
+                val blockStart = pos + 6
+                val blockEnd = blockStart + brushSize
+                if (brushSize <= 0 || blockEnd > rawBytes.size) break
+                if (brushType == 2) {
+                    val metaOff = blockStart + 4
+                    val spacingRaw = readU16Be(rawBytes, metaOff) ?: 25
+                    val rectOff = if (version == 2) {
+                        var p = metaOff + 3
+                        val nlen = readU32Be(rawBytes, p)?.toInt() ?: 0
+                        p += 4 + (nlen * 2).coerceIn(0, 256)
+                        p
+                    } else {
+                        blockStart + 6
+                    }
+                    if (rectOff + 19 < blockEnd) {
+                        val top = readI32Be(rawBytes, rectOff) ?: 0
+                        val left = readI32Be(rawBytes, rectOff + 4) ?: 0
+                        val bottom = readI32Be(rawBytes, rectOff + 8) ?: 0
+                        val right = readI32Be(rawBytes, rectOff + 12) ?: 0
+                        val depth = readU16Be(rawBytes, rectOff + 16) ?: 8
+                        val comp = rawBytes[rectOff + 18].toInt() and 0xFF
+                        val pixOff = rectOff + 19
+                        val w = (right - left).coerceIn(0, 512)
+                        val h = (bottom - top).coerceIn(0, 512)
+                        if (w > 0 && h > 0 && pixOff < blockEnd) {
+                            decodeAbrMask(rawBytes, pixOff, blockEnd, w, h, depth, comp)?.let { alpha ->
+                                buildAbrPreset(nextId++, "$baseName #${idx + 1}", w, h, (spacingRaw / 100f).coerceIn(0.04f, 1f), alpha)
+                                    ?.let { results.add(it) }
+                            }
+                        }
+                    }
+                }
+                pos = blockEnd
+            }
+        } else if (version >= 6) {
+            val subVer = readU16Be(rawBytes, 2) ?: 1
+            var pos = 4
+            while (pos + 12 <= rawBytes.size) {
+                if (String(rawBytes, pos, 4, Charsets.US_ASCII) != "8BIM") break
+                val tag = String(rawBytes, pos + 4, 4, Charsets.US_ASCII)
+                val secLen = readU32Be(rawBytes, pos + 8)?.toInt() ?: break
+                val secStart = pos + 12
+                val secEnd = secStart + secLen
+                if (secLen < 0 || secEnd > rawBytes.size) break
+                if (tag == "samp") {
+                    var sp = secStart
+                    var idx = 0
+                    while (sp + 4 <= secEnd && results.size < 128) {
+                        val recLen = readU32Be(rawBytes, sp)?.toInt() ?: break
+                        val recStart = sp + 4
+                        val recEnd = recStart + recLen
+                        if (recLen <= 0 || recEnd > secEnd) break
+                        val idLen = rawBytes.getOrNull(recStart)?.toInt()?.and(0xFF) ?: 0
+                        val afterId = if (subVer == 1) recStart + 1 + idLen + 10 else recStart + 1 + idLen + 10
+                        val hdrCand = if (afterId + 19 <= recEnd) afterId else recStart + 47
+                        if (hdrCand + 19 < recEnd) {
+                            val top = readI32Be(rawBytes, hdrCand) ?: 0
+                            val left = readI32Be(rawBytes, hdrCand + 4) ?: 0
+                            val bottom = readI32Be(rawBytes, hdrCand + 8) ?: 0
+                            val right = readI32Be(rawBytes, hdrCand + 12) ?: 0
+                            val depth = readU16Be(rawBytes, hdrCand + 16) ?: 8
+                            val comp = rawBytes[hdrCand + 18].toInt() and 0xFF
+                            val pixOff = hdrCand + 19
+                            val w = (right - left).coerceIn(0, 512)
+                            val h = (bottom - top).coerceIn(0, 512)
+                            if (w > 0 && h > 0 && pixOff < recEnd) {
+                                decodeAbrMask(rawBytes, pixOff, recEnd, w, h, depth, comp)?.let { alpha ->
+                                    buildAbrPreset(nextId++, "$baseName #${++idx}", w, h, 0.12f, alpha)
+                                        ?.let { results.add(it) }
+                                }
+                            }
+                        }
+                        val padded = (recLen + 3) and 3.inv()
+                        sp = recStart + padded
+                    }
+                }
+                pos = secEnd
+            }
+        }
+        return results
+    }
+
+    private fun buildAbrPreset(
+        id: Int,
+        name: String,
+        w: Int,
+        h: Int,
+        spacing: Float,
+        alphaBytes: ByteArray
+    ): BrushPreset? {
+        if (alphaBytes.size != w * h) return null
+        val pixels = IntArray(w * h) { i -> ((alphaBytes[i].toInt() and 0xFF) shl 24) or 0x00FFFFFF }
+        val tipB64 = encodeArgbMaskPngBase64(pixels, w, h) ?: return null
+        return BrushPreset(
+            id = id,
+            namePt = name,
+            shortLabel = name.take(12),
+            defaultSize = max(w, h).toFloat().coerceIn(8f, 96f),
+            defaultOpacity = 1f,
+            toolType = ToolType.BRUSH,
+            textureNamePt = "Ponta ABR",
+            textureSymbol = "A",
+            descriptionPt = "Brush .abr ($w×$h)",
+            engineKind = KritaBrushEngineKind.BRISTLE_DRY,
+            dynamicParams = BrushDynamicParams(
+                engineKind = KritaBrushEngineKind.BRISTLE_DRY,
+                spacing = spacing,
+                shapeKind = "predefined",
+                tipStampBase64 = tipB64
+            ),
+            isImportedKrita = true,
+            kritaPaintOpId = "abr_sampled"
+        )
+    }
+
+    private fun decodeAbrMask(
+        src: ByteArray,
+        start: Int,
+        end: Int,
+        w: Int,
+        h: Int,
+        depthBits: Int,
+        compression: Int
+    ): ByteArray? {
+        val bps = if (depthBits == 16) 2 else 1
+        val rowBytes = w * bps
+        val expected = rowBytes * h
+        if (expected <= 0 || start >= end) return null
+        val raw = ByteArray(expected)
+        if (compression == 0) {
+            if (end - start < expected) return null
+            System.arraycopy(src, start, raw, 0, expected)
+        } else if (compression == 1) {
+            val tableBytes = h * 2
+            if (end - start < tableBytes) return null
+            var pos = start + tableBytes
+            for (row in 0 until h) {
+                val rowLen = readU16Be(src, start + row * 2) ?: 0
+                val rowEnd = (pos + rowLen).coerceAtMost(end)
+                var rpos = pos
+                var outIdx = row * rowBytes
+                val rowTarget = outIdx + rowBytes
+                while (rpos < rowEnd && outIdx < rowTarget) {
+                    val n = src[rpos++].toInt()
+                    if (n >= 0) {
+                        val lit = n + 1
+                        val take = minOf(lit, rowEnd - rpos, rowTarget - outIdx)
+                        if (take > 0) {
+                            System.arraycopy(src, rpos, raw, outIdx, take)
+                            outIdx += take
+                        }
+                        rpos += lit
+                    } else if (n != -128) {
+                        val rep = (-n) + 1
+                        if (rpos < rowEnd) {
+                            val v = src[rpos++]
+                            val take = minOf(rep, rowTarget - outIdx)
+                            for (k in 0 until take) raw[outIdx++] = v
+                        } else break
+                    }
+                }
+                pos = rowEnd
+            }
+        } else {
+            return null
+        }
+        return if (depthBits == 16) {
+            ByteArray(w * h) { i -> raw[i * 2] }
+        } else raw
     }
 
     fun parsePatPresetBytes(rawBytes: ByteArray, fileName: String, presetId: Int = 1001): BrushPreset? {
@@ -872,6 +1138,26 @@ object RustKritaBrushEngine {
         return s.startsWith("{") || s.startsWith("[")
     }
 
+    private fun isAbrSignature(b: ByteArray): Boolean {
+        if (b.size < 16) return false
+        val ver = readU16Be(b, 0) ?: return false
+        return if (ver == 1 || ver == 2) {
+            val count = readU16Be(b, 2) ?: 0
+            count in 1..2048
+        } else if (ver >= 6 && ver <= 12) {
+            String(b, 4, 4, Charsets.US_ASCII) == "8BIM"
+        } else false
+    }
+
+    private fun readU16Be(b: ByteArray, off: Int): Int? =
+        if (off + 2 <= b.size) ((b[off].toInt() and 0xFF) shl 8) or (b[off + 1].toInt() and 0xFF) else null
+
+    private fun readI32Be(b: ByteArray, off: Int): Int? =
+        if (off + 4 <= b.size) ByteBuffer.wrap(b, off, 4).order(ByteOrder.BIG_ENDIAN).getInt() else null
+
+    private fun readU32Be(b: ByteArray, off: Int): Long? =
+        readI32Be(b, off)?.let { it.toLong() and 0xFFFFFFFFL }
+
     private fun extractKritaPresetXmlFromPng(bytes: ByteArray): String? {
         var pos = 8
         while (pos + 12 <= bytes.size) {
@@ -884,9 +1170,26 @@ object RustKritaBrushEngine {
                 var nul = start
                 while (nul < end && bytes[nul] != 0.toByte()) nul++
                 val kw = String(bytes, start, nul - start, Charsets.ISO_8859_1)
-                if (kw.equals("preset", ignoreCase = true)) {
-                    if (type == "tEXt" && nul + 1 < end) return String(bytes, nul + 1, end - (nul + 1), Charsets.UTF_8)
-                    if (type == "zTXt" && nul + 2 < end) return decompressZlib(bytes, nul + 2, end - (nul + 2))
+                if (kw.equals("preset", ignoreCase = true) || kw.equals("krita_preset", ignoreCase = true)) {
+                    when (type) {
+                        "tEXt" -> if (nul + 1 < end) return String(bytes, nul + 1, end - (nul + 1), Charsets.UTF_8)
+                        "zTXt" -> if (nul + 2 < end) return decompressZlib(bytes, nul + 2, end - (nul + 2))
+                        "iTXt" -> {
+                            // keyword \0 comp_flag(1) comp_method(1) lang \0 translated_kw \0 text
+                            if (nul + 3 < end) {
+                                val compFlag = bytes[nul + 1].toInt() and 0xFF
+                                var p = nul + 3
+                                while (p < end && bytes[p] != 0.toByte()) p++ // skip lang tag
+                                p++ // skip nul
+                                while (p < end && bytes[p] != 0.toByte()) p++ // skip translated kw
+                                p++ // skip nul
+                                if (p < end) {
+                                    return if (compFlag == 1) decompressZlib(bytes, p, end - p)
+                                    else String(bytes, p, end - p, Charsets.UTF_8)
+                                }
+                            }
+                        }
+                    }
                 }
             }
             if (type == "IEND") break
@@ -936,42 +1239,120 @@ object RustKritaBrushEngine {
         return null
     }
 
-    private fun extractGbrTipBase64(bytes: ByteArray, w: Int, h: Int, bpp: Int, hdr: Int): String? {
-        val pixels = IntArray(w * h)
-        for (i in 0 until w * h) {
-            val off = hdr + i * bpp
-            val alpha = when (bpp) {
-                1 -> bytes.getOrNull(off)?.toInt()?.and(0xFF) ?: 0
-                3 -> {
-                    val r = bytes.getOrNull(off)?.toInt()?.and(0xFF) ?: 255
-                    val g = bytes.getOrNull(off + 1)?.toInt()?.and(0xFF) ?: 255
-                    val b = bytes.getOrNull(off + 2)?.toInt()?.and(0xFF) ?: 255
-                    255 - ((r * 77 + g * 150 + b * 29) ushr 8)
+    private fun extractGbrTipBase64(bytes: ByteArray, w: Int, h: Int, declaredBpp: Int, hdr: Int): String? {
+        val count = w * h
+        val avail = bytes.size - hdr
+        if (count <= 0 || avail < count) return null
+        val bpp = if (avail >= count * declaredBpp) declaredBpp else 1
+        val pixels = IntArray(count)
+        when (bpp) {
+            1 -> {
+                for (i in 0 until count) {
+                    val a = bytes[hdr + i].toInt() and 0xFF
+                    pixels[i] = (a shl 24) or 0x00FFFFFF
                 }
-                4 -> bytes.getOrNull(off + 3)?.toInt()?.and(0xFF) ?: 0
-                else -> 0
             }
-            pixels[i] = (alpha.coerceIn(0, 255) shl 24) or 0x00FFFFFF
+            2 -> {
+                for (i in 0 until count) {
+                    val off = hdr + i * 2
+                    val hi = bytes[off].toInt() and 0xFF
+                    pixels[i] = (hi shl 24) or 0x00FFFFFF
+                }
+            }
+            3 -> {
+                val corners = intArrayOf(0, (w - 1).coerceAtLeast(0), (count - w).coerceAtLeast(0), count - 1)
+                var cornerSum = 0
+                for (ci in corners) {
+                    val off = hdr + ci * 3
+                    val r = bytes[off].toInt() and 0xFF
+                    val g = bytes[off + 1].toInt() and 0xFF
+                    val b = bytes[off + 2].toInt() and 0xFF
+                    cornerSum += (r * 77 + g * 150 + b * 29) ushr 8
+                }
+                val lightBg = (cornerSum / 4) > 127
+                for (i in 0 until count) {
+                    val off = hdr + i * 3
+                    val r = bytes[off].toInt() and 0xFF
+                    val g = bytes[off + 1].toInt() and 0xFF
+                    val b = bytes[off + 2].toInt() and 0xFF
+                    val lum = (r * 77 + g * 150 + b * 29) ushr 8
+                    val a = (if (lightBg) 255 - lum else lum).coerceIn(0, 255)
+                    pixels[i] = (a shl 24) or 0x00FFFFFF
+                }
+            }
+            else -> {
+                val hasAlpha = (0 until count).any { i -> (bytes[hdr + i * 4 + 3].toInt() and 0xFF) < 250 }
+                if (hasAlpha) {
+                    for (i in 0 until count) {
+                        val a = bytes[hdr + i * 4 + 3].toInt() and 0xFF
+                        pixels[i] = (a shl 24) or 0x00FFFFFF
+                    }
+                } else {
+                    val corners = intArrayOf(0, (w - 1).coerceAtLeast(0), (count - w).coerceAtLeast(0), count - 1)
+                    var cornerSum = 0
+                    for (ci in corners) {
+                        val off = hdr + ci * 4
+                        val r = bytes[off].toInt() and 0xFF
+                        val g = bytes[off + 1].toInt() and 0xFF
+                        val b = bytes[off + 2].toInt() and 0xFF
+                        cornerSum += (r * 77 + g * 150 + b * 29) ushr 8
+                    }
+                    val lightBg = (cornerSum / 4) > 127
+                    for (i in 0 until count) {
+                        val off = hdr + i * 4
+                        val r = bytes[off].toInt() and 0xFF
+                        val g = bytes[off + 1].toInt() and 0xFF
+                        val b = bytes[off + 2].toInt() and 0xFF
+                        val lum = (r * 77 + g * 150 + b * 29) ushr 8
+                        val a = (if (lightBg) 255 - lum else lum).coerceIn(0, 255)
+                        pixels[i] = (a shl 24) or 0x00FFFFFF
+                    }
+                }
+            }
         }
         return encodeArgbMaskPngBase64(pixels, w, h)
     }
 
     private fun extractPngAlphaMaskBase64(bytes: ByteArray): String? {
         val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-        val w = bmp.width.coerceAtMost(48)
-        val h = bmp.height.coerceAtMost(48)
+        val maxDim = 64
+        val scale = if (max(bmp.width, bmp.height) > maxDim) {
+            maxDim.toFloat() / max(bmp.width, bmp.height).toFloat()
+        } else 1f
+        val w = (bmp.width * scale).toInt().coerceAtLeast(1)
+        val h = (bmp.height * scale).toInt().coerceAtLeast(1)
         val scaled = if (bmp.width != w || bmp.height != h) Bitmap.createScaledBitmap(bmp, w, h, true).also { bmp.recycle() } else bmp
         val pixels = IntArray(w * h)
         scaled.getPixels(pixels, 0, w, 0, 0, w, h)
         scaled.recycle()
-        for (i in pixels.indices) {
-            val p = pixels[i]
-            val a = (p ushr 24) and 0xFF
-            val r = (p ushr 16) and 0xFF
-            val g = (p ushr 8) and 0xFF
-            val b = p and 0xFF
-            val maskA = if (a < 245) a else (255 - ((r * 77 + g * 150 + b * 29) ushr 8))
-            pixels[i] = (maskA.coerceIn(0, 255) shl 24) or 0x00FFFFFF
+
+        val hasMeaningfulAlpha = pixels.any { ((it ushr 24) and 0xFF) < 250 }
+        if (hasMeaningfulAlpha) {
+            for (i in pixels.indices) {
+                val a = (pixels[i] ushr 24) and 0xFF
+                pixels[i] = (a shl 24) or 0x00FFFFFF
+            }
+        } else {
+            val count = w * h
+            val corners = intArrayOf(0, (w - 1).coerceAtLeast(0), (count - w).coerceAtLeast(0), (count - 1).coerceAtLeast(0))
+            var cornerSum = 0
+            for (ci in corners) {
+                val p = pixels[ci]
+                val r = (p ushr 16) and 0xFF
+                val g = (p ushr 8) and 0xFF
+                val b = p and 0xFF
+                cornerSum += (r * 77 + g * 150 + b * 29) ushr 8
+            }
+            val lightBg = (cornerSum / 4) > 127
+            for (i in pixels.indices) {
+                val p = pixels[i]
+                val r = (p ushr 16) and 0xFF
+                val g = (p ushr 8) and 0xFF
+                val b = p and 0xFF
+                val lum = (r * 77 + g * 150 + b * 29) ushr 8
+                val maskA = (if (lightBg) 255 - lum else lum).coerceIn(0, 255)
+                pixels[i] = (maskA shl 24) or 0x00FFFFFF
+            }
         }
         return encodeArgbMaskPngBase64(pixels, w, h)
     }
@@ -979,7 +1360,13 @@ object RustKritaBrushEngine {
     private fun encodeArgbMaskPngBase64(pixels: IntArray, w: Int, h: Int): String? {
         return try {
             val bmp = Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
-            val scaled = if (w != 40 || h != 40) Bitmap.createScaledBitmap(bmp, 40, 40, true).also { bmp.recycle() } else bmp
+            val maxDim = 64
+            val scaled = if (max(w, h) > maxDim) {
+                val sc = maxDim.toFloat() / max(w, h).toFloat()
+                val nw = (w * sc).toInt().coerceAtLeast(1)
+                val nh = (h * sc).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(bmp, nw, nh, true).also { bmp.recycle() }
+            } else bmp
             val out = ByteArrayOutputStream()
             scaled.compress(Bitmap.CompressFormat.PNG, 90, out)
             scaled.recycle()
@@ -1000,10 +1387,9 @@ object RustKritaBrushEngine {
 
     private fun unwrapCdata(s: String): String {
         val t = s.trim()
-        val idx = t.indexOf("<![CDATA[")
-        if (idx >= 0) {
+        if (t.startsWith("<![CDATA[")) {
             val end = t.lastIndexOf("]]>")
-            if (end > idx + 9) return t.substring(idx + 9, end)
+            if (end > 9) return t.substring(9, end)
         }
         return t
     }

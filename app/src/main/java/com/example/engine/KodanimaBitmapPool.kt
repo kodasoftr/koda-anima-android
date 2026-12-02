@@ -49,7 +49,13 @@ object KodanimaBitmapPool {
                 return candidate
             }
         }
-        val fresh = Bitmap.createBitmap(safeW, safeH, config)
+        val fresh = try {
+            Bitmap.createBitmap(safeW, safeH, config)
+        } catch (_: OutOfMemoryError) {
+            clear()
+            System.gc()
+            Bitmap.createBitmap(safeW, safeH, config)
+        }
         if (clearColor != null && clearColor != Color.TRANSPARENT) {
             fresh.eraseColor(clearColor)
         }
