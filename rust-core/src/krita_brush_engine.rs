@@ -50,6 +50,12 @@ pub struct KritaDynamicsSpec {
     pub secondary_shape_kind: String,
     pub dual_shape_scale: f32,
     pub dual_shape_blend_mode: String,
+    #[serde(default)]
+    pub hue_jitter: f32,
+    #[serde(default)]
+    pub sat_jitter: f32,
+    #[serde(default)]
+    pub val_jitter: f32,
 }
 
 impl Default for KritaDynamicsSpec {
@@ -80,6 +86,9 @@ impl Default for KritaDynamicsSpec {
             secondary_shape_kind: "circle".to_string(),
             dual_shape_scale: 0.68,
             dual_shape_blend_mode: "mask".to_string(),
+            hue_jitter: 0.0,
+            sat_jitter: 0.0,
+            val_jitter: 0.0,
         }
     }
 }
@@ -103,6 +112,10 @@ pub struct ParsedKritaBrushDto {
     #[serde(default)]
     pub tip_frames: Vec<BrushTipFrame>,
     pub dynamics: KritaDynamicsSpec,
+    #[serde(default)]
+    pub is_bundle: bool,
+    #[serde(default)]
+    pub bundle_name: String,
 }
 
 #[derive(Debug, Clone)]
@@ -165,7 +178,7 @@ pub fn parse_brush_package(
     }
     let lower = file_name.to_ascii_lowercase();
     if bytes.len() >= 4 && bytes[0] == 0x50 && bytes[1] == 0x4B {
-        return parse_bundle_zip(bytes);
+        return parse_bundle_zip(bytes, file_name);
     }
     if bytes.starts_with(&PNG_SIG) {
         if let Ok(preset) = parse_kpp_png(bytes, file_name, &HashMap::new()) {
@@ -231,9 +244,16 @@ fn is_abr_header(b: &[u8]) -> bool {
     false
 }
 
-fn parse_bundle_zip(bytes: &[u8]) -> Result<Vec<ParsedKritaBrushDto>, KritaEngineError> {
+fn parse_bundle_zip(bytes: &[u8], archive_file_name: &str) -> Result<Vec<ParsedKritaBrushDto>, KritaEngineError> {
     let mut zip = ZipArchive::new(Cursor::new(bytes))
         .map_err(|e| KritaEngineError::InvalidChunk(e.to_string()))?;
+    let clean_bundle_name = archive_file_name
+        .replace('\\', "/")
+        .rsplit('/')
+        .next()
+        .unwrap_or(archive_file_name)
+        .trim()
+        .to_string();
     let mut tips_index: HashMap<String, (u32, u32, Vec<u8>, Vec<BrushTipFrame>)> = HashMap::new();
     let mut preset_entries: Vec<(String, Vec<u8>)> = Vec::new();
     let mut fallback_tip_entries: Vec<(String, Vec<u8>)> = Vec::new();
@@ -277,12 +297,16 @@ fn parse_bundle_zip(bytes: &[u8]) -> Result<Vec<ParsedKritaBrushDto>, KritaEngin
     for (name, data) in preset_entries {
         let fname = name.rsplit('/').next().unwrap_or(&name);
         if data.starts_with(&PNG_SIG) {
-            if let Ok(p) = parse_kpp_png(&data, fname, &tips_index) {
+            if let Ok(mut p) = parse_kpp_png(&data, fname, &tips_index) {
+                p.is_bundle = true;
+                p.bundle_name = clean_bundle_name.clone();
                 out.push(p);
             }
-        } else if let Ok(p) =
+        } else if let Ok(mut p) =
             parse_krita_preset_xml(&String::from_utf8_lossy(&data), fname, &tips_index)
         {
+            p.is_bundle = true;
+            p.bundle_name = clean_bundle_name.clone();
             out.push(p);
         }
     }
@@ -291,12 +315,18 @@ fn parse_bundle_zip(bytes: &[u8]) -> Result<Vec<ParsedKritaBrushDto>, KritaEngin
         for (name, data) in fallback_tip_entries {
             let fname = name.rsplit('/').next().unwrap_or(&name);
             if let Ok(abr_list) = parse_abr_bytes(&data, fname) {
-                out.extend(abr_list);
-            } else if let Ok(p) = parse_gbr_bytes(&data, fname)
+                for mut p in abr_list {
+                    p.is_bundle = true;
+                    p.bundle_name = clean_bundle_name.clone();
+                    out.push(p);
+                }
+            } else if let Ok(mut p) = parse_gbr_bytes(&data, fname)
                 .or_else(|_| parse_gih_bytes(&data, fname))
                 .or_else(|_| parse_pat_bytes(&data, fname))
                 .or_else(|_| parse_png_tip_as_preset(&data, fname))
             {
+                p.is_bundle = true;
+                p.bundle_name = clean_bundle_name.clone();
                 out.push(p);
             }
         }
@@ -667,6 +697,8 @@ fn parse_krita_preset_xml(
         tip_alpha_bytes: tip_alpha,
         tip_frames,
         dynamics: dyn_spec,
+        is_bundle: false,
+        bundle_name: String::new(),
     })
 }
 
@@ -768,6 +800,21 @@ fn apply_krita_param(
                 if cnt > 0.0 {
                     spec.inner_dots_enabled = true;
                 }
+            }
+        }
+        "hue" | "huejitter" | "color/hue" => {
+            if let Ok(v) = val.parse::<f32>() {
+                spec.hue_jitter = normalize_unit_or_percent(v).clamp(0.0, 1.0);
+            }
+        }
+        "saturation" | "satjitter" | "saturationjitter" | "color/saturation" => {
+            if let Ok(v) = val.parse::<f32>() {
+                spec.sat_jitter = normalize_unit_or_percent(v).clamp(0.0, 1.0);
+            }
+        }
+        "value" | "valjitter" | "valuejitter" | "color/value" => {
+            if let Ok(v) = val.parse::<f32>() {
+                spec.val_jitter = normalize_unit_or_percent(v).clamp(0.0, 1.0);
             }
         }
         _ => {}
@@ -1559,8 +1606,7 @@ impl StrokeRenderer {
 
         if self.coverage_buf.len() < dirty_len {
             self.coverage_buf.resize(dirty_len, 0.0);
-        } else {
-        if let Some(cov_target) = self.coverage_buf.get_mut(..dirty_len) {
+        } else if let Some(cov_target) = self.coverage_buf.get_mut(..dirty_len) {
             cov_target.fill(0.0);
         }
 

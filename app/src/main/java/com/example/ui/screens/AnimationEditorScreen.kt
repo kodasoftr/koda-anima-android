@@ -119,6 +119,7 @@ import com.example.ui.components.CreateSymbolDialog
 import com.example.ui.components.SymbolContextualControls
 import com.example.ui.components.SymbolEditBreadcrumbBar
 import com.example.ui.components.SymbolLibrarySheet
+import com.example.ui.components.TextureMeshWarpToolbar
 import com.example.ui.components.ThreeWheelsIcon
 import com.example.ui.components.TimelineBar
 import com.example.ui.components.TimelineLayerImageTransformHud
@@ -216,6 +217,20 @@ fun AnimationEditorScreen(
         val objId = pendingTexObjId
         if (uri != null && objId != null) {
             viewModel.applySceneObjectSlotTextureUri(context, objId, pendingTexSlotIdx, uri)
+        }
+    }
+
+    val bucketTexturePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            viewModel.setBucketTexturePattern(uri.toString())
         }
     }
 
@@ -364,7 +379,9 @@ fun AnimationEditorScreen(
                                 absoluteRotZ = rotZ
                             )
                         },
-                        onDeleteInstance = { viewModel.deleteSymbolInstance(it) }
+                        onDeleteInstance = { viewModel.deleteSymbolInstance(it) },
+                        symbolTransformToolMode = uiState.symbolTransformToolMode,
+                        onSelectTransformToolMode = { viewModel.setSymbolTransformToolMode(it) }
                     )
 
                     if (uiState.isCameraTimelineOpen) {
@@ -493,7 +510,12 @@ fun AnimationEditorScreen(
                             onResizeSymbolDuration = { id, dur -> viewModel.resizeSymbolInstanceDuration(id, dur) },
                             activeSymbolTrackIndex = uiState.activeSymbolTrackIndex,
                             onSelectSymbolTrack = { viewModel.selectSymbolTrackIndex(it) },
-                            onMoveSymbolStart = { id, tick -> viewModel.moveSymbolInstanceStart(id, tick) }
+                            onMoveSymbolStart = { id, tick -> viewModel.moveSymbolInstanceStart(id, tick) },
+                            onionSkinSettings = uiState.project.onionSkin,
+                            onToggleOnionLampMode = { viewModel.toggleOnionLampMode() },
+                            onResetOnionGhostTransforms = { viewModel.resetOnionGhostTransforms() },
+                            onChangeOnionPrevNext = { prevCnt, nextCnt -> viewModel.setOnionPrevNextCounts(prevCnt, nextCnt) },
+                            onToggleOnionGradualOpacity = { viewModel.setOnionGradualOpacity(!uiState.project.onionSkin.gradualOpacity) }
                         )
                     }
                 }
@@ -653,6 +675,18 @@ fun AnimationEditorScreen(
                         dRotZ = dRotZ
                     )
                 },
+                coopPendingCommitStrokes = uiState.coopPendingCommitStrokes,
+                onAcknowledgeCoopCommits = { viewModel.acknowledgeCoopPendingCommits(it) },
+                onClearSelection = { viewModel.clearSelection() },
+                symbolTransformToolMode = uiState.symbolTransformToolMode,
+                onionSkinSettings = uiState.project.onionSkin,
+                onUpdateOnionGhostTransform = { stepKey, dx, dy, dRotDeg, scaleFactor ->
+                    viewModel.updateOnionGhostTransform(stepKey, dx, dy, dRotDeg, scaleFactor)
+                },
+                bucketConfig = uiState.bucketConfig,
+                onUpdateTextureMeshControlPoint = { idx, nx, ny ->
+                    viewModel.updateTextureMeshControlPoint(idx, nx, ny)
+                },
                 theme = currentTheme
             )
 
@@ -802,7 +836,7 @@ fun AnimationEditorScreen(
                                 color = NeonPink
                             )
 
-                            BrushPreset.ALL_12_PRESETS.take(4).forEach { preset ->
+                            BrushPreset.ALL_NATIVE_PRESETS.take(4).forEach { preset ->
                                 val isChosen = uiState.preferences.eraserBrushPresetId == preset.id
                                 Surface(
                                     modifier = Modifier
@@ -1119,7 +1153,8 @@ fun AnimationEditorScreen(
                         showProcreateBrushes = false
                     },
                     selectedTool = uiState.selectedTool,
-                    onSelectTool = { viewModel.selectTool(it) }
+                    onSelectTool = { viewModel.selectTool(it) },
+                    nativeBrushes = uiState.nativeBrushPresets
                 )
             }
 
@@ -1297,9 +1332,33 @@ fun AnimationEditorScreen(
                     onCreateBucketLayer = { viewModel.addBucketLayer(insertBelowActive = true) },
                     onSelectBucketTargetLayer = { viewModel.setActiveBucketTargetLayer(it) },
                     onDismiss = { viewModel.closeBucketConfig() },
+                    currentBrushColor = uiState.currentColor,
+                    onPickTextureImage = {
+                        bucketTexturePicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    onSaveGradientPreset = { name -> viewModel.addBucketGradientPreset(name) },
+                    onApplyGradientPreset = { preset -> viewModel.applyBucketGradientPreset(preset.id) },
+                    onOpenTextureMeshEditor = { viewModel.toggleTextureMeshEditMode(true) },
                     modifier = Modifier
                         .align(Alignment.CenterStart)
                         .padding(start = 58.dp)
+                )
+            }
+
+            if (!uiState.isCameraTimelineOpen && uiState.bucketConfig.isTextureMeshEditActive && !uiState.isZenModeActive) {
+                TextureMeshWarpToolbar(
+                    config = uiState.bucketConfig,
+                    panelColor = panelColor,
+                    accentColor = accentColor,
+                    textColor = textColor,
+                    onSelectGridDensity = { viewModel.setTextureMeshGridDensity(it) },
+                    onResetMesh = { viewModel.resetTextureMesh() },
+                    onDone = { viewModel.toggleTextureMeshEditMode(false) },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 12.dp)
                 )
             }
 

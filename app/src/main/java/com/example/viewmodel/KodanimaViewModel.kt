@@ -113,6 +113,10 @@ import com.example.model.StageCameraPreset
 import com.example.model.StageSelection
 import com.example.model.StageShadingMode
 import com.example.model.StageTargetType
+import com.example.model.BucketFillMode
+import com.example.model.BucketGradientPreset
+import com.example.model.OnionGhostTransform
+import com.example.model.SymbolTransformToolMode
 import com.example.model.TransformSpaceMode
 import com.example.model.Estudio3DPaintTool
 import com.example.model.UvUnwrapProjection
@@ -180,7 +184,7 @@ data class EditorUiState(
     val playbackTimeMs: Long? = null,
     val activeLayerIndex: Int = 0,
     val selectedTool: ToolType = ToolType.PEN,
-    val activeBrushPreset: BrushPreset = BrushPreset.ALL_12_PRESETS[0],
+    val activeBrushPreset: BrushPreset = BrushPreset.ALL_NATIVE_PRESETS[0],
     val currentColor: Long = 0xFF00D2FF, // Kodanima Cyan
     val brushSize: Float = 6f,
     val eraserSize: Float = 14f,
@@ -208,7 +212,7 @@ data class EditorUiState(
     val isZenModeActive: Boolean = false,
     val timelineZoom: Float = 1.0f,
     val importedKritaBrushes: List<BrushPreset> = emptyList(),
-    val nativeBrushPresets: List<BrushPreset> = BrushPreset.ALL_12_PRESETS,
+    val nativeBrushPresets: List<BrushPreset> = BrushPreset.ALL_NATIVE_PRESETS,
     val isBrushStudioOpen: Boolean = false,
     val bezierNodes: List<BezierNode> = emptyList(),
     val isBezierClosed: Boolean = false,
@@ -225,6 +229,7 @@ data class EditorUiState(
     val pendingKnockRequest: com.example.model.JoinKnockRequest? = null,
     val remoteCursors: Map<String, com.example.model.RemotePeerCursor> = emptyMap(),
     val remoteLiveStrokes: Map<String, RemoteLiveStroke> = emptyMap(),
+    val coopPendingCommitStrokes: List<RemoteLiveStroke> = emptyList(),
     val connectedPeerCount: Int = 1,
     val isLocalServerActive: Boolean = false,
     val connectedFriend: com.example.model.ConnectedFriendInfo? = null,
@@ -287,6 +292,7 @@ data class EditorUiState(
     val symbolEditStack: List<SymbolEditBreadcrumb> = emptyList(),
     val isSymbolLibraryOpen: Boolean = false,
     val isSymbolTransformMode: Boolean = false,
+    val symbolTransformToolMode: SymbolTransformToolMode = SymbolTransformToolMode.MOVE,
     val activeSymbolTrackIndex: Int = 0,
     val rustOrchestratorStatusJson: String = ""
 ) {
@@ -352,6 +358,7 @@ class KodanimaViewModel : ViewModel() {
         get() = HardwareCapabilitiesEngine.currentProfile.maxUndoHistory
 
     private var playbackJob: Job? = null
+    private var bucketFillJob: Job? = null
     private var debouncedHostSaveJob: Job? = null
     private var debouncedCamera3DSyncJob: Job? = null
     private var debouncedObjTexSyncJob: Job? = null
@@ -1028,7 +1035,7 @@ class KodanimaViewModel : ViewModel() {
         val loadedRequests = PreferencesStorageManager.loadFriendRequests(ctx)
         val loadedKritaBrushes = RustKritaBrushEngine.loadImportedBrushes(ctx)
         val overrides = PreferencesStorageManager.loadBrushOverrides(ctx)
-        val effectiveNativePresets = BrushPreset.ALL_12_PRESETS.map { BrushPreset.applyOverride(it, overrides[it.id]) }
+        val effectiveNativePresets = BrushPreset.ALL_NATIVE_PRESETS.map { BrushPreset.applyOverride(it, overrides[it.id]) }
         val activePresetNow = effectiveNativePresets.firstOrNull { it.id == _uiState.value.activeBrushPreset.id }
             ?: _uiState.value.activeBrushPreset
         _uiState.update {
@@ -1505,7 +1512,7 @@ class KodanimaViewModel : ViewModel() {
                 dynamicParams = newParams
             )
             val overrides = PreferencesStorageManager.saveBrushOverride(context, override)
-            val refreshedNatives = BrushPreset.ALL_12_PRESETS.map { BrushPreset.applyOverride(it, overrides[it.id]) }
+            val refreshedNatives = BrushPreset.ALL_NATIVE_PRESETS.map { BrushPreset.applyOverride(it, overrides[it.id]) }
             val finalPreset = refreshedNatives.firstOrNull { it.id == preset.id } ?: updatedPreset
             _uiState.update { state ->
                 val isCurrent = state.activeBrushPreset.id == preset.id
@@ -1537,7 +1544,7 @@ class KodanimaViewModel : ViewModel() {
             return finalPreset
         } else {
             val overrides = PreferencesStorageManager.resetBrushOverride(context, preset.id)
-            val refreshedNatives = BrushPreset.ALL_12_PRESETS.map { BrushPreset.applyOverride(it, overrides[it.id]) }
+            val refreshedNatives = BrushPreset.ALL_NATIVE_PRESETS.map { BrushPreset.applyOverride(it, overrides[it.id]) }
             val factoryPreset = BrushPreset.getFactoryNativePresetById(preset.id) ?: preset
             _uiState.update { state ->
                 val isCurrent = state.activeBrushPreset.id == preset.id
@@ -1592,7 +1599,7 @@ class KodanimaViewModel : ViewModel() {
     fun deleteImportedKritaBrush(context: Context, brushId: Int) {
         val remaining = RustKritaBrushEngine.deleteImportedBrush(context, brushId)
         _uiState.update { state ->
-            val fallbackPreset = if (state.activeBrushPreset.id == brushId) BrushPreset.ALL_12_PRESETS.first() else state.activeBrushPreset
+            val fallbackPreset = if (state.activeBrushPreset.id == brushId) BrushPreset.ALL_NATIVE_PRESETS.first() else state.activeBrushPreset
             state.copy(
                 importedKritaBrushes = remaining,
                 activeBrushPreset = fallbackPreset,
@@ -2033,10 +2040,164 @@ class KodanimaViewModel : ViewModel() {
         _uiState.update {
             it.copy(
                 bucketConfig = config.copy(
-                    expandPixels = config.expandPixels.coerceIn(-8, 24)
+                    expandPixels = config.expandPixels.coerceIn(-8, 24),
+                    fillOpacity = config.fillOpacity.coerceIn(0.05f, 1.0f),
+                    tolerance = config.tolerance.coerceIn(0, 140),
+                    meshGridDensity = config.meshGridDensity.coerceIn(2, 4)
                 )
             )
         }
+    }
+
+    fun setBucketTexturePattern(uriString: String?) {
+        _uiState.update { state ->
+            val cfg = state.bucketConfig
+            val gridN = cfg.meshGridDensity.coerceIn(2, 4)
+            val defaultPts = cfg.meshControlPoints.takeIf { it.size == gridN * gridN }
+                ?: defaultUniformMeshPoints(gridN)
+            state.copy(
+                bucketConfig = cfg.copy(
+                    fillMode = if (uriString.isNullOrBlank()) cfg.fillMode else BucketFillMode.TEXTURE,
+                    texturePatternUri = uriString,
+                    meshControlPoints = defaultPts
+                )
+            )
+        }
+    }
+
+    fun addBucketGradientPreset(name: String) {
+        _uiState.update { state ->
+            val cfg = state.bucketConfig
+            val preset = BucketGradientPreset(
+                name = name.trim().ifBlank { "Degradê ${cfg.savedGradientPresets.size + 1}" },
+                type = cfg.gradientType,
+                angleDeg = cfg.gradientAngleDeg,
+                stops = cfg.gradientStops
+            )
+            state.copy(
+                bucketConfig = cfg.copy(
+                    savedGradientPresets = (cfg.savedGradientPresets + preset).takeLast(12)
+                )
+            )
+        }
+    }
+
+    fun applyBucketGradientPreset(presetId: String) {
+        _uiState.update { state ->
+            val cfg = state.bucketConfig
+            val found = cfg.savedGradientPresets.firstOrNull { it.id == presetId } ?: return@update state
+            state.copy(
+                bucketConfig = cfg.copy(
+                    fillMode = BucketFillMode.GRADIENT,
+                    gradientType = found.type,
+                    gradientAngleDeg = found.angleDeg,
+                    gradientStops = found.stops
+                )
+            )
+        }
+    }
+
+    fun toggleTextureMeshEditMode(active: Boolean? = null) {
+        _uiState.update { state ->
+            val cfg = state.bucketConfig
+            val nextActive = active ?: !cfg.isTextureMeshEditActive
+            val gridN = cfg.meshGridDensity.coerceIn(2, 4)
+            val pts = if (cfg.meshControlPoints.size == gridN * gridN) {
+                cfg.meshControlPoints
+            } else {
+                defaultUniformMeshPoints(gridN)
+            }
+            state.copy(
+                showBucketConfig = if (nextActive) false else state.showBucketConfig,
+                bucketConfig = cfg.copy(
+                    isTextureMeshEditActive = nextActive,
+                    meshGridDensity = gridN,
+                    meshControlPoints = pts
+                )
+            )
+        }
+    }
+
+    fun setTextureMeshGridDensity(density: Int) {
+        val clamped = density.coerceIn(2, 4)
+        _uiState.update { state ->
+            val pts = defaultUniformMeshPoints(clamped)
+            val nextState = state.copy(
+                bucketConfig = state.bucketConfig.copy(
+                    meshGridDensity = clamped,
+                    meshControlPoints = pts
+                )
+            )
+            applyMeshToLatestBucketStrokeInState(nextState, clamped, pts)
+        }
+    }
+
+    fun updateTextureMeshControlPoint(index: Int, normX: Float, normY: Float) {
+        _uiState.update { state ->
+            val cfg = state.bucketConfig
+            val gridN = cfg.meshGridDensity.coerceIn(2, 4)
+            val pts = (cfg.meshControlPoints.takeIf { it.size == gridN * gridN }
+                ?: defaultUniformMeshPoints(gridN)).toMutableList()
+            if (index !in pts.indices) return@update state
+            pts[index] = pts[index].copy(x = normX.coerceIn(-0.4f, 1.4f), y = normY.coerceIn(-0.4f, 1.4f))
+            val nextState = state.copy(
+                bucketConfig = cfg.copy(meshControlPoints = pts)
+            )
+            applyMeshToLatestBucketStrokeInState(nextState, gridN, pts)
+        }
+    }
+
+    fun resetTextureMesh() {
+        _uiState.update { state ->
+            val cfg = state.bucketConfig
+            val gridN = cfg.meshGridDensity.coerceIn(2, 4)
+            val pts = defaultUniformMeshPoints(gridN)
+            val nextState = state.copy(
+                bucketConfig = cfg.copy(meshControlPoints = pts)
+            )
+            applyMeshToLatestBucketStrokeInState(nextState, gridN, pts)
+        }
+    }
+
+    private fun defaultUniformMeshPoints(gridN: Int): List<StrokePoint> {
+        val n = gridN.coerceIn(2, 4)
+        val out = ArrayList<StrokePoint>(n * n)
+        for (row in 0 until n) {
+            val v = row.toFloat() / (n - 1).toFloat()
+            for (col in 0 until n) {
+                val u = col.toFloat() / (n - 1).toFloat()
+                out.add(StrokePoint(u, v))
+            }
+        }
+        return out
+    }
+
+    private fun applyMeshToLatestBucketStrokeInState(
+        state: EditorUiState,
+        gridN: Int,
+        pts: List<StrokePoint>
+    ): EditorUiState {
+        val fIdx = resolveActiveTargetFrameIndex(state)
+        val frame = state.project.frames.getOrNull(fIdx) ?: return state
+        val texIdx = frame.layers.indexOfLast { l ->
+            l.strokes.any { it.tool == ToolType.BUCKET && it.bucketFillModeName == BucketFillMode.TEXTURE.name }
+        }
+        if (texIdx < 0) return state
+        val layer = frame.layers[texIdx]
+        val sIdx = layer.strokes.indexOfLast {
+            it.tool == ToolType.BUCKET && it.bucketFillModeName == BucketFillMode.TEXTURE.name
+        }
+        if (sIdx < 0) return state
+        val updatedStrokes = layer.strokes.toMutableList()
+        updatedStrokes[sIdx] = updatedStrokes[sIdx].copy(
+            bucketMeshGridDensity = gridN,
+            bucketMeshControlPoints = pts
+        )
+        val updatedLayers = frame.layers.toMutableList()
+        updatedLayers[texIdx] = layer.copy(strokes = updatedLayers.let { updatedStrokes })
+        val updatedFrames = state.project.frames.toMutableList()
+        updatedFrames[fIdx] = frame.copy(layers = updatedLayers)
+        return state.copy(project = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis()))
     }
 
     fun setColor(color: Long, recordToRecents: Boolean = true) {
@@ -2841,9 +3002,15 @@ class KodanimaViewModel : ViewModel() {
             fallbackFrameIndex = frameIndex
         )
         val currFrame = rawCurrFrame.copy(layers = composedRefFrame.layers)
+        val projW = proj.resolution.width.coerceAtLeast(1)
+        val projH = proj.resolution.height.coerceAtLeast(1)
+        // Module 5 fix: strictly clamp Bucket flood fill within canvas bounds and ignore off-canvas seeds
+        if (x < 0f || x >= projW.toFloat() || y < 0f || y >= projH.toFloat()) {
+            return
+        }
         val fillColor = state.currentColor
-        val fillOpacity = state.brushOpacity
         val cfg = state.bucketConfig
+        val fillOpacity = (state.brushOpacity * cfg.fillOpacity).coerceIn(0.05f, 1.0f)
         val activeSel = state.activeSelection
         val selectionClipPoly = if (activeSel.isActive && activeSel.points.size >= 3) {
             SelectionGeometryHelper.transformSelectionPolygon(activeSel)
@@ -2859,76 +3026,49 @@ class KodanimaViewModel : ViewModel() {
             null
         }
 
-        viewModelScope.launch {
+        val stopsJson = if (cfg.fillMode == BucketFillMode.GRADIENT && cfg.gradientStops.size >= 2) {
+            org.json.JSONArray().apply {
+                cfg.gradientStops.forEach { st ->
+                    put(org.json.JSONObject().apply {
+                        put("pos", st.position.toDouble())
+                        put("argb", st.color)
+                    })
+                }
+            }.toString()
+        } else null
+
+        bucketFillJob?.cancel()
+        NativeRustBridge.resetFloodFillCancellation()
+        bucketFillJob = viewModelScope.launch {
             val spans = withContext(KodanimaDispatchers.backgroundRender) {
                 var bmp: Bitmap? = null
                 try {
-                    val projW = proj.resolution.width.coerceAtLeast(1)
-                    val projH = proj.resolution.height.coerceAtLeast(1)
-                    val targetLayers = if (refLayerIds == null) {
-                        KodanimaGraphicsEngine.composeOrderedFrameLayers(currFrame)
-                    } else {
-                        KodanimaGraphicsEngine.composeOrderedFrameLayers(currFrame).filter { it.id in refLayerIds }
-                    }
-                    var minRX = 0f
-                    var minRY = 0f
-                    var maxRX = projW.toFloat()
-                    var maxRY = projH.toFloat()
-                    val tapIsOffCanvas = x < 0f || x >= projW || y < 0f || y >= projH
-                    if (tapIsOffCanvas) {
-                        minRX = min(minRX, x - 96f)
-                        minRY = min(minRY, y - 96f)
-                        maxRX = max(maxRX, x + 96f)
-                        maxRY = max(maxRY, y + 96f)
-                    }
-                    for (rl in targetLayers) {
-                        if (!rl.isVisible) continue
-                        for (st in rl.strokes) {
-                            if (st.points.isEmpty()) continue
-                            val pad = st.brushSize + 8f
-                            if (st.minX != Float.MAX_VALUE && st.maxX != -Float.MAX_VALUE) {
-                                if (tapIsOffCanvas || st.minX < 0f || st.minY < 0f || st.maxX > projW || st.maxY > projH) {
-                                    minRX = min(minRX, st.minX - pad)
-                                    minRY = min(minRY, st.minY - pad)
-                                    maxRX = max(maxRX, st.maxX + pad)
-                                    maxRY = max(maxRY, st.maxY + pad)
-                                }
-                            } else if (tapIsOffCanvas) {
-                                for (pt in st.points) {
-                                    minRX = min(minRX, pt.x - pad)
-                                    minRY = min(minRY, pt.y - pad)
-                                    maxRX = max(maxRX, pt.x + pad)
-                                    maxRY = max(maxRY, pt.y + pad)
-                                }
-                            }
-                        }
-                    }
-                    val regW = (maxRX - minRX).coerceAtLeast(1f)
-                    val regH = (maxRY - minRY).coerceAtLeast(1f)
+                    if (!isActive || NativeRustBridge.isFloodFillCancelled()) return@withContext emptyList<StrokePoint>()
                     val maxFloodDim = 1800f
-                    val fillScale = if (regW > maxFloodDim || regH > maxFloodDim) {
-                        min(maxFloodDim / regW, maxFloodDim / regH)
+                    val fillScale = if (projW > maxFloodDim || projH > maxFloodDim) {
+                        min(maxFloodDim / projW.toFloat(), maxFloodDim / projH.toFloat())
                     } else 1.0f
-                    val bmpW = (regW * fillScale).toInt().coerceAtLeast(1)
-                    val bmpH = (regH * fillScale).toInt().coerceAtLeast(1)
+                    val bmpW = (projW * fillScale).toInt().coerceAtLeast(1)
+                    val bmpH = (projH * fillScale).toInt().coerceAtLeast(1)
 
                     bmp = KodanimaGraphicsEngine.renderSelectedLayersRegionToBitmap(
                         frame = currFrame,
                         width = bmpW,
                         height = bmpH,
                         selectedLayerIds = refLayerIds,
-                        offsetX = minRX,
-                        offsetY = minRY,
+                        offsetX = 0f,
+                        offsetY = 0f,
                         renderScale = fillScale,
                         projectWidth = projW,
                         projectHeight = projH,
                         backgroundColor = android.graphics.Color.TRANSPARENT
                     )
-                    val px = ((x - minRX) * fillScale).toInt().coerceIn(0, bmp.width - 1)
-                    val py = ((y - minRY) * fillScale).toInt().coerceIn(0, bmp.height - 1)
-                    val mappedPoly = if (selectionClipPoly != null && (minRX != 0f || minRY != 0f || fillScale != 1f)) {
+                    if (!isActive || NativeRustBridge.isFloodFillCancelled()) return@withContext emptyList<StrokePoint>()
+                    val px = (x * fillScale).toInt().coerceIn(0, bmp.width - 1)
+                    val py = (y * fillScale).toInt().coerceIn(0, bmp.height - 1)
+                    val mappedPoly = if (selectionClipPoly != null && fillScale != 1f) {
                         selectionClipPoly.map { pt ->
-                            StrokePoint((pt.x - minRX) * fillScale, (pt.y - minRY) * fillScale, pt.pressure, pt.timestamp)
+                            StrokePoint(pt.x * fillScale, pt.y * fillScale, pt.pressure, pt.timestamp)
                         }
                     } else selectionClipPoly
                     val rawSpans = KodanimaGraphicsEngine.createFloodFillSpans(
@@ -2941,23 +3081,21 @@ class KodanimaViewModel : ViewModel() {
                         expandPixels = cfg.expandPixels,
                         closeGapsPixels = cfg.closeGapsPixels
                     )
-                    if (minRX == 0f && minRY == 0f && fillScale == 1.0f) {
-                        rawSpans
-                    } else {
-                        val invS = 1f / fillScale
-                        rawSpans.map { pt ->
-                            StrokePoint(
-                                x = minRX + pt.x * invS,
-                                y = minRY + pt.y * invS,
-                                pressure = pt.pressure,
-                                timestamp = pt.timestamp
-                            )
-                        }
+                    if (!isActive || NativeRustBridge.isFloodFillCancelled()) return@withContext emptyList<StrokePoint>()
+                    val invS = if (fillScale == 1.0f) 1.0f else (1f / fillScale)
+                    rawSpans.map { pt ->
+                        StrokePoint(
+                            x = (pt.x * invS).coerceIn(0f, projW.toFloat()),
+                            y = (pt.y * invS).coerceIn(0f, projH.toFloat()),
+                            pressure = pt.pressure,
+                            timestamp = pt.timestamp
+                        )
                     }
                 } finally {
                     KodanimaBitmapPool.release(bmp)
                 }
             }
+            if (!isActive || NativeRustBridge.isFloodFillCancelled()) return@launch
             if (spans.isNotEmpty()) {
                 var sMinX = Float.MAX_VALUE
                 var sMinY = Float.MAX_VALUE
@@ -2969,6 +3107,9 @@ class KodanimaViewModel : ViewModel() {
                     if (pt.x > sMaxX) sMaxX = pt.x
                     if (pt.y > sMaxY) sMaxY = pt.y
                 }
+                val activeMeshPts = if (cfg.fillMode == BucketFillMode.TEXTURE && cfg.meshControlPoints.size >= 4) {
+                    cfg.meshControlPoints
+                } else null
                 val stroke = DrawingStroke(
                     tool = ToolType.BUCKET,
                     color = fillColor,
@@ -2978,12 +3119,21 @@ class KodanimaViewModel : ViewModel() {
                     isFilled = true,
                     clipPolygon = selectionClipPoly,
                     clipInverted = if (selectionClipPoly != null) activeSel.isInverted else false,
-                    clipBoundsWidth = proj.resolution.width.toFloat(),
-                    clipBoundsHeight = proj.resolution.height.toFloat(),
+                    clipBoundsWidth = projW.toFloat(),
+                    clipBoundsHeight = projH.toFloat(),
                     minX = sMinX,
                     minY = sMinY,
                     maxX = sMaxX,
-                    maxY = sMaxY
+                    maxY = sMaxY,
+                    bucketFillModeName = cfg.fillMode.name,
+                    bucketGradientTypeName = cfg.gradientType.name,
+                    bucketGradientAngleDeg = cfg.gradientAngleDeg,
+                    bucketGradientStopsJson = stopsJson,
+                    bucketTextureUri = if (cfg.fillMode == BucketFillMode.TEXTURE) cfg.texturePatternUri else null,
+                    bucketTextureScale = cfg.textureScale,
+                    bucketTextureRotationDeg = cfg.textureRotationDeg,
+                    bucketMeshGridDensity = if (activeMeshPts != null) cfg.meshGridDensity else 0,
+                    bucketMeshControlPoints = activeMeshPts
                 )
                 commitBucketStrokeToDestination(stroke, frameIndex)
             }
@@ -4112,10 +4262,44 @@ class KodanimaViewModel : ViewModel() {
             } else {
                 state.remoteLiveStrokes
             }
-            state.copy(project = updatedProj, remoteLiveStrokes = cleanedLive)
+            val liveMatch = if (stroke.authorId.isNotBlank()) {
+                state.remoteLiveStrokes[stroke.authorId]
+            } else null
+            val pendingItem = RemoteLiveStroke(
+                peerId = stroke.authorId.ifBlank { "peer_${stroke.id}" },
+                frameIndex = frameIndex,
+                layerIndex = layerIndex,
+                isLocalLayer = isLocalLayer,
+                stroke = stroke
+            )
+            NativeRustBridge.reconcileCoopCommit(pendingItem.peerId, stroke.id, false)
+            val nextPending = (state.coopPendingCommitStrokes.filterNot {
+                it.stroke.id == stroke.id || (liveMatch != null && it.stroke.id == liveMatch.stroke.id)
+            } + pendingItem).takeLast(24)
+            state.copy(
+                project = updatedProj,
+                remoteLiveStrokes = cleanedLive,
+                coopPendingCommitStrokes = nextPending
+            )
         }
         hostProjectToSave?.let { proj ->
             appContext?.let { ctx -> scheduleDebouncedHostSave(ctx, proj) }
+        }
+    }
+
+    fun acknowledgeCoopPendingCommits(readyStrokeIds: Set<String>) {
+        if (readyStrokeIds.isEmpty()) return
+        _uiState.update { state ->
+            if (state.coopPendingCommitStrokes.isEmpty()) return@update state
+            val kept = state.coopPendingCommitStrokes.filter { pending ->
+                val isReady = pending.stroke.id in readyStrokeIds
+                if (isReady) {
+                    NativeRustBridge.reconcileCoopCommit(pending.peerId, pending.stroke.id, true)
+                }
+                !isReady
+            }
+            if (kept.size == state.coopPendingCommitStrokes.size) state
+            else state.copy(coopPendingCommitStrokes = kept)
         }
     }
 
@@ -5155,6 +5339,8 @@ class KodanimaViewModel : ViewModel() {
     }
 
     fun undo() {
+        bucketFillJob?.cancel()
+        NativeRustBridge.cancelFloodFill()
         val stateBefore = _uiState.value
         if (isInCameraOr3DContext(stateBefore) && camera3DUndoStack.isNotEmpty()) {
             val prevCam = camera3DUndoStack.removeAt(camera3DUndoStack.lastIndex)
@@ -5340,6 +5526,8 @@ class KodanimaViewModel : ViewModel() {
     }
 
     fun redo() {
+        bucketFillJob?.cancel()
+        NativeRustBridge.cancelFloodFill()
         val stateBefore = _uiState.value
         if (isInCameraOr3DContext(stateBefore) && camera3DRedoStack.isNotEmpty()) {
             val nextCam = camera3DRedoStack.removeAt(camera3DRedoStack.lastIndex)
@@ -6694,6 +6882,87 @@ class KodanimaViewModel : ViewModel() {
     fun setOnionSkinSettings(settings: OnionSkinSettings) {
         _uiState.update {
             it.copy(project = it.project.copy(onionSkin = settings))
+        }
+    }
+
+    fun toggleOnionLampMode(enabled: Boolean? = null) {
+        _uiState.update { state ->
+            val cur = state.project.onionSkin
+            val nextLamp = enabled ?: !cur.isLampModeEnabled
+            // Clear temporary ghost offsets automatically when Lamp Mode is switched OFF
+            val nextOnion = cur.copy(
+                isLampModeEnabled = nextLamp,
+                ghostOffsets = if (nextLamp) cur.ghostOffsets else emptyMap()
+            )
+            state.copy(project = state.project.copy(onionSkin = nextOnion))
+        }
+    }
+
+    fun updateOnionGhostTransform(
+        stepKey: Int,
+        dx: Float = 0f,
+        dy: Float = 0f,
+        dRotDeg: Float = 0f,
+        scaleFactor: Float = 1f
+    ) {
+        _uiState.update { state ->
+            val cur = state.project.onionSkin
+            if (!cur.isLampModeEnabled) return@update state
+            val existing = cur.ghostOffsets[stepKey] ?: OnionGhostTransform()
+            val updated = existing.copy(
+                offsetX = existing.offsetX + dx,
+                offsetY = existing.offsetY + dy,
+                rotationDeg = (existing.rotationDeg + dRotDeg) % 360f,
+                scale = (existing.scale * scaleFactor).coerceIn(0.2f, 5f)
+            )
+            val nextMap = cur.ghostOffsets.toMutableMap().apply { put(stepKey, updated) }
+            state.copy(project = state.project.copy(onionSkin = cur.copy(ghostOffsets = nextMap)))
+        }
+    }
+
+    fun resetOnionGhostTransforms() {
+        _uiState.update { state ->
+            val cur = state.project.onionSkin
+            state.copy(project = state.project.copy(onionSkin = cur.copy(ghostOffsets = emptyMap())))
+        }
+    }
+
+    fun setOnionPrevNextCounts(prevCount: Int, nextCount: Int) {
+        _uiState.update { state ->
+            val cur = state.project.onionSkin
+            state.copy(
+                project = state.project.copy(
+                    onionSkin = cur.copy(
+                        prevFramesCount = prevCount.coerceIn(0, 5),
+                        nextFramesCount = nextCount.coerceIn(0, 5)
+                    )
+                )
+            )
+        }
+    }
+
+    fun setOnionGradualOpacity(gradual: Boolean) {
+        _uiState.update { state ->
+            val cur = state.project.onionSkin
+            state.copy(project = state.project.copy(onionSkin = cur.copy(gradualOpacity = gradual)))
+        }
+    }
+
+    fun setOnionIndividualOpacity(isPrev: Boolean, stepIndex: Int, alpha: Float) {
+        _uiState.update { state ->
+            val cur = state.project.onionSkin
+            val clamped = alpha.coerceIn(0.05f, 1.0f)
+            val baseList = (if (isPrev) cur.prevIndividualOpacities else cur.nextIndividualOpacities).toMutableList()
+            while (baseList.size <= stepIndex.coerceIn(0, 4)) {
+                baseList.add(0.25f)
+            }
+            baseList[stepIndex.coerceIn(0, 4)] = clamped
+            val nextOnion = if (isPrev) {
+                cur.copy(prevIndividualOpacities = baseList)
+            } else {
+                cur.copy(nextIndividualOpacities = baseList)
+            }
+            state.copy(project = state.project.copy(onionSkin = nextOnion))
         }
     }
 
@@ -9533,7 +9802,27 @@ class KodanimaViewModel : ViewModel() {
     }
 
     fun setSymbolTransformMode(enabled: Boolean) {
-        _uiState.update { it.copy(isSymbolTransformMode = enabled) }
+        _uiState.update {
+            it.copy(
+                isSymbolTransformMode = enabled,
+                symbolTransformToolMode = if (enabled && it.symbolTransformToolMode == SymbolTransformToolMode.NONE) {
+                    SymbolTransformToolMode.MOVE
+                } else if (!enabled) {
+                    SymbolTransformToolMode.MOVE
+                } else {
+                    it.symbolTransformToolMode
+                }
+            )
+        }
+    }
+
+    fun setSymbolTransformToolMode(mode: SymbolTransformToolMode) {
+        _uiState.update {
+            it.copy(
+                symbolTransformToolMode = mode,
+                isSymbolTransformMode = mode != SymbolTransformToolMode.NONE
+            )
+        }
     }
 
     fun enterSymbolEdit(instanceId: String) {

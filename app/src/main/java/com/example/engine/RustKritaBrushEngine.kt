@@ -292,8 +292,15 @@ object RustKritaBrushEngine {
                     dualShapeEnabled = dyn.optBoolean("dual_shape_enabled", false),
                     secondaryShapeKind = dyn.optString("secondary_shape_kind", "circle").ifBlank { "circle" },
                     dualShapeScale = dyn.optDouble("dual_shape_scale", 0.68).toFloat().coerceIn(0.2f, 1.5f),
-                    dualShapeBlendMode = dyn.optString("dual_shape_blend_mode", "mask").ifBlank { "mask" }
+                    dualShapeBlendMode = dyn.optString("dual_shape_blend_mode", "mask").ifBlank { "mask" },
+                    hueJitter = dyn.optDouble("hue_jitter", 0.0).toFloat().coerceIn(0f, 1f),
+                    satJitter = dyn.optDouble("sat_jitter", 0.0).toFloat().coerceIn(0f, 1f),
+                    valJitter = dyn.optDouble("val_jitter", 0.0).toFloat().coerceIn(0f, 1f)
                 )
+                val isBundleFromRust = item.optBoolean("is_bundle", fileName.endsWith(".bundle", ignoreCase = true) || fileName.endsWith(".zip", ignoreCase = true))
+                val bundleNameFromRust = item.optString("bundle_name", "").ifBlank {
+                    if (isBundleFromRust) fileName.substringBeforeLast('.').ifBlank { "Bundle" } else ""
+                }
                 out.add(
                     BrushPreset(
                         id = runningId++,
@@ -308,7 +315,9 @@ object RustKritaBrushEngine {
                         engineKind = engineKind,
                         dynamicParams = params,
                         isImportedKrita = true,
-                        kritaPaintOpId = paintOp
+                        kritaPaintOpId = paintOp,
+                        isBundleBrush = isBundleFromRust,
+                        bundleName = bundleNameFromRust
                     )
                 )
             }
@@ -326,8 +335,9 @@ object RustKritaBrushEngine {
         collectedTipsOut: MutableMap<String, ByteArray>?
     ): List<BrushPreset> {
         val isKppExt = displayName.endsWith(".kpp", ignoreCase = true)
+        val bundleLabel = displayName.substringBeforeLast('.').replace('_', ' ').ifBlank { "Bundle" }
         return when {
-            isZipSignature(rawBytes) -> parseBundleBytes(rawBytes, startingId, sharedTips, collectedTipsOut)
+            isZipSignature(rawBytes) -> parseBundleBytes(rawBytes, startingId, sharedTips, collectedTipsOut, bundleLabel)
             isPngSignature(rawBytes) -> {
                 val kpp = parseKppBytes(rawBytes, displayName, startingId, externalBrushTips = sharedTips)
                 if (kpp != null) listOf(kpp)
@@ -353,7 +363,7 @@ object RustKritaBrushEngine {
             isRawXmlPreset(rawBytes) -> listOfNotNull(parseRawPresetXmlBytes(rawBytes, displayName, startingId, sharedTips))
             isJsonContent(rawBytes) -> parseJsonPresetBytes(rawBytes, startingId)
             displayName.endsWith(".bundle", ignoreCase = true) || displayName.endsWith(".zip", ignoreCase = true) ->
-                parseBundleBytes(rawBytes, startingId, sharedTips, collectedTipsOut)
+                parseBundleBytes(rawBytes, startingId, sharedTips, collectedTipsOut, bundleLabel)
             displayName.endsWith(".gbr", ignoreCase = true) -> {
                 collectedTipsOut?.put(displayName, rawBytes)
                 listOfNotNull(parseGbrBytes(rawBytes, displayName, startingId))
@@ -381,9 +391,12 @@ object RustKritaBrushEngine {
         rawBytes: ByteArray,
         startingId: Int = 1001,
         externalTipsIn: Map<String, ByteArray> = emptyMap(),
-        collectedTipsOut: MutableMap<String, ByteArray>? = null
+        collectedTipsOut: MutableMap<String, ByteArray>? = null,
+        bundleDisplayName: String = "Bundle"
     ): List<BrushPreset> {
-        parseViaNativeRustOrNull(rawBytes, "bundle.bundle", startingId)?.let { return it }
+        parseViaNativeRustOrNull(rawBytes, "$bundleDisplayName.bundle", startingId)?.let { list ->
+            return list.map { it.copy(isBundleBrush = true, bundleName = it.bundleName.ifBlank { bundleDisplayName }) }
+        }
         val results = mutableListOf<BrushPreset>()
         var currentId = startingId
         val kppEntries = mutableListOf<Pair<String, ByteArray>>()
@@ -461,7 +474,12 @@ object RustKritaBrushEngine {
                 }
             }
         } catch (_: Exception) {}
-        return results
+        return results.map {
+            it.copy(
+                isBundleBrush = true,
+                bundleName = it.bundleName.ifBlank { bundleDisplayName }
+            )
+        }
     }
 
     fun parseKppBytes(
@@ -549,6 +567,18 @@ object RustKritaBrushEngine {
         val angularJitter = (paramsMap["angularjitter"]?.toFloatOrNull()
             ?: paramsMap["rotationjitter"]?.toFloatOrNull()
             ?: 0f).coerceIn(0f, 1f)
+        val hueJitter = (paramsMap["hue"]?.toFloatOrNull()
+            ?: paramsMap["huejitter"]?.toFloatOrNull()
+            ?: paramsMap["h/strength"]?.toFloatOrNull()
+            ?: 0f).let { if (it > 1.5f) it / 100f else it }.coerceIn(0f, 1f)
+        val satJitter = (paramsMap["saturation"]?.toFloatOrNull()
+            ?: paramsMap["saturationjitter"]?.toFloatOrNull()
+            ?: paramsMap["s/strength"]?.toFloatOrNull()
+            ?: 0f).let { if (it > 1.5f) it / 100f else it }.coerceIn(0f, 1f)
+        val valJitter = (paramsMap["value"]?.toFloatOrNull()
+            ?: paramsMap["valuejitter"]?.toFloatOrNull()
+            ?: paramsMap["v/strength"]?.toFloatOrNull()
+            ?: 0f).let { if (it > 1.5f) it / 100f else it }.coerceIn(0f, 1f)
 
         val maskEnabledRaw = paramsMap["maskingbrush/enabled"]?.trim()?.lowercase(Locale.ROOT)
         val dualShapeEnabled = maskEnabledRaw == "true" || maskEnabledRaw == "1"
@@ -638,7 +668,10 @@ object RustKritaBrushEngine {
                 dualShapeEnabled = dualShapeEnabled,
                 secondaryShapeKind = secondaryShapeKind,
                 dualShapeScale = dualShapeScale,
-                dualShapeBlendMode = dualShapeBlendMode
+                dualShapeBlendMode = dualShapeBlendMode,
+                hueJitter = hueJitter,
+                satJitter = satJitter,
+                valJitter = valJitter
             ),
             isImportedKrita = true,
             kritaPaintOpId = paintOpId,
@@ -1071,6 +1104,8 @@ object RustKritaBrushEngine {
         put("dynamicParams", preset.dynamicParams.toCompactJson())
         put("isImportedKrita", preset.isImportedKrita)
         put("kritaPaintOpId", preset.kritaPaintOpId)
+        put("isBundleBrush", preset.isBundleBrush)
+        if (preset.bundleName.isNotBlank()) put("bundleName", preset.bundleName)
         if (!preset.iconBase64.isNullOrBlank()) put("iconBase64", preset.iconBase64)
     }
 
@@ -1096,7 +1131,9 @@ object RustKritaBrushEngine {
                 dynamicParams = dyn,
                 isImportedKrita = obj.optBoolean("isImportedKrita", true),
                 kritaPaintOpId = obj.optString("kritaPaintOpId", "paintbrush"),
-                iconBase64 = obj.optString("iconBase64", "").ifBlank { null }
+                iconBase64 = obj.optString("iconBase64", "").ifBlank { null },
+                isBundleBrush = obj.optBoolean("isBundleBrush", false),
+                bundleName = obj.optString("bundleName", "")
             )
         } catch (_: Exception) {
             null

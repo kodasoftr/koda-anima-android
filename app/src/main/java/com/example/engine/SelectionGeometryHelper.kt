@@ -110,20 +110,31 @@ object SelectionGeometryHelper {
     ): DrawingStroke {
         val cx = sel.centerX
         val cy = sel.centerY
-        val rad = Math.toRadians(sel.rotationDegrees.toDouble())
-        val cosR = cos(rad).toFloat()
-        val sinR = sin(rad).toFloat()
 
-        fun mapPt(pt: StrokePoint): StrokePoint {
-            val dx = (pt.x - cx) * sel.scaleX
-            val dy = (pt.y - cy) * sel.scaleY
-            val rx = dx * cosR - dy * sinR
-            val ry = dx * sinR + dy * cosR
-            return pt.copy(x = rx + cx + sel.offsetX, y = ry + cy + sel.offsetY)
+        fun mapPointsRust(pts: List<StrokePoint>): List<StrokePoint> {
+            if (pts.isEmpty()) return pts
+            val flat = FloatArray(pts.size * 2)
+            for (i in pts.indices) {
+                flat[i * 2] = pts[i].x
+                flat[i * 2 + 1] = pts[i].y
+            }
+            val transformed = NativeRustBridge.transformPointsAffine2D(
+                pointsXy = flat,
+                pivotX = cx,
+                pivotY = cy,
+                dx = sel.offsetX,
+                dy = sel.offsetY,
+                scaleX = sel.scaleX,
+                scaleY = sel.scaleY,
+                rotDeg = sel.rotationDegrees
+            )
+            return pts.mapIndexed { idx, orig ->
+                orig.copy(x = transformed[idx * 2], y = transformed[idx * 2 + 1])
+            }
         }
 
-        val newPts = stroke.points.map { mapPt(it) }
-        val newClip = stroke.clipPolygon?.map { mapPt(it) }
+        val newPts = mapPointsRust(stroke.points)
+        val newClip = stroke.clipPolygon?.let { mapPointsRust(it) }
         return withRecomputedBounds(
             stroke.copy(
                 id = UUID.randomUUID().toString(),

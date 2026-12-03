@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Category
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CropSquare
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.HorizontalRule
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,6 +47,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,18 +57,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.BrushPreset
 import com.example.model.KodanimaTheme
+import com.example.model.LocalAppStrings
 import com.example.model.KritaBrushEngineKind
 import com.example.model.ToolType
 import com.example.ui.theme.NeonPink
@@ -235,9 +241,14 @@ fun ProcreateBrushPickerSheet(
     onOpenBrushStudio: (() -> Unit)? = null,
     selectedTool: ToolType = ToolType.BRUSH,
     onSelectTool: ((ToolType) -> Unit)? = null,
+    nativeBrushes: List<BrushPreset> = BrushPreset.ALL_NATIVE_PRESETS,
     modifier: Modifier = Modifier
 ) {
-    var showImportedLibrary by remember { mutableStateOf(false) }
+    val strings = LocalAppStrings.current
+    // 0 = Native (14), 1 = Imported (.kpp), 2 = Bundles (.bundle)
+    var activeTab by remember { mutableIntStateOf(0) }
+    var isSearchActive by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
     var showReadyShapesRow by remember { mutableStateOf(false) }
 
     AnimatedVisibility(
@@ -252,7 +263,26 @@ fun ProcreateBrushPickerSheet(
         val textColor = Color(theme.text)
         val bgColor = Color(theme.bg)
 
-        val displayList = if (showImportedLibrary) importedBrushes else BrushPreset.ALL_12_PRESETS
+        val kppList = remember(importedBrushes) {
+            importedBrushes.filter { !it.isBundleBrush && it.bundleName.isBlank() }
+        }
+        val bundleList = remember(importedBrushes) {
+            importedBrushes.filter { it.isBundleBrush || it.bundleName.isNotBlank() }
+        }
+        val baseList = when (activeTab) {
+            1 -> kppList
+            2 -> bundleList
+            else -> nativeBrushes
+        }
+        val displayList = remember(baseList, searchQuery) {
+            val q = searchQuery.trim()
+            if (q.isEmpty()) baseList else baseList.filter {
+                it.namePt.contains(q, ignoreCase = true) ||
+                    it.shortLabel.contains(q, ignoreCase = true) ||
+                    it.textureNamePt.contains(q, ignoreCase = true) ||
+                    it.bundleName.contains(q, ignoreCase = true)
+            }
+        }
         val readyShapeTools = listOf(
             Triple(ToolType.LINE, Icons.Default.HorizontalRule, "Linha"),
             Triple(ToolType.RECTANGLE, Icons.Default.CropSquare, "Retângulo"),
@@ -263,7 +293,7 @@ fun ProcreateBrushPickerSheet(
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.92f)
-                .heightIn(max = 460.dp)
+                .heightIn(max = 500.dp)
                 .border(1.5.dp, accentColor.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
                 .testTag("procreate_brush_picker"),
             color = panelColor.copy(alpha = 0.97f),
@@ -271,7 +301,7 @@ fun ProcreateBrushPickerSheet(
             shadowElevation = 16.dp
         ) {
             Column(modifier = Modifier.padding(12.dp)) {
-                // Title & Close Row
+                // Title & Search Loupe + Close Row
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -279,7 +309,11 @@ fun ProcreateBrushPickerSheet(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (showImportedLibrary) "Krita Importados (.kpp)" else "Biblioteca Krita (12)",
+                            text = when (activeTab) {
+                                1 -> "${strings.brushesKppTab} (${kppList.size})"
+                                2 -> "${strings.brushesBundlesTab} (${bundleList.size})"
+                                else -> "${strings.brushesNativeTab} (${nativeBrushes.size})"
+                            },
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
                             color = textColor
@@ -292,8 +326,99 @@ fun ProcreateBrushPickerSheet(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    IconButton(
+                        onClick = {
+                            isSearchActive = !isSearchActive
+                            if (!isSearchActive) searchQuery = ""
+                        },
+                        modifier = Modifier
+                            .size(34.dp)
+                            .testTag("mobile_brush_search_toggle")
+                    ) {
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = strings.searchBrushesHint,
+                            tint = if (isSearchActive) accentColor else textColor.copy(alpha = 0.75f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Default.Close, contentDescription = "Fechar Pincéis", tint = textColor.copy(alpha = 0.7f), modifier = Modifier.size(18.dp))
+                    }
+                }
+
+                // 3-Way Tab Switcher: Nativos (14) | Importados (.kpp) | Pacotes (.bundle)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    listOf(
+                        Triple(0, "${strings.brushesNativeTab} (${nativeBrushes.size})", accentColor),
+                        Triple(1, "${strings.brushesKppTab} (${kppList.size})", NeonPink),
+                        Triple(2, "${strings.brushesBundlesTab} (${bundleList.size})", secondaryAccent)
+                    ).forEach { (tabIdx, tabLabel, tabAccent) ->
+                        val isSel = activeTab == tabIdx
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (isSel) tabAccent.copy(alpha = 0.22f) else bgColor.copy(alpha = 0.45f))
+                                .border(1.dp, if (isSel) tabAccent else textColor.copy(alpha = 0.18f), RoundedCornerShape(8.dp))
+                                .clickable { activeTab = tabIdx }
+                                .padding(vertical = 5.dp, horizontal = 4.dp)
+                                .testTag("mobile_brush_tab_$tabIdx"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = tabLabel,
+                                fontSize = 9.5.sp,
+                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSel) tabAccent else textColor.copy(alpha = 0.78f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(visible = isSearchActive) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(bgColor.copy(alpha = 0.85f))
+                            .border(1.dp, accentColor.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Search, contentDescription = null, tint = accentColor, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (searchQuery.isEmpty()) {
+                                Text(strings.searchBrushesHint, fontSize = 11.sp, color = textColor.copy(alpha = 0.45f))
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = textColor, fontSize = 11.sp),
+                                cursorBrush = SolidColor(accentColor),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("mobile_brush_search_input")
+                            )
+                        }
+                        if (searchQuery.isNotEmpty()) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Limpar",
+                                tint = textColor.copy(alpha = 0.7f),
+                                modifier = Modifier.size(14.dp).clickable { searchQuery = "" }
+                            )
+                        }
                     }
                 }
 
@@ -375,24 +500,24 @@ fun ProcreateBrushPickerSheet(
                         }
                     }
 
-                    // 3-Wheels Toggle between Native 12 and Imported Krita
+                    // 3-Wheels quick cycle between Native (14), .kpp, and .bundle
                     Surface(
                         modifier = Modifier
                             .size(34.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .border(
                                 1.2.dp,
-                                if (showImportedLibrary) NeonPink else accentColor,
+                                if (activeTab != 0) NeonPink else accentColor,
                                 RoundedCornerShape(10.dp)
                             )
-                            .clickable { showImportedLibrary = !showImportedLibrary }
+                            .clickable { activeTab = (activeTab + 1) % 3 }
                             .testTag("mobile_three_wheels_brush_switch"),
-                        color = if (showImportedLibrary) NeonPink.copy(alpha = 0.22f) else bgColor.copy(alpha = 0.7f)
+                        color = if (activeTab != 0) NeonPink.copy(alpha = 0.22f) else bgColor.copy(alpha = 0.7f)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             ThreeWheelsIcon(
                                 tint = textColor,
-                                accentColor = if (showImportedLibrary) NeonPink else accentColor,
+                                accentColor = if (activeTab != 0) NeonPink else accentColor,
                                 size = 18.dp
                             )
                         }

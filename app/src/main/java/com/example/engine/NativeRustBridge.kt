@@ -209,6 +209,71 @@ object NativeRustBridge {
         maxY: Int
     ): Boolean
 
+    @JvmStatic
+    external fun nativeFloodFillBounded(
+        refArgb: IntArray,
+        width: Int,
+        height: Int,
+        seedX: Int,
+        seedY: Int,
+        tolerance: Int,
+        expandPx: Int,
+        closeGapsPx: Int,
+        outBounds: IntArray
+    ): ByteArray?
+
+    @JvmStatic
+    external fun nativeCancelFloodFill()
+
+    @JvmStatic
+    external fun nativeTransformPointsAffine2D(
+        pointsXy: FloatArray,
+        pivotX: Float,
+        pivotY: Float,
+        dx: Float,
+        dy: Float,
+        scaleX: Float,
+        scaleY: Float,
+        rotDeg: Float
+    ): FloatArray?
+
+    @JvmStatic
+    external fun nativeMeshWarpRgba(
+        srcArgb: IntArray,
+        srcW: Int,
+        srcH: Int,
+        dstW: Int,
+        dstH: Int,
+        gridN: Int,
+        ctrlXy: FloatArray
+    ): IntArray?
+
+    @JvmStatic
+    external fun nativeApplyColorJitterArgb(
+        argb: Int,
+        dabIndex: Int,
+        seed: Int,
+        hueJitter: Float,
+        satJitter: Float,
+        valJitter: Float
+    ): Int
+
+    @JvmStatic
+    external fun nativeReconcileCoopCommit(
+        authorId: String,
+        strokeId: String,
+        tilesReady: Boolean
+    ): Boolean
+
+    @JvmStatic
+    external fun nativePlanSymbolFlyweightAndCull(
+        itemsJson: String,
+        vpLeft: Float,
+        vpTop: Float,
+        vpRight: Float,
+        vpBottom: Float
+    ): String?
+
     /**
      * Task 1: Sutherland-Hodgman 3D near-plane clipper (`camZ >= nearZ`) across Rust JNI or pure-Kotlin math.
      * Prevents perspective sign-flips, bow-tie homographies, and duplicate ghost layers when zooming close.
@@ -720,5 +785,462 @@ object NativeRustBridge {
                 fallbackModuleStates.forEach { (k, v) -> put(k, v) }
             })
         }.toString()
+    }
+
+    // --- Module 1..7 Hybrid Fallbacks (Co-op double-buffer, Bounded Cancellable Flood Fill, 2D Affine, Mesh Warp, HSV Jitter, Symbol Flyweight+Cull) ---
+
+    private val fallbackFloodFillCancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val fallbackCoopStage = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun cancelFloodFill() {
+        fallbackFloodFillCancelled.set(true)
+        if (isNativeAvailable()) {
+            try {
+                nativeCancelFloodFill()
+            } catch (_: Throwable) {}
+        }
+    }
+
+    fun resetFloodFillCancellation() {
+        fallbackFloodFillCancelled.set(false)
+    }
+
+    fun isFloodFillCancelled(): Boolean = fallbackFloodFillCancelled.get()
+
+    /**
+     * Strictly canvas-bounded, undo-cancellable flood fill (`0 <= x < width`, `0 <= y < height`).
+     * Returns null if seed is outside canvas bounds or cancelled.
+     */
+    fun floodFillBoundedMaskOrNull(
+        refArgb: IntArray,
+        width: Int,
+        height: Int,
+        seedX: Int,
+        seedY: Int,
+        tolerance: Int,
+        expandPx: Int,
+        closeGapsPx: Int,
+        outBounds: IntArray
+    ): ByteArray? {
+        fallbackFloodFillCancelled.set(false)
+        if (width <= 0 || height <= 0 || seedX !in 0 until width || seedY !in 0 until height) {
+            return null
+        }
+        if (refArgb.size < width * height) return null
+        if (isNativeAvailable()) {
+            try {
+                val res = nativeFloodFillBounded(
+                    refArgb, width, height, seedX, seedY,
+                    tolerance, expandPx, closeGapsPx, outBounds
+                )
+                if (res != null && res.size == width * height) return res
+            } catch (_: Throwable) {}
+        }
+        return floodFillBoundedKotlin(refArgb, width, height, seedX, seedY, tolerance, expandPx, closeGapsPx, outBounds)
+    }
+
+    private fun channelDiffOk(a: Int, b: Int, tol: Int): Boolean {
+        val aa = (a ushr 24) and 0xFF
+        val ar = (a ushr 16) and 0xFF
+        val ag = (a ushr 8) and 0xFF
+        val ab = a and 0xFF
+        val ba = (b ushr 24) and 0xFF
+        val br = (b ushr 16) and 0xFF
+        val bg = (b ushr 8) and 0xFF
+        val bb = b and 0xFF
+        if (aa <= 12 && ba <= 12) return true
+        if (kotlin.math.abs(aa - ba) > tol + 32) return false
+        val maxD = maxOf(kotlin.math.abs(ar - br), kotlin.math.abs(ag - bg), kotlin.math.abs(ab - bb))
+        return maxD <= tol
+    }
+
+    private fun floodFillBoundedKotlin(
+        refArgb: IntArray,
+        width: Int,
+        height: Int,
+        seedX: Int,
+        seedY: Int,
+        tolerance: Int,
+        expandPx: Int,
+        closeGapsPx: Int,
+        outBounds: IntArray
+    ): ByteArray? {
+        val total = width * height
+        val tol = tolerance.coerceIn(0, 255)
+        val seedColor = refArgb[seedY * width + seedX]
+        val gapR = closeGapsPx.coerceIn(0, 8)
+        val barrier = if (gapR > 0) ByteArray(total) else null
+        if (barrier != null) {
+            for (y in 0 until height) {
+                val row = y * width
+                for (x in 0 until width) {
+                    if (!channelDiffOk(refArgb[row + x], seedColor, tol)) {
+                        val y0 = (y - gapR).coerceAtLeast(0)
+                        val y1 = (y + gapR).coerceAtMost(height - 1)
+                        val x0 = (x - gapR).coerceAtLeast(0)
+                        val x1 = (x + gapR).coerceAtMost(width - 1)
+                        for (yy in y0..y1) {
+                            val dr = yy * width
+                            for (xx in x0..x1) barrier[dr + xx] = 1
+                        }
+                    }
+                }
+            }
+            barrier[seedY * width + seedX] = 0
+        }
+        val mask = ByteArray(total)
+        val stackX = IntArray(total.coerceAtLeast(256))
+        val stackY = IntArray(total.coerceAtLeast(256))
+        var sp = 0
+        stackX[sp] = seedX
+        stackY[sp] = seedY
+        sp++
+        var minX = width - 1
+        var minY = height - 1
+        var maxX = 0
+        var maxY = 0
+        var ops = 0
+        while (sp > 0) {
+            sp--
+            ops++
+            if ((ops and 255) == 0 && fallbackFloodFillCancelled.get()) return null
+            val px = stackX[sp]
+            val py = stackY[sp]
+            val rowOff = py * width
+            if (mask[rowOff + px].toInt() != 0) continue
+            if (barrier != null && barrier[rowOff + px].toInt() != 0) continue
+            if (!channelDiffOk(refArgb[rowOff + px], seedColor, tol)) continue
+
+            var lx = px
+            while (lx > 0) {
+                val nl = lx - 1
+                if (mask[rowOff + nl].toInt() != 0) break
+                if (barrier != null && barrier[rowOff + nl].toInt() != 0) break
+                if (!channelDiffOk(refArgb[rowOff + nl], seedColor, tol)) break
+                lx = nl
+            }
+            var rx = px
+            while (rx + 1 < width) {
+                val nr = rx + 1
+                if (mask[rowOff + nr].toInt() != 0) break
+                if (barrier != null && barrier[rowOff + nr].toInt() != 0) break
+                if (!channelDiffOk(refArgb[rowOff + nr], seedColor, tol)) break
+                rx = nr
+            }
+            for (x in lx..rx) mask[rowOff + x] = 1
+            if (lx < minX) minX = lx
+            if (rx > maxX) maxX = rx
+            if (py < minY) minY = py
+            if (py > maxY) maxY = py
+
+            for (ny in intArrayOf(py - 1, py + 1)) {
+                if (ny in 0 until height) {
+                    val nRow = ny * width
+                    var inSpan = false
+                    for (x in lx..rx) {
+                        val ok = mask[nRow + x].toInt() == 0 &&
+                            (barrier == null || barrier[nRow + x].toInt() == 0) &&
+                            channelDiffOk(refArgb[nRow + x], seedColor, tol)
+                        if (ok && !inSpan && sp < stackX.size) {
+                            stackX[sp] = x
+                            stackY[sp] = ny
+                            sp++
+                            inSpan = true
+                        } else if (!ok) {
+                            inSpan = false
+                        }
+                    }
+                }
+            }
+        }
+        if (fallbackFloodFillCancelled.get()) return null
+        if (minX > maxX || minY > maxY) return null
+
+        val exp = expandPx.coerceIn(-8, 24)
+        if (exp > 0) {
+            val orig = mask.copyOf()
+            for (y in minY..maxY) {
+                val r = y * width
+                for (x in minX..maxX) {
+                    if (orig[r + x].toInt() == 1) {
+                        val x0 = (x - exp).coerceAtLeast(0)
+                        val x1 = (x + exp).coerceAtMost(width - 1)
+                        val y0 = (y - exp).coerceAtLeast(0)
+                        val y1 = (y + exp).coerceAtMost(height - 1)
+                        for (yy in y0..y1) {
+                            val dr = yy * width
+                            for (xx in x0..x1) mask[dr + xx] = 1
+                        }
+                    }
+                }
+            }
+            minX = (minX - exp).coerceAtLeast(0)
+            minY = (minY - exp).coerceAtLeast(0)
+            maxX = (maxX + exp).coerceAtMost(width - 1)
+            maxY = (maxY + exp).coerceAtMost(height - 1)
+        } else if (exp < 0) {
+            val rad = -exp
+            val orig = mask.copyOf()
+            for (y in minY..maxY) {
+                for (x in minX..maxX) {
+                    val idx = y * width + x
+                    if (orig[idx].toInt() == 0) continue
+                    var erode = false
+                    val x0 = (x - rad).coerceAtLeast(0)
+                    val x1 = (x + rad).coerceAtMost(width - 1)
+                    val y0 = (y - rad).coerceAtLeast(0)
+                    val y1 = (y + rad).coerceAtMost(height - 1)
+                    outer@ for (yy in y0..y1) {
+                        for (xx in x0..x1) {
+                            if (orig[yy * width + xx].toInt() == 0) {
+                                erode = true
+                                break@outer
+                            }
+                        }
+                    }
+                    if (erode) mask[idx] = 0
+                }
+            }
+        }
+        if (outBounds.size >= 4) {
+            outBounds[0] = minX
+            outBounds[1] = minY
+            outBounds[2] = maxX
+            outBounds[3] = maxY
+        }
+        return mask
+    }
+
+    /**
+     * Smooth 2D affine matrix transformation around pivot (`T(pivot+d) * R(deg) * S(sx, sy) * T(-pivot)`).
+     */
+    fun transformPointsAffine2D(
+        pointsXy: FloatArray,
+        pivotX: Float,
+        pivotY: Float,
+        dx: Float,
+        dy: Float,
+        scaleX: Float,
+        scaleY: Float,
+        rotDeg: Float
+    ): FloatArray {
+        if (pointsXy.size < 2) return pointsXy
+        if (isNativeAvailable()) {
+            try {
+                nativeTransformPointsAffine2D(
+                    pointsXy, pivotX, pivotY, dx, dy, scaleX, scaleY, rotDeg
+                )?.takeIf { it.size == pointsXy.size }?.let { return it }
+            } catch (_: Throwable) {}
+        }
+        val out = FloatArray(pointsXy.size)
+        val rad = Math.toRadians(rotDeg.toDouble())
+        val c = cos(rad).toFloat()
+        val s = sin(rad).toFloat()
+        var i = 0
+        while (i + 1 < pointsXy.size) {
+            val lx = (pointsXy[i] - pivotX) * scaleX
+            val ly = (pointsXy[i + 1] - pivotY) * scaleY
+            out[i] = pivotX + dx + (lx * c - ly * s)
+            out[i + 1] = pivotY + dy + (lx * s + ly * c)
+            i += 2
+        }
+        return out
+    }
+
+    /**
+     * Clip Studio Paint-style bilinear mesh warp across `gridN x gridN` (`2x2`, `3x3`, `4x4`) control points.
+     */
+    fun meshWarpArgb(
+        srcArgb: IntArray,
+        srcW: Int,
+        srcH: Int,
+        dstW: Int,
+        dstH: Int,
+        gridN: Int,
+        ctrlXy: FloatArray
+    ): IntArray? {
+        if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0 || gridN !in 2..6) return null
+        if (ctrlXy.size < gridN * gridN * 2 || srcArgb.size < srcW * srcH) return null
+        if (isNativeAvailable()) {
+            try {
+                nativeMeshWarpRgba(srcArgb, srcW, srcH, dstW, dstH, gridN, ctrlXy)
+                    ?.takeIf { it.size == dstW * dstH }
+                    ?.let { return it }
+            } catch (_: Throwable) {}
+        }
+        val dst = IntArray(dstW * dstH)
+        val cells = gridN - 1
+        val subSteps = 16
+        fun ptX(gx: Int, gy: Int) = ctrlXy[(gy * gridN + gx) * 2]
+        fun ptY(gx: Int, gy: Int) = ctrlXy[(gy * gridN + gx) * 2 + 1]
+        for (cy in 0 until cells) {
+            val v0 = cy.toFloat() / cells.toFloat()
+            val v1 = (cy + 1).toFloat() / cells.toFloat()
+            for (cx in 0 until cells) {
+                val u0 = cx.toFloat() / cells.toFloat()
+                val u1 = (cx + 1).toFloat() / cells.toFloat()
+                val p00x = ptX(cx, cy); val p00y = ptY(cx, cy)
+                val p10x = ptX(cx + 1, cy); val p10y = ptY(cx + 1, cy)
+                val p01x = ptX(cx, cy + 1); val p01y = ptY(cx, cy + 1)
+                val p11x = ptX(cx + 1, cy + 1); val p11y = ptY(cx + 1, cy + 1)
+                for (sv in 0 until subSteps) {
+                    val tv0 = sv.toFloat() / subSteps
+                    val tv1 = (sv + 1).toFloat() / subSteps
+                    val srcV = v0 + (v1 - v0) * (0.5f * (tv0 + tv1))
+                    for (su in 0 until subSteps) {
+                        val tu0 = su.toFloat() / subSteps
+                        val tu1 = (su + 1).toFloat() / subSteps
+                        val srcU = u0 + (u1 - u0) * (0.5f * (tu0 + tu1))
+                        val ix = (srcU * (srcW - 1)).toInt().coerceIn(0, srcW - 1)
+                        val iy = (srcV * (srcH - 1)).toInt().coerceIn(0, srcH - 1)
+                        val col = srcArgb[iy * srcW + ix]
+                        if ((col ushr 24) == 0) continue
+                        var minDx = dstW.toFloat(); var maxDx = 0f
+                        var minDy = dstH.toFloat(); var maxDy = 0f
+                        for (corner in 0 until 4) {
+                            val tu = if ((corner and 1) == 0) tu0 else tu1
+                            val tv = if ((corner and 2) == 0) tv0 else tv1
+                            val ou = 1f - tu; val ov = 1f - tv
+                            val dx = p00x * ou * ov + p10x * tu * ov + p01x * ou * tv + p11x * tu * tv
+                            val dy = p00y * ou * ov + p10y * tu * ov + p01y * ou * tv + p11y * tu * tv
+                            if (dx < minDx) minDx = dx; if (dx > maxDx) maxDx = dx
+                            if (dy < minDy) minDy = dy; if (dy > maxDy) maxDy = dy
+                        }
+                        val ix0 = kotlin.math.floor(minDx.toDouble()).toInt().coerceIn(0, dstW - 1)
+                        val ix1 = kotlin.math.ceil(maxDx.toDouble()).toInt().coerceIn(0, dstW - 1)
+                        val iy0 = kotlin.math.floor(minDy.toDouble()).toInt().coerceIn(0, dstH - 1)
+                        val iy1 = kotlin.math.ceil(maxDy.toDouble()).toInt().coerceIn(0, dstH - 1)
+                        for (py in iy0..iy1) {
+                            val rOff = py * dstW
+                            for (px in ix0..ix1) dst[rOff + px] = col
+                        }
+                    }
+                }
+            }
+        }
+        return dst
+    }
+
+    /**
+     * Peaches-style per-dab HSV color jitter (`hueJitter`, `satJitter`, `valJitter` in `0f..1f`).
+     */
+    fun applyColorJitterArgb(
+        argb: Int,
+        dabIndex: Int,
+        seed: Int,
+        hueJitter: Float,
+        satJitter: Float,
+        valJitter: Float
+    ): Int {
+        if (hueJitter <= 0.001f && satJitter <= 0.001f && valJitter <= 0.001f) return argb
+        if (isNativeAvailable()) {
+            try {
+                return nativeApplyColorJitterArgb(argb, dabIndex, seed, hueJitter, satJitter, valJitter)
+            } catch (_: Throwable) {}
+        }
+        fun unitHash(ch: Int): Float {
+            var x = seed.toLong() + dabIndex.toLong() * -7046029254386353131L + ch.toLong() * -4658895280553007687L
+            x = x xor (x ushr 30)
+            x *= -4658895280553007687L
+            x = x xor (x ushr 27)
+            x *= -7723592293110705685L
+            x = x xor (x ushr 31)
+            val norm = ((x and 0xFFFFFFFFL).toFloat()) / 4294967295f
+            return norm * 2f - 1f
+        }
+        val a = (argb ushr 24) and 0xFF
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(argb, hsv)
+        hsv[0] = (hsv[0] + unitHash(1) * hueJitter.coerceIn(0f, 1f) * 180f).mod(360f)
+        hsv[1] = (hsv[1] + unitHash(2) * satJitter.coerceIn(0f, 1f) * 0.5f).coerceIn(0f, 1f)
+        hsv[2] = (hsv[2] + unitHash(3) * valJitter.coerceIn(0f, 1f) * 0.5f).coerceIn(0f, 1f)
+        val out = android.graphics.Color.HSVToColor(a, hsv)
+        return out
+    }
+
+    /**
+     * Double-buffered Co-op reconciliation: keeps live preview overlay visible until committed tiles are ready.
+     */
+    fun reconcileCoopCommit(authorId: String, strokeId: String, tilesReady: Boolean): Boolean {
+        if (isNativeAvailable()) {
+            try {
+                return nativeReconcileCoopCommit(authorId, strokeId, tilesReady)
+            } catch (_: Throwable) {}
+        }
+        return if (tilesReady) {
+            fallbackCoopStage.remove(authorId)
+            false
+        } else {
+            fallbackCoopStage[authorId] = strokeId
+            true
+        }
+    }
+
+    data class SymbolFlyweightPlan(
+        val visibleInstanceIds: Set<String>,
+        val sharedMasterKeys: Set<String>,
+        val culledCount: Int
+    )
+
+    data class SymbolBoundsItem(
+        val instanceId: String,
+        val symbolId: String,
+        val internalTick: Int,
+        val minX: Float,
+        val minY: Float,
+        val maxX: Float,
+        val maxY: Float
+    )
+
+    fun planSymbolFlyweightAndCull(
+        items: List<SymbolBoundsItem>,
+        vpLeft: Float,
+        vpTop: Float,
+        vpRight: Float,
+        vpBottom: Float
+    ): SymbolFlyweightPlan {
+        if (items.isEmpty()) return SymbolFlyweightPlan(emptySet(), emptySet(), 0)
+        if (isNativeAvailable()) {
+            try {
+                val arr = org.json.JSONArray()
+                for (it in items) {
+                    arr.put(org.json.JSONObject().apply {
+                        put("instance_id", it.instanceId)
+                        put("symbol_id", it.symbolId)
+                        put("internal_tick", it.internalTick)
+                        put("min_x", it.minX.toDouble())
+                        put("min_y", it.minY.toDouble())
+                        put("max_x", it.maxX.toDouble())
+                        put("max_y", it.maxY.toDouble())
+                    })
+                }
+                val json = nativePlanSymbolFlyweightAndCull(arr.toString(), vpLeft, vpTop, vpRight, vpBottom)
+                if (!json.isNullOrBlank()) {
+                    val obj = org.json.JSONObject(json)
+                    val vis = LinkedHashSet<String>()
+                    val keys = LinkedHashSet<String>()
+                    obj.optJSONArray("visible_instance_ids")?.let { ja ->
+                        for (i in 0 until ja.length()) vis.add(ja.optString(i))
+                    }
+                    obj.optJSONArray("shared_master_keys")?.let { ja ->
+                        for (i in 0 until ja.length()) keys.add(ja.optString(i))
+                    }
+                    return SymbolFlyweightPlan(vis, keys, obj.optInt("culled_count", 0))
+                }
+            } catch (_: Throwable) {}
+        }
+        val vis = LinkedHashSet<String>()
+        val keys = LinkedHashSet<String>()
+        var culled = 0
+        for (it in items) {
+            val hits = it.maxX >= vpLeft && it.minX <= vpRight && it.maxY >= vpTop && it.minY <= vpBottom
+            if (hits) {
+                vis.add(it.instanceId)
+                keys.add("${it.symbolId}#${it.internalTick}")
+            } else {
+                culled++
+            }
+        }
+        return SymbolFlyweightPlan(vis, keys, culled)
     }
 }

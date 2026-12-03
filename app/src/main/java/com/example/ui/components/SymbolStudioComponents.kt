@@ -35,8 +35,10 @@ import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.OpenWith
+import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.ZoomOutMap
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -66,9 +68,11 @@ import androidx.compose.ui.window.Dialog
 import com.example.engine.TimelineTrackEngine
 import com.example.model.CameraEasingCurve
 import com.example.model.KodanimaTheme
+import com.example.model.LocalAppStrings
 import com.example.model.SymbolBehavior
 import com.example.model.SymbolPlayMode
 import com.example.model.SymbolRegistrationPreset
+import com.example.model.SymbolTransformToolMode
 import com.example.model.TimelineSymbolDefinition
 import com.example.model.TimelineSymbolInstance
 import com.example.model.TimelineSymbolType
@@ -449,9 +453,12 @@ fun SymbolContextualControls(
     onChangeEasing: (String, Int, CameraEasingCurve) -> Unit,
     onUpdateTransform: (instanceId: String, scaleX: Float?, scaleY: Float?, rotZ: Float?, opacity: Float?) -> Unit,
     onDeleteInstance: (String) -> Unit,
+    symbolTransformToolMode: SymbolTransformToolMode = SymbolTransformToolMode.MOVE,
+    onSelectTransformToolMode: ((SymbolTransformToolMode) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (!hasMultiSelection && selectedInstance == null) return
+    val strings = LocalAppStrings.current
     val accent = Color(theme.accent)
     val surface = Color(theme.panel).copy(alpha = 0.95f)
     val card = Color(theme.bg)
@@ -559,23 +566,44 @@ fun SymbolContextualControls(
                         }
                     }
 
-                    // Compact Move toggle button
-                    Surface(
-                        modifier = Modifier
-                            .height(32.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onToggleTransformMode)
-                            .testTag("symbol_transform_mode_btn"),
-                        color = if (isTransformMode) accent else card,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, accent.copy(alpha = 0.5f))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    // Compact Transform Mode pills: Mover / Rotacionar / Escalonar
+                    val transformPills = listOf(
+                        Triple(SymbolTransformToolMode.MOVE, Icons.Default.OpenWith, strings.symbolMoveLabel),
+                        Triple(SymbolTransformToolMode.ROTATE, Icons.Default.RotateRight, strings.symbolRotateLabel),
+                        Triple(SymbolTransformToolMode.SCALE, Icons.Default.ZoomOutMap, strings.symbolScaleLabel)
+                    )
+                    transformPills.forEach { (mode, iconVec, modeLabel) ->
+                        val isActivePill = isTransformMode && (
+                            symbolTransformToolMode == mode ||
+                                (symbolTransformToolMode == SymbolTransformToolMode.NONE && mode == SymbolTransformToolMode.MOVE)
+                            )
+                        Surface(
+                            modifier = Modifier
+                                .height(30.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .clickable {
+                                    if (onSelectTransformToolMode != null) {
+                                        if (isActivePill) {
+                                            onSelectTransformToolMode(SymbolTransformToolMode.NONE)
+                                        } else {
+                                            onSelectTransformToolMode(mode)
+                                        }
+                                    } else {
+                                        onToggleTransformMode()
+                                    }
+                                }
+                                .testTag("symbol_transform_${mode.name.lowercase()}_btn"),
+                            color = if (isActivePill) accent else card,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, accent.copy(alpha = if (isActivePill) 0.9f else 0.42f))
                         ) {
-                            Icon(Icons.Default.OpenWith, contentDescription = "Mover", tint = if (isTransformMode) Color.White else textPrimary, modifier = Modifier.size(13.dp))
-                            Text("Mover", color = if (isTransformMode) Color.White else textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(iconVec, contentDescription = modeLabel, tint = if (isActivePill) Color.White else textPrimary, modifier = Modifier.size(12.dp))
+                                Text(modeLabel, color = if (isActivePill) Color.White else textPrimary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
 

@@ -963,6 +963,10 @@ class CanvasTileEngine(
             }
             is TileSliceSpec.OnionSlice -> {
                 if (!spec.settings.isEnabled) return false
+                if (spec.settings.ghostOffsets.isNotEmpty()) {
+                    return spec.prevLayers.any { ls -> ls.any { it.isVisible && (it.strokes.isNotEmpty() || it.imageAttachment != null) } } ||
+                        spec.nextLayers.any { ls -> ls.any { it.isVisible && (it.strokes.isNotEmpty() || it.imageAttachment != null) } }
+                }
                 spec.prevLayers.any { layersHaveDrawableContent(it, bounds) } ||
                     spec.nextLayers.any { layersHaveDrawableContent(it, bounds) }
             }
@@ -1043,34 +1047,74 @@ class CanvasTileEngine(
                     canvas.save()
                     canvas.concat(tileMat)
                     val onionOpacity = spec.settings.opacity
+                    val cx = spec.projWidth * 0.5f
+                    val cy = spec.projHeight * 0.5f
                     val prevCount = spec.prevLayers.size
                     val prevFilter = KodanimaGraphicsEngine.createOnionSkinColorFilter(spec.settings.prevColor)
                     spec.prevLayers.forEachIndexed { idx, fLayers ->
                         val step = prevCount - idx
-                        val alpha = (onionOpacity * (1f - (step - 1) * 0.25f)).coerceAtLeast(0.1f)
+                        val alpha = if (!spec.settings.gradualOpacity && (step - 1) in spec.settings.prevIndividualOpacities.indices) {
+                            spec.settings.prevIndividualOpacities[step - 1].coerceIn(0.05f, 1f)
+                        } else {
+                            (onionOpacity * (1f - (step - 1) * 0.25f)).coerceAtLeast(0.1f)
+                        }
+                        val ghostTf = spec.settings.ghostOffsets[-step]
+                        val hasGhostTf = ghostTf != null && (
+                            kotlin.math.abs(ghostTf.offsetX) > 0.01f ||
+                                kotlin.math.abs(ghostTf.offsetY) > 0.01f ||
+                                kotlin.math.abs(ghostTf.rotationDeg) > 0.01f ||
+                                kotlin.math.abs(ghostTf.scale - 1f) > 0.005f
+                            )
+                        if (hasGhostTf && ghostTf != null) {
+                            canvas.save()
+                            canvas.translate(cx + ghostTf.offsetX, cy + ghostTf.offsetY)
+                            if (kotlin.math.abs(ghostTf.rotationDeg) > 0.01f) canvas.rotate(ghostTf.rotationDeg)
+                            if (kotlin.math.abs(ghostTf.scale - 1f) > 0.005f) canvas.scale(ghostTf.scale, ghostTf.scale)
+                            canvas.translate(-cx, -cy)
+                        }
                         for (l in fLayers) {
                             if (l.isVisible) {
                                 KodanimaGraphicsEngine.drawLayerToCanvas(
                                     l, canvas, spec.projWidth, spec.projHeight,
-                                    alpha, prevFilter, paddedBounds, null, spec.densityMult,
+                                    alpha, prevFilter, if (hasGhostTf) null else paddedBounds, null, spec.densityMult,
                                     allowOutOfBounds = true
                                 )
                             }
                         }
+                        if (hasGhostTf) canvas.restore()
                     }
                     val nextFilter = KodanimaGraphicsEngine.createOnionSkinColorFilter(spec.settings.nextColor)
                     spec.nextLayers.forEachIndexed { idx, fLayers ->
                         val step = idx + 1
-                        val alpha = (onionOpacity * (1f - (step - 1) * 0.25f)).coerceAtLeast(0.1f)
+                        val alpha = if (!spec.settings.gradualOpacity && (step - 1) in spec.settings.nextIndividualOpacities.indices) {
+                            spec.settings.nextIndividualOpacities[step - 1].coerceIn(0.05f, 1f)
+                        } else {
+                            (onionOpacity * (1f - (step - 1) * 0.25f)).coerceAtLeast(0.1f)
+                        }
+                        val ghostTf = spec.settings.ghostOffsets[step]
+                        val hasGhostTf = ghostTf != null && (
+                            kotlin.math.abs(ghostTf.offsetX) > 0.01f ||
+                                kotlin.math.abs(ghostTf.offsetY) > 0.01f ||
+                                kotlin.math.abs(ghostTf.rotationDeg) > 0.01f ||
+                                kotlin.math.abs(ghostTf.scale - 1f) > 0.005f
+                            )
+                        if (hasGhostTf && ghostTf != null) {
+                            canvas.save()
+                            canvas.translate(cx + ghostTf.offsetX, cy + ghostTf.offsetY)
+                            if (kotlin.math.abs(ghostTf.rotationDeg) > 0.01f) canvas.rotate(ghostTf.rotationDeg)
+                            if (kotlin.math.abs(ghostTf.scale - 1f) > 0.005f) canvas.scale(ghostTf.scale, ghostTf.scale)
+                            canvas.translate(-cx, -cy)
+                        }
                         for (l in fLayers) {
                             if (l.isVisible) {
                                 KodanimaGraphicsEngine.drawLayerToCanvas(
                                     l, canvas, spec.projWidth, spec.projHeight,
-                                    alpha, nextFilter, paddedBounds, null, spec.densityMult,
+                                    alpha, nextFilter, if (hasGhostTf) null else paddedBounds, null, spec.densityMult,
                                     allowOutOfBounds = true
                                 )
                             }
                         }
+                        if (hasGhostTf) canvas.restore()
                     }
                     canvas.restore()
                 }

@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.sp
 import com.example.model.BrushDynamicParams
 import com.example.model.BrushPreset
 import com.example.model.KodanimaTheme
+import com.example.model.LocalAppStrings
 import com.example.ui.theme.NeonPink
 import kotlin.math.roundToInt
 
@@ -95,7 +96,17 @@ fun BrushStudioDrawer(
         exit = fadeOut() + slideOutHorizontally(targetOffsetX = { -it / 2 }),
         modifier = modifier
     ) {
-        var showImportedTab by remember { mutableStateOf(activePreset.isImportedKrita) }
+        val strings = LocalAppStrings.current
+        // 0 = Native, 1 = Imported (.kpp), 2 = Bundles (.bundle)
+        var activeTab by remember {
+            mutableIntStateOf(
+                when {
+                    activePreset.isBundleBrush || activePreset.bundleName.isNotBlank() -> 2
+                    activePreset.isImportedKrita -> 1
+                    else -> 0
+                }
+            )
+        }
         var isSearchActive by remember { mutableStateOf(false) }
         var searchQuery by remember { mutableStateOf("") }
 
@@ -109,6 +120,9 @@ fun BrushStudioDrawer(
         var editTaper by remember(activePreset.id) { mutableFloatStateOf(activePreset.dynamicParams.taperStrength) }
         var editBristles by remember(activePreset.id) { mutableIntStateOf(activePreset.dynamicParams.bristleCount) }
         var editSizeScale by remember(activePreset.id) { mutableFloatStateOf(activePreset.dynamicParams.sizeScale) }
+        var editHueJitter by remember(activePreset.id) { mutableFloatStateOf(activePreset.dynamicParams.hueJitter) }
+        var editSatJitter by remember(activePreset.id) { mutableFloatStateOf(activePreset.dynamicParams.satJitter) }
+        var editValJitter by remember(activePreset.id) { mutableFloatStateOf(activePreset.dynamicParams.valJitter) }
         var editDualColorEnabled by remember(activePreset.id) { mutableStateOf(activePreset.dynamicParams.dualColorEnabled) }
         var editSecondaryColor by remember(activePreset.id) { mutableStateOf(activePreset.dynamicParams.secondaryColor) }
         var editSecondaryColorMix by remember(activePreset.id) { mutableFloatStateOf(activePreset.dynamicParams.secondaryColorMix) }
@@ -133,6 +147,9 @@ fun BrushStudioDrawer(
             editTaper = activePreset.dynamicParams.taperStrength
             editBristles = activePreset.dynamicParams.bristleCount
             editSizeScale = activePreset.dynamicParams.sizeScale
+            editHueJitter = activePreset.dynamicParams.hueJitter
+            editSatJitter = activePreset.dynamicParams.satJitter
+            editValJitter = activePreset.dynamicParams.valJitter
             editDualColorEnabled = activePreset.dynamicParams.dualColorEnabled
             editSecondaryColor = activePreset.dynamicParams.secondaryColor
             editSecondaryColorMix = activePreset.dynamicParams.secondaryColorMix
@@ -154,19 +171,31 @@ fun BrushStudioDrawer(
         val onAccentColor = if (theme.isLight) Color.White else bgColor
         val textColor = Color(theme.text)
 
-        val baseList = if (showImportedTab) importedPresets else nativePresets
+        val kppPresets = remember(importedPresets) {
+            importedPresets.filter { !it.isBundleBrush && it.bundleName.isBlank() }
+        }
+        val bundlePresets = remember(importedPresets) {
+            importedPresets.filter { it.isBundleBrush || it.bundleName.isNotBlank() }
+        }
+        val baseList = when (activeTab) {
+            1 -> kppPresets
+            2 -> bundlePresets
+            else -> nativePresets
+        }
         val filteredList = remember(baseList, searchQuery) {
             val q = searchQuery.trim()
             if (q.isEmpty()) baseList else baseList.filter {
                 it.namePt.contains(q, ignoreCase = true) ||
                     it.shortLabel.contains(q, ignoreCase = true) ||
-                    it.textureNamePt.contains(q, ignoreCase = true)
+                    it.textureNamePt.contains(q, ignoreCase = true) ||
+                    it.bundleName.contains(q, ignoreCase = true)
             }
         }
 
         val previewPreset = remember(
             editingPreset, editSize, editOpacity, editFlow, editHardness,
             editSpacing, editGrain, editTaper, editBristles, editSizeScale,
+            editHueJitter, editSatJitter, editValJitter,
             editDualColorEnabled, editSecondaryColor, editSecondaryColorMix, editDualColorMode,
             editInnerDotsEnabled, editInnerDotsDensity, editInnerDotsSize, editInnerDotsUseSecondary,
             editDualShapeEnabled, editSecondaryShapeKind, editDualShapeScale, editDualShapeBlendMode
@@ -182,6 +211,9 @@ fun BrushStudioDrawer(
                     taperStrength = editTaper,
                     bristleCount = editBristles,
                     sizeScale = editSizeScale,
+                    hueJitter = editHueJitter,
+                    satJitter = editSatJitter,
+                    valJitter = editValJitter,
                     dualColorEnabled = editDualColorEnabled,
                     secondaryColor = editSecondaryColor,
                     secondaryColorMix = editSecondaryColorMix,
@@ -253,27 +285,35 @@ fun BrushStudioDrawer(
 
                 Spacer(modifier = Modifier.height(6.dp))
 
-                // Switcher row: Nativos / Importados + Lupa Search button
+                // Switcher row: Nativos / Importados (.kpp) / Pacotes (.bundle) + Lupa Search button
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     StudioTabPill(
-                        label = "Nativos (${nativePresets.size})",
-                        selected = !showImportedTab,
+                        label = "${strings.brushesNativeTab} (${nativePresets.size})",
+                        selected = activeTab == 0,
                         accentColor = accentColor,
                         textColor = textColor,
-                        onClick = { showImportedTab = false },
+                        onClick = { activeTab = 0 },
                         modifier = Modifier.weight(1f)
                     )
                     StudioTabPill(
-                        label = "Importados (${importedPresets.size})",
-                        selected = showImportedTab,
+                        label = ".kpp (${kppPresets.size})",
+                        selected = activeTab == 1,
                         accentColor = NeonPink,
                         textColor = textColor,
-                        onClick = { showImportedTab = true },
-                        modifier = Modifier.weight(1f)
+                        onClick = { activeTab = 1 },
+                        modifier = Modifier.weight(0.85f)
+                    )
+                    StudioTabPill(
+                        label = ".bundle (${bundlePresets.size})",
+                        selected = activeTab == 2,
+                        accentColor = secondaryAccent,
+                        textColor = textColor,
+                        onClick = { activeTab = 2 },
+                        modifier = Modifier.weight(0.95f)
                     )
                     Box(
                         modifier = Modifier
@@ -323,7 +363,7 @@ fun BrushStudioDrawer(
                         Box(modifier = Modifier.weight(1f)) {
                             if (searchQuery.isEmpty()) {
                                 Text(
-                                    text = "Filtrar pincel por nome...",
+                                    text = strings.searchBrushesHint,
                                     fontSize = 11.sp,
                                     color = textColor.copy(alpha = 0.45f)
                                 )
@@ -352,7 +392,7 @@ fun BrushStudioDrawer(
                     }
                 }
 
-                if (showImportedTab) {
+                if (activeTab != 0) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -391,7 +431,11 @@ fun BrushStudioDrawer(
                     if (filteredList.isEmpty()) {
                         item {
                             Text(
-                                text = if (showImportedTab) "Nenhum brush .kpp importado." else "Nenhum brush encontrado.",
+                                text = when (activeTab) {
+                                    1 -> "Nenhum brush .kpp importado."
+                                    2 -> "Nenhum pacote .bundle importado."
+                                    else -> "Nenhum brush encontrado."
+                                },
                                 fontSize = 11.sp,
                                 color = textColor.copy(alpha = 0.55f),
                                 modifier = Modifier.padding(10.dp)
@@ -494,6 +538,15 @@ fun BrushStudioDrawer(
                     }
                     BrushParamSlider("Escala de Traço", "${((editSizeScale * 10).roundToInt() / 10f)}x", editSizeScale, 0.4f..2.0f, accentColor, textColor) {
                         editSizeScale = it
+                    }
+                    BrushParamSlider("Variação de Matiz (Hue Jitter)", "${(editHueJitter * 100).roundToInt()}%", editHueJitter, 0.0f..1.0f, accentColor, textColor) {
+                        editHueJitter = it
+                    }
+                    BrushParamSlider("Variação de Saturação", "${(editSatJitter * 100).roundToInt()}%", editSatJitter, 0.0f..1.0f, accentColor, textColor) {
+                        editSatJitter = it
+                    }
+                    BrushParamSlider("Variação de Brilho (Value)", "${(editValJitter * 100).roundToInt()}%", editValJitter, 0.0f..1.0f, accentColor, textColor) {
+                        editValJitter = it
                     }
 
                     // --- 2 Cores no Pincel ---
@@ -684,6 +737,9 @@ fun BrushStudioDrawer(
                             editTaper = restored.dynamicParams.taperStrength
                             editBristles = restored.dynamicParams.bristleCount
                             editSizeScale = restored.dynamicParams.sizeScale
+                            editHueJitter = restored.dynamicParams.hueJitter
+                            editSatJitter = restored.dynamicParams.satJitter
+                            editValJitter = restored.dynamicParams.valJitter
                             editDualColorEnabled = restored.dynamicParams.dualColorEnabled
                             editSecondaryColor = restored.dynamicParams.secondaryColor
                             editSecondaryColorMix = restored.dynamicParams.secondaryColorMix
@@ -720,6 +776,9 @@ fun BrushStudioDrawer(
                                 bristleCount = editBristles,
                                 taperStrength = editTaper,
                                 sizeScale = editSizeScale,
+                                hueJitter = editHueJitter,
+                                satJitter = editSatJitter,
+                                valJitter = editValJitter,
                                 dualColorEnabled = editDualColorEnabled,
                                 secondaryColor = editSecondaryColor,
                                 secondaryColorMix = editSecondaryColorMix,

@@ -220,3 +220,57 @@ pub fn create_quic_server_endpoint(bind_addr: SocketAddr) -> Result<quinn::Endpo
     }
     Ok(endpoint)
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CoopStrokeStageEntry {
+    pub author_id: String,
+    pub stroke_id: String,
+    pub seq: u64,
+    pub preview_visible: bool,
+    pub committed_tile_ready: bool,
+}
+
+static COOP_STAGE_BUFFER: OnceLock<Mutex<HashMap<String, CoopStrokeStageEntry>>> = OnceLock::new();
+
+fn coop_stage_mutex() -> &'static Mutex<HashMap<String, CoopStrokeStageEntry>> {
+    COOP_STAGE_BUFFER.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Stages an incoming live network preview packet in the optimistic double-buffer.
+pub fn stage_coop_preview(author_id: &str, stroke_id: &str, seq: u64) -> CoopStrokeStageEntry {
+    let entry = CoopStrokeStageEntry {
+        author_id: author_id.to_string(),
+        stroke_id: stroke_id.to_string(),
+        seq,
+        preview_visible: true,
+        committed_tile_ready: false,
+    };
+    if let Ok(mut guard) = coop_stage_mutex().lock() {
+        guard.insert(author_id.to_string(), entry.clone());
+    }
+    entry
+}
+
+/// Reconciles preview -> final stroke commit: preserves preview_visible = true until the committed
+/// layer tiles finish rasterizing (`mark_coop_commit_rendered`), eliminating any blank flicker frame.
+pub fn reconcile_coop_commit(author_id: &str, stroke_id: &str, tiles_ready: bool) -> bool {
+    if let Ok(mut guard) = coop_stage_mutex().lock() {
+        if tiles_ready {
+            guard.remove(author_id);
+            return false; // No longer needs live preview overlay
+        }
+        let existing = guard.entry(author_id.to_string()).or_insert(CoopStrokeStageEntry {
+            author_id: author_id.to_string(),
+            stroke_id: stroke_id.to_string(),
+            seq: u64::MAX,
+            preview_visible: true,
+            committed_tile_ready: false,
+        });
+        existing.stroke_id = stroke_id.to_string();
+        existing.preview_visible = true;
+        existing.committed_tile_ready = false;
+        return true; // Keep optimistic live overlay visible until tile buffer swaps cleanly
+    }
+    false
+}
+

@@ -43,9 +43,11 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -152,8 +154,14 @@ fun TimelineBar(
     activeSymbolTrackIndex: Int = 0,
     onSelectSymbolTrack: ((Int) -> Unit)? = null,
     onMoveSymbolStart: ((String, Int) -> Unit)? = null,
+    onionSkinSettings: com.example.model.OnionSkinSettings = com.example.model.OnionSkinSettings(),
+    onToggleOnionLampMode: (() -> Unit)? = null,
+    onResetOnionGhostTransforms: (() -> Unit)? = null,
+    onChangeOnionPrevNext: ((Int, Int) -> Unit)? = null,
+    onToggleOnionGradualOpacity: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val strings = com.example.model.LocalAppStrings.current
     val scrollState = rememberScrollState()
     val tracksVerticalScrollState = rememberScrollState()
     val density = LocalDensity.current
@@ -394,7 +402,7 @@ fun TimelineBar(
                 }
             }
 
-            // Inline live Onion Skin Opacity slider tray for Mobile
+            // Inline live Onion Skin Opacity, Lamp Mode (Out-of-Pegs), Prev/Next & Gradual controls
             AnimatedVisibility(visible = onionSkinEnabled && showOnionOpacityTray && onChangeOnionSkinOpacity != null) {
                 Surface(
                     modifier = Modifier
@@ -406,46 +414,162 @@ fun TimelineBar(
                     shape = RoundedCornerShape(10.dp),
                     shadowElevation = 4.dp
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(
-                            text = "Opac. Cebola",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = NeonPink
-                        )
-                        Slider(
-                            value = onionSkinOpacity.coerceIn(0.05f, 1.0f),
-                            onValueChange = { onChangeOnionSkinOpacity?.invoke(it) },
-                            valueRange = 0.05f..1.0f,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(22.dp)
-                                .testTag("mobile_onion_opacity_slider"),
-                            colors = SliderDefaults.colors(
-                                thumbColor = NeonPink,
-                                activeTrackColor = NeonPink
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Opac. Cebola",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = NeonPink
                             )
-                        )
-                        Text(
-                            text = "${(onionSkinOpacity.coerceIn(0.05f, 1.0f) * 100).roundToInt()}%",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = NeonPink
-                        )
-                        Icon(
-                            Icons.Default.Close,
-                            contentDescription = "Fechar opacidade onion skin",
-                            tint = textColor.copy(alpha = 0.65f),
+                            Slider(
+                                value = onionSkinOpacity.coerceIn(0.05f, 1.0f),
+                                onValueChange = { onChangeOnionSkinOpacity?.invoke(it) },
+                                valueRange = 0.05f..1.0f,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(22.dp)
+                                    .testTag("mobile_onion_opacity_slider"),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = NeonPink,
+                                    activeTrackColor = NeonPink
+                                )
+                            )
+                            Text(
+                                text = "${(onionSkinOpacity.coerceIn(0.05f, 1.0f) * 100).roundToInt()}%",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = NeonPink
+                            )
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Fechar opacidade onion skin",
+                                tint = textColor.copy(alpha = 0.65f),
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clickable { showOnionOpacityTray = false }
+                            )
+                        }
+
+                        Row(
                             modifier = Modifier
-                                .size(16.dp)
-                                .clickable { showOnionOpacityTray = false }
-                        )
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (onToggleOnionLampMode != null) {
+                                val lampActive = onionSkinSettings.isLampModeEnabled
+                                Surface(
+                                    modifier = Modifier
+                                        .height(26.dp)
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .clickable { onToggleOnionLampMode() }
+                                        .testTag("mobile_onion_lamp_btn"),
+                                    color = if (lampActive) accentColor.copy(alpha = 0.25f) else panelColor,
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, if (lampActive) accentColor else subtleBorder)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(Icons.Default.Lightbulb, contentDescription = null, tint = if (lampActive) accentColor else textColor, modifier = Modifier.size(13.dp))
+                                        Text(strings.onionLampModeLabel, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = if (lampActive) accentColor else textColor)
+                                    }
+                                }
+                            }
+
+                            if (onionSkinSettings.ghostOffsets.isNotEmpty() && onResetOnionGhostTransforms != null) {
+                                Surface(
+                                    modifier = Modifier
+                                        .height(26.dp)
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .clickable { onResetOnionGhostTransforms() }
+                                        .testTag("mobile_onion_reset_shift_btn"),
+                                    color = panelColor,
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, subtleBorder)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(Icons.Default.RestartAlt, contentDescription = null, tint = textColor, modifier = Modifier.size(12.dp))
+                                        Text(strings.onionLampResetLabel, fontSize = 9.5.sp, color = textColor)
+                                    }
+                                }
+                            }
+
+                            if (onChangeOnionPrevNext != null) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(panelColor)
+                                        .border(1.dp, subtleBorder, RoundedCornerShape(7.dp))
+                                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                                ) {
+                                    Text("${strings.onionPrevFramesLabel}:", fontSize = 9.sp, color = NeonPink)
+                                    Text("-", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = textColor, modifier = Modifier.clickable {
+                                        onChangeOnionPrevNext((onionSkinSettings.prevFramesCount - 1).coerceIn(0, 5), onionSkinSettings.nextFramesCount)
+                                    }.padding(horizontal = 3.dp))
+                                    Text("${onionSkinSettings.prevFramesCount}", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = textColor)
+                                    Text("+", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = textColor, modifier = Modifier.clickable {
+                                        onChangeOnionPrevNext((onionSkinSettings.prevFramesCount + 1).coerceIn(0, 5), onionSkinSettings.nextFramesCount)
+                                    }.padding(horizontal = 3.dp))
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(panelColor)
+                                        .border(1.dp, subtleBorder, RoundedCornerShape(7.dp))
+                                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                                ) {
+                                    Text("${strings.onionNextFramesLabel}:", fontSize = 9.sp, color = accentColor)
+                                    Text("-", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = textColor, modifier = Modifier.clickable {
+                                        onChangeOnionPrevNext(onionSkinSettings.prevFramesCount, (onionSkinSettings.nextFramesCount - 1).coerceIn(0, 5))
+                                    }.padding(horizontal = 3.dp))
+                                    Text("${onionSkinSettings.nextFramesCount}", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = textColor)
+                                    Text("+", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = textColor, modifier = Modifier.clickable {
+                                        onChangeOnionPrevNext(onionSkinSettings.prevFramesCount, (onionSkinSettings.nextFramesCount + 1).coerceIn(0, 5))
+                                    }.padding(horizontal = 3.dp))
+                                }
+                            }
+
+                            if (onToggleOnionGradualOpacity != null) {
+                                val grad = onionSkinSettings.gradualOpacity
+                                Surface(
+                                    modifier = Modifier
+                                        .height(26.dp)
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .clickable { onToggleOnionGradualOpacity() },
+                                    color = panelColor,
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, subtleBorder)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 7.dp)) {
+                                        Text(
+                                            text = if (grad) strings.onionGradualOpacityLabel else strings.onionIndividualOpacityLabel,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = accentColor
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

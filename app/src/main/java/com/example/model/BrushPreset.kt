@@ -60,7 +60,11 @@ data class BrushDynamicParams(
     val secondaryShapeKind: String = "circle", // "circle", "rect", "gauss", "predefined"
     val secondaryTipStampBase64: String? = null,
     val dualShapeScale: Float = 0.68f,         // 0.2..1.5
-    val dualShapeBlendMode: String = "combine" // "combine", "mask"
+    val dualShapeBlendMode: String = "combine", // "combine", "mask"
+    // Peaches painterly color jitter (per-dab HSV jitter + paper grain)
+    val hueJitter: Float = 0.0f,               // 0.0..1.0
+    val satJitter: Float = 0.0f,               // 0.0..1.0
+    val valJitter: Float = 0.0f                // 0.0..1.0
 ) {
     fun hasCustomKritaShapeOrTip(): Boolean {
         return !tipStampBase64.isNullOrBlank() ||
@@ -75,6 +79,9 @@ data class BrushDynamicParams(
             dualColorEnabled ||
             innerDotsEnabled ||
             dualShapeEnabled ||
+            hueJitter > 0.01f ||
+            satJitter > 0.01f ||
+            valJitter > 0.01f ||
             !secondaryTipStampBase64.isNullOrBlank()
     }
 
@@ -116,6 +123,9 @@ data class BrushDynamicParams(
             put("dsSc", dualShapeScale.toDouble())
             if (dualShapeBlendMode != "combine") put("dsMod", dualShapeBlendMode)
         }
+        if (hueJitter > 0.005f) put("hj", hueJitter.toDouble())
+        if (satJitter > 0.005f) put("sj", satJitter.toDouble())
+        if (valJitter > 0.005f) put("vj", valJitter.toDouble())
     }.toString()
 
     companion object {
@@ -164,7 +174,10 @@ data class BrushDynamicParams(
                         obj.optString("dsTip", "").ifBlank { null }
                     } else null,
                     dualShapeScale = obj.optDouble("dsSc", 0.68).toFloat().coerceIn(0.2f, 1.5f),
-                    dualShapeBlendMode = obj.optString("dsMod", "combine").ifBlank { "combine" }
+                    dualShapeBlendMode = obj.optString("dsMod", "combine").ifBlank { "combine" },
+                    hueJitter = obj.optDouble("hj", 0.0).toFloat().coerceIn(0f, 1f),
+                    satJitter = obj.optDouble("sj", 0.0).toFloat().coerceIn(0f, 1f),
+                    valJitter = obj.optDouble("vj", 0.0).toFloat().coerceIn(0f, 1f)
                 )
             } catch (_: Exception) {
                 null
@@ -174,7 +187,7 @@ data class BrushDynamicParams(
 }
 
 /**
- * 12 Most-Used Krita Brush Presets (native) + support for .kpp / .bundle imported presets.
+ * 12 Most-Used Krita Brush Presets (native) + Peaches Painterly presets + support for .kpp / .bundle imported presets.
  */
 data class BrushPreset(
     val id: Int,
@@ -190,7 +203,9 @@ data class BrushPreset(
     val dynamicParams: BrushDynamicParams = BrushDynamicParams(engineKind = engineKind),
     val isImportedKrita: Boolean = false,
     val kritaPaintOpId: String = "paintbrush",
-    val iconBase64: String? = null
+    val iconBase64: String? = null,
+    val isBundleBrush: Boolean = false,
+    val bundleName: String = ""
 ) {
     companion object {
         val ALL_12_PRESETS = listOf(
@@ -425,9 +440,63 @@ data class BrushPreset(
             )
         )
 
+        val PEACHES_PAINTERLY_PRESETS = listOf(
+            BrushPreset(
+                id = 13,
+                namePt = "p) Peaches Color Jitter",
+                shortLabel = "Peaches Jitter",
+                defaultSize = 24f,
+                defaultOpacity = 0.88f,
+                toolType = ToolType.BRUSH,
+                textureNamePt = "Peaches Painterly (HSV Jitter + Grão)",
+                textureSymbol = "✿",
+                descriptionPt = "Pincel estilo Peaches com variação orgânica de matiz/saturação e textura pictórica.",
+                engineKind = KritaBrushEngineKind.PIXEL_ROUND_SIZE,
+                dynamicParams = BrushDynamicParams(
+                    engineKind = KritaBrushEngineKind.PIXEL_ROUND_SIZE,
+                    hardness = 0.72f,
+                    spacing = 0.14f,
+                    flow = 0.88f,
+                    grainAmount = 0.52f,
+                    aspectRatio = 0.68f,
+                    followStrokeAngle = true,
+                    angularJitter = 0.18f,
+                    hueJitter = 0.08f,
+                    satJitter = 0.18f,
+                    valJitter = 0.16f
+                )
+            ),
+            BrushPreset(
+                id = 14,
+                namePt = "p) Peaches Texture Grain",
+                shortLabel = "Peaches Grain",
+                defaultSize = 20f,
+                defaultOpacity = 0.84f,
+                toolType = ToolType.BRUSH,
+                textureNamePt = "Peaches Textura Papel (Grão Suave)",
+                textureSymbol = "▒",
+                descriptionPt = "Pincel texturizado estilo Peaches para blocos orgânicos e folhagens pictóricas.",
+                engineKind = KritaBrushEngineKind.CHALK_GRAINY,
+                dynamicParams = BrushDynamicParams(
+                    engineKind = KritaBrushEngineKind.CHALK_GRAINY,
+                    hardness = 0.65f,
+                    spacing = 0.12f,
+                    flow = 0.82f,
+                    grainAmount = 0.68f,
+                    scatter = 0.22f,
+                    angularJitter = 0.35f,
+                    hueJitter = 0.05f,
+                    satJitter = 0.12f,
+                    valJitter = 0.18f
+                )
+            )
+        )
+
+        val ALL_NATIVE_PRESETS = ALL_12_PRESETS + PEACHES_PAINTERLY_PRESETS
+
         fun findById(id: Int, importedBrushes: List<BrushPreset> = emptyList()): BrushPreset {
             return importedBrushes.firstOrNull { it.id == id }
-                ?: ALL_12_PRESETS.firstOrNull { it.id == id }
+                ?: ALL_NATIVE_PRESETS.firstOrNull { it.id == id }
                 ?: ALL_12_PRESETS.first()
         }
 
@@ -442,7 +511,7 @@ data class BrushPreset(
         }
 
         fun getFactoryNativePresetById(id: Int): BrushPreset? {
-            return ALL_12_PRESETS.firstOrNull { it.id == id }
+            return ALL_NATIVE_PRESETS.firstOrNull { it.id == id }
         }
     }
 }

@@ -118,7 +118,17 @@ data class DrawingStroke(
     val minX: Float = Float.MAX_VALUE,
     val minY: Float = Float.MAX_VALUE,
     val maxX: Float = -Float.MAX_VALUE,
-    val maxY: Float = -Float.MAX_VALUE
+    val maxY: Float = -Float.MAX_VALUE,
+    val bucketOpacity: Float = 1.0f,
+    val bucketFillModeName: String = "SOLID",
+    val bucketGradientTypeName: String = "LINEAR",
+    val bucketGradientAngleDeg: Float = 0f,
+    val bucketGradientStopsJson: String? = null,
+    val bucketTextureUri: String? = null,
+    val bucketTextureScale: Float = 1.0f,
+    val bucketTextureRotationDeg: Float = 0f,
+    val bucketMeshGridDensity: Int = 0,
+    val bucketMeshControlPoints: List<StrokePoint>? = null
 ) {
     /**
      * Fast AABB intersection check for viewport chunk culling.
@@ -188,6 +198,28 @@ enum class BucketReferenceMode(val labelPt: String) {
     SELECTED_LAYERS("Camadas selecionadas")
 }
 
+enum class BucketFillMode {
+    SOLID,
+    GRADIENT,
+    TEXTURE
+}
+
+enum class BucketGradientType {
+    LINEAR,
+    RADIAL
+}
+
+data class BucketGradientPreset(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String = "Degradê",
+    val type: BucketGradientType = BucketGradientType.LINEAR,
+    val angleDeg: Float = 0f,
+    val stops: List<GradientColorStop> = listOf(
+        GradientColorStop(0f, 0xFF00D2FFL),
+        GradientColorStop(1f, 0xFFFF3366L)
+    )
+)
+
 data class BucketFillConfig(
     val expandPixels: Int = 1,
     val tolerance: Int = 36,
@@ -195,7 +227,22 @@ data class BucketFillConfig(
     val paintUnderneathLineArt: Boolean = false,
     val referenceMode: BucketReferenceMode = BucketReferenceMode.ALL_LAYERS,
     val selectedReferenceLayerIds: Set<String> = emptySet(),
-    val activeBucketTargetLayerId: String? = null
+    val activeBucketTargetLayerId: String? = null,
+    val fillOpacity: Float = 1.0f,
+    val fillMode: BucketFillMode = BucketFillMode.SOLID,
+    val gradientType: BucketGradientType = BucketGradientType.LINEAR,
+    val gradientAngleDeg: Float = 0f,
+    val gradientStops: List<GradientColorStop> = listOf(
+        GradientColorStop(0f, 0xFF00D2FFL, "stop_0"),
+        GradientColorStop(1f, 0xFFFF3366L, "stop_1")
+    ),
+    val savedGradientPresets: List<BucketGradientPreset> = emptyList(),
+    val texturePatternUri: String? = null,
+    val textureScale: Float = 1.0f,
+    val textureRotationDeg: Float = 0f,
+    val isTextureMeshEditActive: Boolean = false,
+    val meshGridDensity: Int = 3,
+    val meshControlPoints: List<StrokePoint> = emptyList()
 )
 
 data class Frame(
@@ -241,13 +288,25 @@ data class ProjectResolution(
     }
 }
 
+data class OnionGhostTransform(
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0f,
+    val rotationDeg: Float = 0f,
+    val scale: Float = 1.0f
+)
+
 data class OnionSkinSettings(
     val isEnabled: Boolean = true,
     val prevFramesCount: Int = 2,
     val nextFramesCount: Int = 1,
     val opacity: Float = 0.35f,
     val prevColor: Long = 0xFFFF3366, // Neon red/pink for past frames
-    val nextColor: Long = 0xFF00D2FF  // Neon cyan for future frames
+    val nextColor: Long = 0xFF00D2FF, // Neon cyan for future frames
+    val gradualOpacity: Boolean = true,
+    val prevIndividualOpacities: List<Float> = listOf(0.45f, 0.28f, 0.18f, 0.12f, 0.08f),
+    val nextIndividualOpacities: List<Float> = listOf(0.40f, 0.25f, 0.15f, 0.10f, 0.06f),
+    val isLampModeEnabled: Boolean = false,
+    val ghostOffsets: Map<Int, OnionGhostTransform> = emptyMap()
 )
 
 data class ReferenceImageState(
@@ -327,6 +386,13 @@ data class CanvasBackgroundSettings(
 enum class TimelineSymbolType(val labelPt: String) {
     COMMON("Símbolo Comum"),
     EFFECTS("Símbolo com Efeitos")
+}
+
+enum class SymbolTransformToolMode {
+    NONE,
+    MOVE,
+    ROTATE,
+    SCALE
 }
 
 enum class SymbolBehavior(val labelPt: String) {

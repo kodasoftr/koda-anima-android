@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Category
@@ -21,6 +22,7 @@ import androidx.compose.material.icons.filled.Circle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CropSquare
 import androidx.compose.material.icons.filled.HorizontalRule
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -28,6 +30,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -35,13 +38,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.BrushPreset
 import com.example.model.KodanimaTheme
+import com.example.model.LocalAppStrings
 import com.example.model.ToolType
 import com.example.ui.theme.NeonPink
 
@@ -55,7 +61,7 @@ fun BrushPresetsBar(
     activePreset: BrushPreset,
     onSelectPreset: (BrushPreset) -> Unit,
     theme: KodanimaTheme,
-    nativeBrushes: List<BrushPreset> = BrushPreset.ALL_12_PRESETS,
+    nativeBrushes: List<BrushPreset> = BrushPreset.ALL_NATIVE_PRESETS,
     importedBrushes: List<BrushPreset> = emptyList(),
     onRequestImportKrita: (() -> Unit)? = null,
     onDeleteImportedBrush: ((Int) -> Unit)? = null,
@@ -65,7 +71,11 @@ fun BrushPresetsBar(
     modifier: Modifier = Modifier,
     isCompact: Boolean = false
 ) {
-    var showImportedBar by remember { mutableStateOf(false) }
+    val strings = LocalAppStrings.current
+    // 0 = Native, 1 = Imported (.kpp), 2 = Bundles (.bundle)
+    var activeTab by remember { mutableIntStateOf(0) }
+    var isSearchOpen by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
     var showReadyShapesMenu by remember { mutableStateOf(false) }
 
     val accentColor = Color(theme.accent)
@@ -73,7 +83,26 @@ fun BrushPresetsBar(
     val onAccentColor = if (theme.isLight) Color.White else Color(theme.bg)
     val panelColor = Color(theme.panel)
     val textColor = Color(theme.text)
-    val displayList = if (showImportedBar) importedBrushes else nativeBrushes
+    val kppBrushes = remember(importedBrushes) {
+        importedBrushes.filter { !it.isBundleBrush && it.bundleName.isBlank() }
+    }
+    val bundleBrushes = remember(importedBrushes) {
+        importedBrushes.filter { it.isBundleBrush || it.bundleName.isNotBlank() }
+    }
+    val baseDisplayList = when (activeTab) {
+        1 -> kppBrushes
+        2 -> bundleBrushes
+        else -> nativeBrushes
+    }
+    val displayList = remember(baseDisplayList, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) baseDisplayList else baseDisplayList.filter {
+            it.namePt.contains(q, ignoreCase = true) ||
+                it.shortLabel.contains(q, ignoreCase = true) ||
+                it.textureNamePt.contains(q, ignoreCase = true) ||
+                it.bundleName.contains(q, ignoreCase = true)
+        }
+    }
 
     val readyShapeTools = listOf(
         Triple(ToolType.LINE, Icons.Default.HorizontalRule, "Linha"),
@@ -102,7 +131,7 @@ fun BrushPresetsBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                if (showImportedBar && onRequestImportKrita != null) {
+                if (activeTab != 0 && onRequestImportKrita != null) {
                     Surface(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
@@ -176,9 +205,9 @@ fun BrushPresetsBar(
                     }
                 }
 
-                if (showImportedBar && displayList.isEmpty()) {
+                if (activeTab != 0 && displayList.isEmpty()) {
                     Text(
-                        text = "Nenhum brush do Krita importado (.kpp / .bundle)",
+                        text = if (activeTab == 2) "Nenhum pacote (.bundle) importado" else "Nenhum brush do Krita importado (.kpp)",
                         fontSize = 10.sp,
                         color = textColor.copy(alpha = 0.65f),
                         modifier = Modifier.padding(horizontal = 8.dp)
@@ -236,7 +265,7 @@ fun BrushPresetsBar(
                                     .height(if (isCompact) 10.dp else 13.dp)
                             )
 
-                            if (showImportedBar && preset.isImportedKrita && onDeleteImportedBrush != null) {
+                            if (activeTab != 0 && preset.isImportedKrita && onDeleteImportedBrush != null) {
                                 Icon(
                                     imageVector = Icons.Default.Close,
                                     contentDescription = "Remover Brush",
@@ -251,16 +280,71 @@ fun BrushPresetsBar(
                 }
             }
 
-            // 3-Overlapping-Wheels button at the end of the horizontal bar -> switches Native Krita <-> Imported Krita
+            if (isSearchOpen) {
+                Row(
+                    modifier = Modifier
+                        .width(120.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(textColor.copy(alpha = 0.08f))
+                        .border(1.dp, accentColor.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (searchQuery.isEmpty()) {
+                            Text(strings.searchBrushesHint, fontSize = 9.5.sp, color = textColor.copy(alpha = 0.45f), maxLines = 1)
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = textColor, fontSize = 10.sp),
+                            cursorBrush = SolidColor(accentColor),
+                            modifier = Modifier.testTag("brush_bar_search_input")
+                        )
+                    }
+                    if (searchQuery.isNotEmpty()) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Limpar",
+                            tint = textColor.copy(alpha = 0.7f),
+                            modifier = Modifier.size(12.dp).clickable { searchQuery = "" }
+                        )
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(if (isCompact) 24.dp else 28.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (isSearchOpen) accentColor.copy(alpha = 0.22f) else textColor.copy(alpha = 0.08f))
+                    .clickable {
+                        isSearchOpen = !isSearchOpen
+                        if (!isSearchOpen) searchQuery = ""
+                    }
+                    .testTag("brush_bar_search_btn"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.Search, contentDescription = strings.searchBrushesHint, tint = if (isSearchOpen) accentColor else textColor, modifier = Modifier.size(14.dp))
+            }
+
+            // 3-Overlapping-Wheels button -> cycles Nativos (14) <-> Importados (.kpp) <-> Pacotes (.bundle)
+            val nextTabLabel = when (activeTab) {
+                0 -> "${strings.brushesNativeTab} (${nativeBrushes.size})"
+                1 -> "${strings.brushesKppTab} (${kppBrushes.size})"
+                else -> "${strings.brushesBundlesTab} (${bundleBrushes.size})"
+            }
+            val isImportedActive = activeTab != 0
             Surface(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
-                    .clickable { showImportedBar = !showImportedBar }
+                    .clickable { activeTab = (activeTab + 1) % 3 }
                     .testTag("brush_bar_three_wheels_button"),
-                color = if (showImportedBar) NeonPink.copy(alpha = 0.22f) else accentColor.copy(alpha = 0.14f),
+                color = if (isImportedActive) NeonPink.copy(alpha = 0.22f) else accentColor.copy(alpha = 0.14f),
                 border = androidx.compose.foundation.BorderStroke(
                     width = 1.dp,
-                    color = if (showImportedBar) NeonPink else accentColor.copy(alpha = 0.6f)
+                    color = if (isImportedActive) NeonPink else accentColor.copy(alpha = 0.6f)
                 )
             ) {
                 Row(
@@ -270,14 +354,14 @@ fun BrushPresetsBar(
                 ) {
                     ThreeWheelsIcon(
                         tint = textColor,
-                        accentColor = if (showImportedBar) NeonPink else accentColor,
+                        accentColor = if (isImportedActive) NeonPink else accentColor,
                         size = if (isCompact) 16.dp else 18.dp
                     )
                     Text(
-                        text = if (showImportedBar) "Krita (12)" else "Importados",
+                        text = nextTabLabel,
                         fontSize = if (isCompact) 9.sp else 10.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (showImportedBar) NeonPink else accentColor
+                        color = if (isImportedActive) NeonPink else accentColor
                     )
                 }
             }

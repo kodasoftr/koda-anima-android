@@ -208,6 +208,12 @@ private class CanvasBitmapCache {
     var stage3DSymbolBitmap: Bitmap? = null
     var stage3DSymbolKey: Any? = null
 
+    // Playback atomic double-buffer (eliminates tile-popping / blank-frame flicker during Play)
+    var playFrontBitmap: Bitmap? = null
+    var playBackBitmap: Bitmap? = null
+    var playBackCanvas: AndroidCanvas? = null
+    var playFrontKey: Int = -1
+
     // Quarantine queue for retired pooled bitmaps so DrawScope never touches recycled/mutated pixels mid-frame
     private val quarantinedBitmaps = ArrayList<Bitmap>(8)
 
@@ -325,6 +331,7 @@ private class CanvasBitmapCache {
             c.restore()
         }
         if (activeSelection.isActive && activeSelection.capturedStrokes.isNotEmpty()) {
+            val capSave = c.saveLayer(0f, 0f, dst.width.toFloat(), dst.height.toFloat(), null)
             c.save()
             c.concat(sessionVpMatScratch)
             c.translate(activeSelection.offsetX, activeSelection.offsetY)
@@ -338,6 +345,7 @@ private class CanvasBitmapCache {
                 KodanimaGraphicsEngine.drawStrokeToCanvas(cStroke, c, 1.0f, null, densityMult)
             }
             c.restore()
+            c.restoreToCount(capSave)
         }
         lastErasedPointIdx = 0
     }
@@ -408,11 +416,21 @@ private class CanvasBitmapCache {
         vpH = 0
     }
 
+    fun releasePlaybackBuffers() {
+        quarantine(playFrontBitmap)
+        playFrontBitmap = null
+        quarantine(playBackBitmap)
+        playBackBitmap = null
+        playBackCanvas = null
+        playFrontKey = -1
+    }
+
     fun releaseAll() {
         releaseViewportLayers()
         releaseStage3D()
         releaseCanvas3DBg()
         releaseOffCanvas3D()
+        releasePlaybackBuffers()
         drainQuarantine()
         cacheW = 0
         cacheH = 0
@@ -510,6 +528,22 @@ private class CanvasOverlayScratch {
         color = AndroidColor.CYAN
         style = AndroidPaint.Style.STROKE
         pathEffect = DashPathEffect(floatArrayOf(12f, 6f), 0f)
+    }
+    val selUnderPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.argb(185, 16, 20, 30)
+        style = AndroidPaint.Style.STROKE
+    }
+    val meshLinePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.argb(215, 0, 229, 255)
+        style = AndroidPaint.Style.STROKE
+    }
+    val meshHandleFillPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.WHITE
+        style = AndroidPaint.Style.FILL
+    }
+    val meshHandleStrokePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.rgb(0, 188, 212)
+        style = AndroidPaint.Style.STROKE
     }
     val boxPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
         color = AndroidColor.WHITE
@@ -814,6 +848,14 @@ fun CanvasView(
     onEnterSymbolEdit: ((String) -> Unit)? = null,
     onTransformSymbolInstance: ((instanceId: String, dx: Float, dy: Float, scaleX: Float?, scaleY: Float?, dRotZ: Float) -> Unit)? = null,
     onShowContextMenuAt: ((Offset) -> Unit)? = null,
+    coopPendingCommitStrokes: List<com.example.model.RemoteLiveStroke> = emptyList(),
+    onAcknowledgeCoopCommits: ((Set<String>) -> Unit)? = null,
+    onClearSelection: (() -> Unit)? = null,
+    symbolTransformToolMode: com.example.model.SymbolTransformToolMode = com.example.model.SymbolTransformToolMode.MOVE,
+    onionSkinSettings: OnionSkinSettings = project.onionSkin,
+    onUpdateOnionGhostTransform: ((stepKey: Int, dx: Float, dy: Float, dRotDeg: Float, scaleFactor: Float) -> Unit)? = null,
+    bucketConfig: com.example.model.BucketFillConfig = com.example.model.BucketFillConfig(),
+    onUpdateTextureMeshControlPoint: ((index: Int, normX: Float, normY: Float) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val currentPoints = remember { mutableStateListOf<StrokePoint>() }
@@ -851,6 +893,11 @@ fun CanvasView(
     var lastSymbolDragProj by remember { mutableStateOf(Offset.Zero) }
     var lastSymbolTapTimeMs by remember { mutableLongStateOf(0L) }
     var lastSymbolTapId by remember { mutableStateOf<String?>(null) }
+
+    // Texture Mesh Warp drag + Onion Lamp (Out-of-Pegs) ghost drag state
+    var activeMeshDragIdx by remember { mutableIntStateOf(-1) }
+    var isDraggingOnionLampGhost by remember { mutableStateOf(false) }
+    var lastOnionLampDragProj by remember { mutableStateOf(Offset.Zero) }
 
     LaunchedEffect(currentFrameIndex) {
         if (onClearBezierNodes == null) {
@@ -1432,14 +1479,14 @@ fun CanvasView(
         val onionSlicesData = remember(
             currentTimelineTick,
             onionSkinEnabled,
-            project.onionSkin,
+            onionSkinSettings,
             project.frames,
             project.resolution,
             densityMult
         ) {
-            val prevCount = project.onionSkin.prevFramesCount
-            val nextCount = project.onionSkin.nextFramesCount
-            val enabled = onionSkinEnabled && project.onionSkin.isEnabled
+            val prevCount = onionSkinSettings.prevFramesCount
+            val nextCount = onionSkinSettings.nextFramesCount
+            val enabled = onionSkinEnabled && onionSkinSettings.isEnabled
             val prevList = if (enabled && prevCount > 0) {
                 (prevCount downTo 1).map { step ->
                     TimelineTrackEngine.resolveOnionSkinLayersAtTick(project, currentTimelineTick, -step)
@@ -1450,10 +1497,10 @@ fun CanvasView(
                     TimelineTrackEngine.resolveOnionSkinLayersAtTick(project, currentTimelineTick, step)
                 }
             } else emptyList()
-            val oHash = listOf(currentTimelineTick, enabled, project.onionSkin, prevList, nextList, project.resolution.width, project.resolution.height, densityMult).hashCode()
+            val oHash = listOf(currentTimelineTick, enabled, onionSkinSettings, prevList, nextList, project.resolution.width, project.resolution.height, densityMult).hashCode()
             TileSliceSpec.OnionSlice(
                 contentHash = oHash,
-                settings = project.onionSkin.copy(isEnabled = enabled),
+                settings = onionSkinSettings.copy(isEnabled = enabled),
                 prevLayers = prevList,
                 nextLayers = nextList,
                 projWidth = project.resolution.width,
@@ -1586,6 +1633,29 @@ fun CanvasView(
                         if (curPlan != null && tileEngine.hasAllVisibleTilesForSlice(curPlan, activeSpec)) {
                             optimisticActiveFallbackRef.set(null)
                         }
+                    }
+                }
+            }
+            if (coopPendingCommitStrokes.isNotEmpty() && !isDrawingActive) {
+                val curPlan = latestTilePlanRef.get()
+                if (curPlan != null) {
+                    val readyIds = coopPendingCommitStrokes.asSequence()
+                        .filter { pending ->
+                            if (pending.frameIndex != currentFrameIndex) true
+                            else {
+                                val targetSlice = when {
+                                    pending.layerIndex == activeLayerIndex && !pending.isLocalLayer && !activeTargetIsFrameLocalLayer -> activeSpec
+                                    pending.layerIndex < activeLayerIndex && belowSpec.layers.isNotEmpty() -> belowSpec
+                                    aboveSimpleSpec != null -> aboveSimpleSpec
+                                    else -> activeSpec
+                                }
+                                tileEngine.hasAllVisibleTilesForSlice(curPlan, targetSlice)
+                            }
+                        }
+                        .map { it.stroke.id }
+                        .toSet()
+                    if (readyIds.isNotEmpty()) {
+                        onAcknowledgeCoopCommits?.invoke(readyIds)
                     }
                 }
             }
@@ -1988,6 +2058,12 @@ fun CanvasView(
         val curOnEnterSymbolEdit by rememberUpdatedState(onEnterSymbolEdit)
         val curOnTransformSymbol by rememberUpdatedState(onTransformSymbolInstance)
         val curOnShowContextMenu by rememberUpdatedState(onShowContextMenuAt)
+        val curOnClearSelection by rememberUpdatedState(onClearSelection)
+        val curSymbolToolMode by rememberUpdatedState(symbolTransformToolMode)
+        val curOnionSkinSettings by rememberUpdatedState(onionSkinSettings)
+        val curOnUpdateOnionGhost by rememberUpdatedState(onUpdateOnionGhostTransform)
+        val curBucketConfig by rememberUpdatedState(bucketConfig)
+        val curOnUpdateMeshPoint by rememberUpdatedState(onUpdateTextureMeshControlPoint)
 
         fun applyTabletInversion(rawX: Float, rawY: Float): Offset {
             val tab = curTabletSettings
@@ -2456,6 +2532,8 @@ fun CanvasView(
                                 didTransformMove = false
                                 isDrawingActive = false
                                 isMovingSelection = false
+                                activeMeshDragIdx = -1
+                                isDraggingOnionLampGhost = false
                                 isDraggingCameraTool = false
                                 isCameraCanvasPanning = false
                                 isOrbiting3D = false
@@ -2724,7 +2802,11 @@ fun CanvasView(
                                         if (curIsSymbolTransformMode) {
                                             curOnSelectSymbol?.invoke(hitSym.id)
                                             isTransformingSymbol = true
-                                            symbolTransformHandle = 0
+                                            symbolTransformHandle = when (curSymbolToolMode) {
+                                                com.example.model.SymbolTransformToolMode.ROTATE -> 5
+                                                com.example.model.SymbolTransformToolMode.SCALE -> 3
+                                                else -> 0
+                                            }
                                             activeSymbolTransformId = hitSym.id
                                             lastSymbolDragProj = projPt
                                             return@pointerInteropFilter true
@@ -2732,7 +2814,11 @@ fun CanvasView(
                                     } else if (curIsSymbolTransformMode && selSym != null) {
                                         // In Symbol Move/Transform mode, NEVER fall through to pencil drawing!
                                         isTransformingSymbol = true
-                                        symbolTransformHandle = 0
+                                        symbolTransformHandle = when (curSymbolToolMode) {
+                                            com.example.model.SymbolTransformToolMode.ROTATE -> 5
+                                            com.example.model.SymbolTransformToolMode.SCALE -> 3
+                                            else -> 0
+                                        }
                                         activeSymbolTransformId = selSym.id
                                         lastSymbolDragProj = projPt
                                         return@pointerInteropFilter true
@@ -2740,6 +2826,37 @@ fun CanvasView(
                                 }
                                 if (curIsSymbolTransformMode) {
                                     // Dedicated symbol move mode blocks accidental strokes even if playhead isn't on span
+                                    return@pointerInteropFilter true
+                                }
+
+                                // Interactive Texture Mesh Warp control-point dragging
+                                if (curBucketConfig.isTextureMeshEditActive && curBucketConfig.meshControlPoints.isNotEmpty()) {
+                                    val meshHitR = (32f * density.density * screenToProjScaleX / liveTf.zoom.coerceAtLeast(0.05f)).coerceAtLeast(22f)
+                                    val meshHitRSq = meshHitR * meshHitR
+                                    var bestIdx = -1
+                                    var bestDistSq = Float.MAX_VALUE
+                                    curBucketConfig.meshControlPoints.forEachIndexed { idx, pt ->
+                                        val px = pt.x * projWidth
+                                        val py = pt.y * projHeight
+                                        val dSq = (projPt.x - px) * (projPt.x - px) + (projPt.y - py) * (projPt.y - py)
+                                        if (dSq <= meshHitRSq && dSq < bestDistSq) {
+                                            bestDistSq = dSq
+                                            bestIdx = idx
+                                        }
+                                    }
+                                    if (bestIdx >= 0) {
+                                        activeMeshDragIdx = bestIdx
+                                    }
+                                    return@pointerInteropFilter true
+                                }
+
+                                // Lightbulb Out-of-Pegs Onion Skin 1-finger ghost shift
+                                if (onionSkinEnabled && curOnionSkinSettings.isLampModeEnabled &&
+                                    (curOnionSkinSettings.prevFramesCount > 0 || curOnionSkinSettings.nextFramesCount > 0) &&
+                                    curOnUpdateOnionGhost != null
+                                ) {
+                                    isDraggingOnionLampGhost = true
+                                    lastOnionLampDragProj = projPt
                                     return@pointerInteropFilter true
                                 }
 
@@ -2800,6 +2917,8 @@ fun CanvasView(
                                         isMovingSelection = true
                                         lastSelTouchPos = projPt
                                         return@pointerInteropFilter true
+                                    } else {
+                                        curOnClearSelection?.invoke()
                                     }
                                 }
 
@@ -3200,6 +3319,23 @@ fun CanvasView(
                                     return@pointerInteropFilter true
                                 }
 
+                                if (activeMeshDragIdx >= 0 && curOnUpdateMeshPoint != null) {
+                                    val nx = (projPt.x / projWidth.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                    val ny = (projPt.y / projHeight.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                    curOnUpdateMeshPoint!!.invoke(activeMeshDragIdx, nx, ny)
+                                    activeStrokeVersion++
+                                    return@pointerInteropFilter true
+                                }
+
+                                if (isDraggingOnionLampGhost && curOnUpdateOnionGhost != null) {
+                                    val dx = projPt.x - lastOnionLampDragProj.x
+                                    val dy = projPt.y - lastOnionLampDragProj.y
+                                    curOnUpdateOnionGhost!!.invoke(-1, dx, dy, 0f, 1f)
+                                    lastOnionLampDragProj = projPt
+                                    activeStrokeVersion++
+                                    return@pointerInteropFilter true
+                                }
+
                                 if (isMovingSelection) {
                                     val dx = projPt.x - lastSelTouchPos.x
                                     val dy = projPt.y - lastSelTouchPos.y
@@ -3360,6 +3496,14 @@ fun CanvasView(
                                 if (curSelectedTool == ToolType.BEZIER_PEN) {
                                     activeBezierDragIdx = -1
                                     activeBezierDragPart = 0
+                                    return@pointerInteropFilter true
+                                }
+                                if (activeMeshDragIdx >= 0) {
+                                    activeMeshDragIdx = -1
+                                    return@pointerInteropFilter true
+                                }
+                                if (isDraggingOnionLampGhost) {
+                                    isDraggingOnionLampGhost = false
                                     return@pointerInteropFilter true
                                 }
                                 if (isMovingSelection) {
@@ -3813,6 +3957,129 @@ fun CanvasView(
                         }
                     }
 
+                    // Playback atomic double-buffer (renders full frame + onion + symbols to offscreen front/back bitmaps)
+                    val usedPlaybackDoubleBuffer = isPlaying && !isCameraSideView3D && currFrame != null
+                    if (usedPlaybackDoubleBuffer) {
+                        val playKey = listOf(
+                            currentTimelineTick,
+                            currentFrameIndex,
+                            onionSlicesData.contentHash,
+                            combinedLayers.hashCode(),
+                            project.symbolInstances.hashCode(),
+                            movieClipElapsedTicks,
+                            cacheW,
+                            cacheH
+                        ).hashCode()
+                        if (cacheHolder.playFrontKey != playKey || cacheHolder.playFrontBitmap == null || cacheHolder.playFrontBitmap!!.isRecycled) {
+                            val backBmp = cacheHolder.acquireOrReuseViewport(null, AndroidColor.TRANSPARENT).let { _ ->
+                                val existingBack = cacheHolder.playBackBitmap
+                                if (existingBack != null && !existingBack.isRecycled && existingBack.width == cacheW && existingBack.height == cacheH) {
+                                    existingBack.eraseColor(AndroidColor.TRANSPARENT)
+                                    existingBack
+                                } else {
+                                    cacheHolder.quarantine(existingBack)
+                                    KodanimaBitmapPool.acquire(cacheW, cacheH, Bitmap.Config.ARGB_8888, AndroidColor.TRANSPARENT)
+                                }
+                            }
+                            cacheHolder.playBackBitmap = backBmp
+                            val playC = (cacheHolder.playBackCanvas ?: AndroidCanvas(backBmp)).also { it.setBitmap(backBmp) }
+                            cacheHolder.playBackCanvas = playC
+
+                            if (onionSlicesData.settings.isEnabled) {
+                                val prevOnion = onionSlicesData.prevLayers
+                                val nextOnion = onionSlicesData.nextLayers
+                                val oSet = onionSlicesData.settings
+                                for (i in prevOnion.indices) {
+                                    val stepDist = prevOnion.size - i
+                                    val shift = oSet.ghostOffsets[-stepDist] ?: oSet.ghostOffsets[-1]
+                                    val alphaMul = if (oSet.gradualOpacity) {
+                                        (oSet.opacity * (1f - i * 0.22f)).coerceIn(0.04f, 1f)
+                                    } else {
+                                        oSet.prevIndividualOpacities.getOrNull(stepDist - 1)?.coerceIn(0.02f, 1f) ?: oSet.opacity
+                                    }
+                                    playC.save()
+                                    if (shift != null) {
+                                        val scX = cacheW.toFloat() / projWidth.coerceAtLeast(1f)
+                                        val scY = cacheH.toFloat() / projHeight.coerceAtLeast(1f)
+                                        playC.translate(shift.offsetX * scX, shift.offsetY * scY)
+                                    }
+                                    val filter = android.graphics.PorterDuffColorFilter(oSet.prevColor.toInt(), PorterDuff.Mode.SRC_IN)
+                                    KodanimaGraphicsEngine.drawLayersStackToCanvas(
+                                        layers = prevOnion[i],
+                                        canvas = playC,
+                                        targetWidth = cacheW,
+                                        targetHeight = cacheH,
+                                        alphaMultiplier = alphaMul,
+                                        colorFilterOverride = filter,
+                                        densityMultiplier = densityMult,
+                                        allowOutOfBounds = false
+                                    )
+                                    playC.restore()
+                                }
+                                for (i in nextOnion.indices) {
+                                    val stepDist = i + 1
+                                    val shift = oSet.ghostOffsets[stepDist] ?: oSet.ghostOffsets[-1]
+                                    val alphaMul = if (oSet.gradualOpacity) {
+                                        (oSet.opacity * (1f - i * 0.22f)).coerceIn(0.04f, 1f)
+                                    } else {
+                                        oSet.nextIndividualOpacities.getOrNull(i)?.coerceIn(0.02f, 1f) ?: oSet.opacity
+                                    }
+                                    playC.save()
+                                    if (shift != null) {
+                                        val scX = cacheW.toFloat() / projWidth.coerceAtLeast(1f)
+                                        val scY = cacheH.toFloat() / projHeight.coerceAtLeast(1f)
+                                        playC.translate(shift.offsetX * scX, shift.offsetY * scY)
+                                    }
+                                    val filter = android.graphics.PorterDuffColorFilter(oSet.nextColor.toInt(), PorterDuff.Mode.SRC_IN)
+                                    KodanimaGraphicsEngine.drawLayersStackToCanvas(
+                                        layers = nextOnion[i],
+                                        canvas = playC,
+                                        targetWidth = cacheW,
+                                        targetHeight = cacheH,
+                                        alphaMultiplier = alphaMul,
+                                        colorFilterOverride = filter,
+                                        densityMultiplier = densityMult,
+                                        allowOutOfBounds = false
+                                    )
+                                    playC.restore()
+                                }
+                            }
+                            KodanimaGraphicsEngine.drawLayersStackToCanvas(
+                                layers = combinedLayers,
+                                canvas = playC,
+                                targetWidth = cacheW,
+                                targetHeight = cacheH,
+                                densityMultiplier = densityMult,
+                                allowOutOfBounds = false
+                            )
+                            if (project.symbolInstances.isNotEmpty()) {
+                                KodanimaGraphicsEngine.drawActiveSymbolsToCanvas(
+                                    project = project,
+                                    tickFloat = effectiveTickFloat,
+                                    canvas = playC,
+                                    targetWidth = cacheW,
+                                    targetHeight = cacheH,
+                                    allowOutOfBounds = false,
+                                    movieClipElapsedTicks = movieClipElapsedTicks
+                                )
+                            }
+                            val oldFront = cacheHolder.playFrontBitmap
+                            cacheHolder.playFrontBitmap = backBmp
+                            cacheHolder.playBackBitmap = oldFront
+                            cacheHolder.playFrontKey = playKey
+                        }
+                        val front = cacheHolder.playFrontBitmap
+                        if (front != null && !front.isRecycled) {
+                            nativeCanvas.save()
+                            nativeCanvas.concat(liveMat)
+                            overlayScratch.srcRect.set(0, 0, front.width, front.height)
+                            overlayScratch.dstRectF.set(0f, 0f, projWidth, projHeight)
+                            nativeCanvas.drawBitmap(front, overlayScratch.srcRect, overlayScratch.dstRectF, overlayScratch.bitmapPaint)
+                            nativeCanvas.restore()
+                        }
+                    }
+
+                    if (!usedPlaybackDoubleBuffer) {
                     if (livePlan != null) {
                         if (onionSlicesData.settings.isEnabled) {
                             tileEngine.drawSliceTiles(
@@ -4067,6 +4334,7 @@ fun CanvasView(
                             movieClipElapsedTicks = movieClipElapsedTicks
                         )
                     }
+                    } // end !usedPlaybackDoubleBuffer
 
                     if (layerStackSaveCount != -1) {
                         nativeCanvas.restoreToCount(layerStackSaveCount)
@@ -4097,9 +4365,10 @@ fun CanvasView(
                     val activeIsClip = activeLayerObj?.isClippingMask == true
                     val activeClipPlan = if (activeIsClip && clipBaseSpec != null) latestTilePlanRef.get() else null
 
-                    // Render captured strokes of an active selection BEFORE the live stroke
+                    // Render captured strokes of an active selection inside an isolated saveLayer so ERASER punches clean transparency
                     val hideCapturedForLiveEraser = isDrawingActive && selectedTool == ToolType.ERASER
                     if (activeSelection.isActive && activeSelection.capturedStrokes.isNotEmpty() && !hideCapturedForLiveEraser) {
+                        val capSave = nativeCanvas.saveLayer(0f, 0f, size.width, size.height, null)
                         nativeCanvas.save()
                         nativeCanvas.concat(liveMat)
                         nativeCanvas.translate(activeSelection.offsetX, activeSelection.offsetY)
@@ -4115,10 +4384,33 @@ fun CanvasView(
                             KodanimaGraphicsEngine.drawStrokeToCanvas(cStroke, nativeCanvas, 1.0f, null, densityMult)
                         }
                         nativeCanvas.restore()
+                        nativeCanvas.restoreToCount(capSave)
                     }
 
                     if (currentPoints.isNotEmpty()) {
-                        if (selectedTool == ToolType.ERASER) {
+                        if (selectedTool == ToolType.LASSO) {
+                            val phase = -(android.os.SystemClock.uptimeMillis() % 1000L) * 0.044f
+                            val invS = (canvasScaleX * safeZ).coerceAtLeast(0.05f)
+                            overlayScratch.selUnderPaint.strokeWidth = 2.6f / invS
+                            overlayScratch.selPaint.color = AndroidColor.CYAN
+                            overlayScratch.selPaint.strokeWidth = 1.9f / invS
+                            overlayScratch.selPaint.pathEffect = DashPathEffect(
+                                floatArrayOf(12f / invS, 7f / invS),
+                                phase / invS
+                            )
+                            overlayScratch.selPath.reset()
+                            val firstL = currentPoints[0]
+                            overlayScratch.selPath.moveTo(firstL.x, firstL.y)
+                            for (i in 1 until currentPoints.size) {
+                                val pt = currentPoints[i]
+                                overlayScratch.selPath.lineTo(pt.x, pt.y)
+                            }
+                            nativeCanvas.save()
+                            nativeCanvas.concat(liveMat)
+                            nativeCanvas.drawPath(overlayScratch.selPath, overlayScratch.selUnderPaint)
+                            nativeCanvas.drawPath(overlayScratch.selPath, overlayScratch.selPaint)
+                            nativeCanvas.restore()
+                        } else if (selectedTool == ToolType.ERASER) {
                             val lastPt = currentPoints[currentPoints.lastIndex]
                             val pts = floatArrayOf(lastPt.x, lastPt.y)
                             liveMat.mapPoints(pts)
@@ -4130,7 +4422,6 @@ fun CanvasView(
                             selectedTool != ToolType.LINE &&
                             selectedTool != ToolType.RECTANGLE &&
                             selectedTool != ToolType.CIRCLE &&
-                            selectedTool != ToolType.LASSO &&
                             selectedTool != ToolType.EYEDROPPER &&
                             brushPresetId != 3 &&
                             cacheHolder.activeStrokeBitmap != null &&
@@ -4211,8 +4502,8 @@ fun CanvasView(
                         }
                     }
 
-                    // Live in-progress remote collaborator strokes (zero-lag multiplayer feedback, unclipped)
-                    if (remoteLiveStrokes.isNotEmpty()) {
+                    // Live in-progress remote collaborator strokes + Co-op double-buffer pending commits (0-flicker!)
+                    if (remoteLiveStrokes.isNotEmpty() || coopPendingCommitStrokes.isNotEmpty()) {
                         nativeCanvas.save()
                         nativeCanvas.concat(liveMat)
                         remoteLiveStrokes.values.forEach { live ->
@@ -4229,6 +4520,20 @@ fun CanvasView(
                             ) {
                                 KodanimaGraphicsEngine.drawStrokeToCanvas(
                                     live.stroke,
+                                    nativeCanvas,
+                                    1.0f,
+                                    null,
+                                    densityMult
+                                )
+                            }
+                        }
+                        coopPendingCommitStrokes.forEach { pending ->
+                            if (pending.frameIndex == currentFrameIndex &&
+                                pending.stroke.points.isNotEmpty() &&
+                                pending.stroke.tool != ToolType.ERASER
+                            ) {
+                                KodanimaGraphicsEngine.drawStrokeToCanvas(
+                                    pending.stroke,
                                     nativeCanvas,
                                     1.0f,
                                     null,
@@ -4254,12 +4559,18 @@ fun CanvasView(
                             nativeCanvas.scale(activeSelection.scaleX, activeSelection.scaleY, cx, cy)
                         }
 
+                        val selInvS = (canvasScaleX * safeZ).coerceAtLeast(0.05f)
+                        val antsPhase = -(android.os.SystemClock.uptimeMillis() % 1000L) * 0.040f / selInvS
+                        overlayScratch.selPaint.pathEffect = DashPathEffect(
+                            floatArrayOf(12f / selInvS, 6f / selInvS),
+                            antsPhase
+                        )
                         overlayScratch.selPaint.color = if (activeSelection.isInverted) {
                             AndroidColor.rgb(255, 110, 64)
                         } else {
                             AndroidColor.CYAN
                         }
-                        overlayScratch.selPaint.strokeWidth = 2.0f / (canvasScaleX * safeZ)
+                        overlayScratch.selPaint.strokeWidth = 2.0f / selInvS
                         overlayScratch.selPath.reset()
                         val first = activeSelection.points[0]
                         overlayScratch.selPath.moveTo(first.x, first.y)
@@ -4456,6 +4767,44 @@ fun CanvasView(
                             scratch = overlayScratch,
                             applyScale = false
                         )
+                        nativeCanvas.restore()
+                    }
+
+                    // Interactive Bucket Texture Mesh Warp Control Grid Overlay
+                    if (bucketConfig.isTextureMeshEditActive && bucketConfig.meshGridDensity >= 2 &&
+                        bucketConfig.meshControlPoints.size == bucketConfig.meshGridDensity * bucketConfig.meshGridDensity
+                    ) {
+                        val gridN = bucketConfig.meshGridDensity
+                        val pts = bucketConfig.meshControlPoints
+                        val mScale = (canvasScaleX * safeZ).coerceAtLeast(0.05f)
+                        overlayScratch.meshLinePaint.strokeWidth = (1.6f / mScale).coerceAtLeast(0.5f)
+                        overlayScratch.meshHandleStrokePaint.strokeWidth = (2.0f / mScale).coerceAtLeast(0.6f)
+                        val mRadius = (7.0f / mScale).coerceAtLeast(2.5f)
+                        nativeCanvas.save()
+                        nativeCanvas.concat(liveMat)
+                        for (r in 0 until gridN) {
+                            for (c in 0 until gridN) {
+                                val p = pts[r * gridN + c]
+                                val px = p.x * projWidth
+                                val py = p.y * projHeight
+                                if (c + 1 < gridN) {
+                                    val pRight = pts[r * gridN + (c + 1)]
+                                    nativeCanvas.drawLine(px, py, pRight.x * projWidth, pRight.y * projHeight, overlayScratch.meshLinePaint)
+                                }
+                                if (r + 1 < gridN) {
+                                    val pDown = pts[(r + 1) * gridN + c]
+                                    nativeCanvas.drawLine(px, py, pDown.x * projWidth, pDown.y * projHeight, overlayScratch.meshLinePaint)
+                                }
+                            }
+                        }
+                        pts.forEachIndexed { idx, p ->
+                            val px = p.x * projWidth
+                            val py = p.y * projHeight
+                            val isDragged = idx == activeMeshDragIdx
+                            overlayScratch.meshHandleFillPaint.color = if (isDragged) AndroidColor.rgb(0, 229, 255) else AndroidColor.WHITE
+                            nativeCanvas.drawCircle(px, py, if (isDragged) mRadius * 1.25f else mRadius, overlayScratch.meshHandleFillPaint)
+                            nativeCanvas.drawCircle(px, py, if (isDragged) mRadius * 1.25f else mRadius, overlayScratch.meshHandleStrokePaint)
+                        }
                         nativeCanvas.restore()
                     }
 

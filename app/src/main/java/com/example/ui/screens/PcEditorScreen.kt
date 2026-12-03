@@ -196,6 +196,7 @@ import com.example.ui.components.Studio3DUvPaintScreen
 import com.example.ui.components.SymbolContextualControls
 import com.example.ui.components.SymbolEditBreadcrumbBar
 import com.example.ui.components.SymbolLibrarySheet
+import com.example.ui.components.TextureMeshWarpToolbar
 import com.example.ui.components.ThreeWheelsIcon
 import com.example.ui.components.TimelineLayerImageTransformHud
 import com.example.ui.components.UvUnfoldWindowOverlay
@@ -344,6 +345,20 @@ fun PcEditorScreen(
         val objId = pendingTexObjId
         if (uri != null && objId != null) {
             viewModel.applySceneObjectSlotTextureUri(context, objId, pendingTexSlotIdx, uri)
+        }
+    }
+
+    val bucketTexturePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            viewModel.setBucketTexturePattern(uri.toString())
         }
     }
 
@@ -552,6 +567,18 @@ fun PcEditorScreen(
                 )
             },
             onShowContextMenuAt = { pos -> canvasContextMenuPos = pos },
+            coopPendingCommitStrokes = uiState.coopPendingCommitStrokes,
+            onAcknowledgeCoopCommits = { viewModel.acknowledgeCoopPendingCommits(it) },
+            onClearSelection = { viewModel.clearSelection() },
+            symbolTransformToolMode = uiState.symbolTransformToolMode,
+            onionSkinSettings = uiState.project.onionSkin,
+            onUpdateOnionGhostTransform = { stepKey, dx, dy, dRotDeg, scaleFactor ->
+                viewModel.updateOnionGhostTransform(stepKey, dx, dy, dRotDeg, scaleFactor)
+            },
+            bucketConfig = uiState.bucketConfig,
+            onUpdateTextureMeshControlPoint = { idx, nx, ny ->
+                viewModel.updateTextureMeshControlPoint(idx, nx, ny)
+            },
             theme = currentTheme,
             modifier = Modifier.fillMaxSize()
         )
@@ -720,7 +747,7 @@ fun PcEditorScreen(
                             color = NeonPink
                         )
 
-                        BrushPreset.ALL_12_PRESETS.take(4).forEach { preset ->
+                        BrushPreset.ALL_NATIVE_PRESETS.take(4).forEach { preset ->
                             val isChosen = uiState.preferences.eraserBrushPresetId == preset.id
                             Surface(
                                 modifier = Modifier
@@ -1398,6 +1425,15 @@ fun PcEditorScreen(
                     onCreateBucketLayer = { viewModel.addBucketLayer(insertBelowActive = true) },
                     onSelectBucketTargetLayer = { viewModel.setActiveBucketTargetLayer(it) },
                     onDismiss = { viewModel.closeBucketConfig() },
+                    currentBrushColor = uiState.currentColor,
+                    onPickTextureImage = {
+                        bucketTexturePicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    onSaveGradientPreset = { name -> viewModel.addBucketGradientPreset(name) },
+                    onApplyGradientPreset = { preset -> viewModel.applyBucketGradientPreset(preset.id) },
+                    onOpenTextureMeshEditor = { viewModel.toggleTextureMeshEditMode(true) },
                     modifier = Modifier
                         .align(Alignment.CenterStart)
                         .padding(start = 62.dp)
@@ -1794,6 +1830,19 @@ private fun BoxScope.PcEditorBottomTimelineSection(
             .fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        if (!uiState.isCameraTimelineOpen && uiState.bucketConfig.isTextureMeshEditActive && !uiState.isZenModeActive) {
+            TextureMeshWarpToolbar(
+                config = uiState.bucketConfig,
+                panelColor = Color(currentTheme.panel),
+                accentColor = Color(currentTheme.accent),
+                textColor = themeText,
+                onSelectGridDensity = { viewModel.setTextureMeshGridDensity(it) },
+                onResetMesh = { viewModel.resetTextureMesh() },
+                onDone = { viewModel.toggleTextureMeshEditMode(false) },
+                modifier = Modifier.padding(bottom = 4.dp)
+            )
+        }
+
         SymbolContextualControls(
             hasMultiSelection = uiState.hasTimelineMultiSelection,
             selectionCountLabel = selLabel,
@@ -1824,6 +1873,8 @@ private fun BoxScope.PcEditorBottomTimelineSection(
                 )
             },
             onDeleteInstance = { viewModel.deleteSymbolInstance(it) },
+            symbolTransformToolMode = uiState.symbolTransformToolMode,
+            onSelectTransformToolMode = { viewModel.setSymbolTransformToolMode(it) },
             modifier = if (isProf) Modifier.fillMaxWidth() else Modifier.fillMaxWidth(0.85f)
         )
 
@@ -2006,6 +2057,32 @@ private fun BoxScope.PcEditorBottomTimelineSection(
                             fontWeight = FontWeight.Bold,
                             color = if (onionActive) Color(currentTheme.accent) else themeMuted,
                             modifier = Modifier.clickable { onShowOnionOpacityDialog() }
+                        )
+                    }
+
+                    val lampActive = uiState.project.onionSkin.isLampModeEnabled
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (lampActive) adaptiveOrange.copy(alpha = 0.25f) else Color.Transparent)
+                            .border(1.dp, if (lampActive) adaptiveOrange else themeBorder, RoundedCornerShape(4.dp))
+                            .clickable { viewModel.toggleOnionLampMode() }
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                            .testTag("pc_onion_lamp_btn"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Lightbulb,
+                            contentDescription = "Modo Lâmpada (Out-of-Pegs)",
+                            tint = if (lampActive) adaptiveOrange else themeMuted,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = "Lâmpada",
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (lampActive) adaptiveOrange else themeMuted
                         )
                     }
 
@@ -3504,15 +3581,16 @@ private fun PcEditorDialogsAndModals(
     }
 
     if (showOnionOpacityDialog) {
-        val initialOpacity = remember(showOnionOpacityDialog) { uiState.project.onionSkin.opacity }
+        val onionCfg = uiState.project.onionSkin
+        val initialOpacity = remember(showOnionOpacityDialog) { onionCfg.opacity }
         var sliderVal by remember(showOnionOpacityDialog) { mutableStateOf(initialOpacity) }
+        val accentCol = Color(currentTheme.accent)
         AlertDialog(
             onDismissRequest = onDismissOnionOpacityDialog,
-            title = { Text("Opacidade da Camada Cebola") },
+            title = { Text("Camada Cebola (Onion Skin)") },
             text = {
-                Column {
-                    Text("Ajuste ao vivo a opacidade dos quadros anteriores e próximos:")
-                    Spacer(modifier = Modifier.height(12.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Opacidade geral: ${(sliderVal * 100).roundToInt()}%", fontWeight = FontWeight.Bold, color = accentCol)
                     Slider(
                         value = sliderVal.coerceIn(0.05f, 1.0f),
                         onValueChange = {
@@ -3521,11 +3599,84 @@ private fun PcEditorDialogsAndModals(
                         },
                         valueRange = 0.05f..1.0f
                     )
-                    Text(
-                        text = "${(sliderVal * 100).roundToInt()}%",
-                        fontWeight = FontWeight.Bold,
-                        color = Color(currentTheme.accent)
-                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (onionCfg.isLampModeEnabled) accentCol.copy(alpha = 0.22f) else Color.Transparent)
+                                .border(1.dp, if (onionCfg.isLampModeEnabled) accentCol else themeBorder, RoundedCornerShape(8.dp))
+                                .clickable { viewModel.toggleOnionLampMode() }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Default.Lightbulb, contentDescription = null, tint = if (onionCfg.isLampModeEnabled) accentCol else Color(currentTheme.text), modifier = Modifier.size(15.dp))
+                            Text("Modo Lâmpada", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                        if (onionCfg.ghostOffsets.isNotEmpty()) {
+                            TextButton(onClick = { viewModel.resetOnionGhostTransforms() }) {
+                                Text("Resetar Shift", fontSize = 11.sp)
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Anteriores: ${onionCfg.prevFramesCount}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                TextButton(onClick = { viewModel.setOnionPrevNextCounts((onionCfg.prevFramesCount - 1).coerceIn(0, 5), onionCfg.nextFramesCount) }) { Text("-") }
+                                TextButton(onClick = { viewModel.setOnionPrevNextCounts((onionCfg.prevFramesCount + 1).coerceIn(0, 5), onionCfg.nextFramesCount) }) { Text("+") }
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Posteriores: ${onionCfg.nextFramesCount}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                TextButton(onClick = { viewModel.setOnionPrevNextCounts(onionCfg.prevFramesCount, (onionCfg.nextFramesCount - 1).coerceIn(0, 5)) }) { Text("-") }
+                                TextButton(onClick = { viewModel.setOnionPrevNextCounts(onionCfg.prevFramesCount, (onionCfg.nextFramesCount + 1).coerceIn(0, 5)) }) { Text("+") }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(1.dp, themeBorder, RoundedCornerShape(8.dp))
+                            .clickable { viewModel.setOnionGradualOpacity(!onionCfg.gradualOpacity) }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Modo Opacidade", fontSize = 11.sp)
+                        Text(
+                            text = if (onionCfg.gradualOpacity) "Gradual" else "Individual",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = accentCol
+                        )
+                    }
+
+                    if (!onionCfg.gradualOpacity) {
+                        (0 until onionCfg.prevFramesCount.coerceAtLeast(1)).forEach { stepIdx ->
+                            val alphaVal = onionCfg.prevIndividualOpacities.getOrElse(stepIdx) { 0.25f }
+                            Text("Anterior -${stepIdx + 1}: ${(alphaVal * 100).roundToInt()}%", fontSize = 10.sp)
+                            Slider(
+                                value = alphaVal.coerceIn(0.05f, 1.0f),
+                                onValueChange = { viewModel.setOnionIndividualOpacity(true, stepIdx, it) },
+                                valueRange = 0.05f..1.0f,
+                                modifier = Modifier.height(20.dp)
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {

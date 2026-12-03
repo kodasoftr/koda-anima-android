@@ -393,6 +393,62 @@ pub fn create_symbol_from_json(timeline_json: &str, request_json: &str) -> Resul
     serde_json::to_string(&resp).map_err(|e| TimelineError::SerializationFailed(e.to_string()))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SymbolRenderCullInput {
+    pub instance_id: String,
+    pub symbol_id: String,
+    pub internal_tick: u32,
+    pub min_x: f32,
+    pub min_y: f32,
+    pub max_x: f32,
+    pub max_y: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SymbolRenderCullOutput {
+    pub visible_instance_ids: Vec<String>,
+    pub culled_count: usize,
+    pub shared_master_keys: Vec<String>,
+}
+
+/// Flyweight + Viewport Frustum Culling pass for Symbols:
+/// - Skips off-screen symbol instances outside `[vp_left..vp_right, vp_top..vp_bottom]`
+/// - Deduplicates `(symbol_id, internal_tick)` master keys so repeated instances share 1 raster cache.
+pub fn plan_symbol_flyweight_and_cull(
+    items: &[SymbolRenderCullInput],
+    vp_left: f32,
+    vp_top: f32,
+    vp_right: f32,
+    vp_bottom: f32,
+) -> SymbolRenderCullOutput {
+    let mut visible_ids = Vec::with_capacity(items.len());
+    let mut master_keys = Vec::with_capacity(items.len());
+    let mut culled_count = 0usize;
+
+    for item in items {
+        let intersects = item.max_x >= vp_left
+            && item.min_x <= vp_right
+            && item.max_y >= vp_top
+            && item.min_y <= vp_bottom;
+        if intersects {
+            visible_ids.push(item.instance_id.clone());
+            let key = format!("{}#{}", item.symbol_id, item.internal_tick);
+            if !master_keys.contains(&key) {
+                master_keys.push(key);
+            }
+        } else {
+            culled_count += 1;
+        }
+    }
+
+    SymbolRenderCullOutput {
+        visible_instance_ids: visible_ids,
+        culled_count,
+        shared_master_keys: master_keys,
+    }
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
