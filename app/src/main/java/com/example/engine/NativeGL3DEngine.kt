@@ -72,6 +72,10 @@ object NativeGL3DEngine {
     private var readbackCapBytes = 0
     private var texUploadBytes = ByteArray(0)
     private var texUploadBuf: ByteBuffer? = null
+    private var pooledVertexRawBuf: ByteBuffer? = null
+    private var pooledVertexCapBytes = 0
+    private var pooledIndexRawBuf: ByteBuffer? = null
+    private var pooledIndexCapBytes = 0
 
     private data class CachedGlTexture(val texId: Int, val w: Int, val h: Int)
     private val textureCache = object : LinkedHashMap<String, CachedGlTexture>(32, 0.75f, true) {
@@ -646,16 +650,29 @@ object NativeGL3DEngine {
         val strideFloats = if (useWire) 12 else 9
         val strideBytes = strideFloats * 4
 
-        val vBuf: FloatBuffer = ByteBuffer.allocateDirect(call.vboData.size * 4)
-            .order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
-                put(call.vboData)
-                position(0)
-            }
-        val iBuf: ShortBuffer = ByteBuffer.allocateDirect(call.indices.size * 2)
-            .order(ByteOrder.nativeOrder()).asShortBuffer().apply {
-                put(call.indices)
-                position(0)
-            }
+        val vBytesNeeded = call.vboData.size * 4
+        if (pooledVertexRawBuf == null || pooledVertexCapBytes < vBytesNeeded) {
+            pooledVertexRawBuf = ByteBuffer.allocateDirect(vBytesNeeded).order(ByteOrder.nativeOrder())
+            pooledVertexCapBytes = vBytesNeeded
+        }
+        val vRaw = pooledVertexRawBuf!!
+        vRaw.clear()
+        val vBuf: FloatBuffer = vRaw.asFloatBuffer().apply {
+            put(call.vboData)
+            position(0)
+        }
+
+        val iBytesNeeded = call.indices.size * 2
+        if (pooledIndexRawBuf == null || pooledIndexCapBytes < iBytesNeeded) {
+            pooledIndexRawBuf = ByteBuffer.allocateDirect(iBytesNeeded).order(ByteOrder.nativeOrder())
+            pooledIndexCapBytes = iBytesNeeded
+        }
+        val iRaw = pooledIndexRawBuf!!
+        iRaw.clear()
+        val iBuf: ShortBuffer = iRaw.asShortBuffer().apply {
+            put(call.indices)
+            position(0)
+        }
 
         val aPos = GLES20.glGetAttribLocation(prog, "aPos")
         GLES20.glEnableVertexAttribArray(aPos)
@@ -794,7 +811,80 @@ object NativeGL3DEngine {
         return texId
     }
 
-    private fun ensureFboSize(w: Int, h: Int): Boolean {
+    fun releaseGlResourcesOnPause() {
+        try {
+            glExecutor.submit {
+                cleanupGlOnGlThread()
+            }.get(800, TimeUnit.MILLISECONDS)
+        } catch (_: Throwable) {}
+    }
+
+    fun trimMemory(level: Int) {
+        if (level >= 15) {
+            releaseGlResourcesOnPause()
+        } else {
+            try {
+                glExecutor.submit {
+                    if (eglContext != null && eglContext != EGL14.EGL_NO_CONTEXT) {
+                        EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+                        clearTextureCacheOnGlThread()
+                    }
+                }.get(400, TimeUnit.MILLISECONDS)
+            } catch (_: Throwable) {}
+        }
+    }
+
+    private fun clearTextureCacheOnGlThread() {
+        if (textureCache.isNotEmpty()) {
+            val ids = textureCache.values.map { it.texId }.toIntArray()
+            if (ids.isNotEmpty()) {
+                GLES20.glDeleteTextures(ids.size, ids, 0)
+            }
+            textureCache.clear()
+        }
+    }
+
+    private fun cleanupGlOnGlThread() {
+        try {
+            if (eglDisplay != null && eglDisplay != EGL14.EGL_NO_DISPLAY) {
+                if (eglContext != null && eglContext != EGL14.EGL_NO_CONTEXT && eglSurface != null && eglSurface != EGL14.EGL_NO_SURFACE) {
+                    EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+                    clearTextureCacheOnGlThread()
+                    if (mainFbo != 0) {
+                        GLES20.glDeleteFramebuffers(2, intArrayOf(mainFbo, maskFbo), 0)
+                        GLES20.glDeleteTextures(2, intArrayOf(mainColorTex, maskColorTex), 0)
+                        GLES20.glDeleteRenderbuffers(2, intArrayOf(mainDepthRb, maskDepthRb), 0)
+                    }
+                    if (quadVbo != 0) {
+                        GLES20.glDeleteBuffers(1, intArrayOf(quadVbo), 0)
+                    }
+                    if (meshProgram != 0) GLES20.glDeleteProgram(meshProgram)
+                    if (maskProgram != 0) GLES20.glDeleteProgram(maskProgram)
+                    if (outlineProgram != 0) GLES20.glDeleteProgram(outlineProgram)
+                }
+                EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                if (eglSurface != null && eglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, eglSurface)
+                if (eglContext != null && eglContext != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(eglDisplay, eglContext)
+                EGL14.eglTerminate(eglDisplay)
+            }
+        } catch (_: Throwable) {
+        } finally {
+            eglDisplay = null; eglSurface = null; eglContext = null
+            meshProgram = 0; maskProgram = 0; outlineProgram = 0
+            mainFbo = 0; mainColorTex = 0; mainDepthRb = 0
+            maskFbo = 0; maskColorTex = 0; maskDepthRb = 0
+            quadVbo = 0; fboWidth = 0; fboHeight = 0
+            readbackByteBuf = null; readbackCapBytes = 0
+            texUploadBuf = null; texUploadBytes = ByteArray(0)
+            pooledVertexRawBuf = null; pooledVertexCapBytes = 0
+            pooledIndexRawBuf = null; pooledIndexCapBytes = 0
+        }
+    }
+
+    private fun ensureFboSize(reqW: Int, reqH: Int): Boolean {
+        val maxDim = HardwareCapabilitiesEngine.currentProfile.gpuTier.maxFboDim.coerceAtLeast(512)
+        val w = reqW.coerceIn(1, maxDim)
+        val h = reqH.coerceIn(1, maxDim)
         if (mainFbo != 0 && maskFbo != 0 && fboWidth == w && fboHeight == h) return true
         if (mainFbo != 0) {
             GLES20.glDeleteFramebuffers(2, intArrayOf(mainFbo, maskFbo), 0)

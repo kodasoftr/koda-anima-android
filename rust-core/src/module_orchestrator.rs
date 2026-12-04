@@ -268,10 +268,21 @@ pub fn record_pen_up() {
     }
 }
 
+pub fn on_lifecycle_pause() -> OrchestratorSnapshot {
+    if let Ok(mut st) = orchestrator_lock().lock() {
+        st.workers_parked = true;
+    }
+    power_perf::set_app_paused(true);
+    get_snapshot()
+}
+
+pub fn on_lifecycle_resume() -> OrchestratorSnapshot {
+    power_perf::set_app_paused(false);
+    get_snapshot()
+}
+
 pub fn effective_worker_cap() -> usize {
-    let total_cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(2);
+    let total_cores = crate::hardware_backend::parse_online_cpu_cores();
     orchestrator_lock()
         .lock()
         .map(|st| st.profile.worker_thread_cap(total_cores, st.thermal))
@@ -279,9 +290,7 @@ pub fn effective_worker_cap() -> usize {
 }
 
 pub fn get_snapshot() -> OrchestratorSnapshot {
-    let total_cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(2);
+    let total_cores = crate::hardware_backend::parse_online_cpu_cores();
     let guard = orchestrator_lock().lock();
     let st = match guard.as_ref() {
         Ok(s) => s,

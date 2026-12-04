@@ -208,3 +208,154 @@ fn compute_tangents(pos: &[f32], norm: &[f32], uvs: &[f32], indices: &[u32]) -> 
     }
     out
 }
+
+/// Deterministic spatial-grid vertex-clustering decimation for high-poly meshes on entry/mid GPUs.
+/// Preserves mesh normalization and UVs while ensuring total triangles stay <= `max_triangles`.
+pub fn decimate_mesh_for_tier(
+    positions: &[f32],
+    normals: &[f32],
+    uvs: &[f32],
+    indices: &[u32],
+    max_triangles: usize,
+) -> NormalizedMeshBuffer {
+    let v_count = positions.len() / 3;
+    let tri_count = indices.len() / 3;
+    if v_count == 0 || tri_count == 0 {
+        return NormalizedMeshBuffer {
+            positions: positions.to_vec(),
+            normals: normals.to_vec(),
+            tangents: compute_tangents(positions, normals, uvs, indices),
+            uvs: uvs.to_vec(),
+            indices: indices.to_vec(),
+        };
+    }
+    if max_triangles == 0 || tri_count <= max_triangles {
+        return NormalizedMeshBuffer {
+            positions: positions.to_vec(),
+            normals: normals.to_vec(),
+            tangents: compute_tangents(positions, normals, uvs, indices),
+            uvs: uvs.to_vec(),
+            indices: indices.to_vec(),
+        };
+    }
+
+    let mut min_p = [f32::MAX; 3];
+    let mut max_p = [f32::MIN; 3];
+    for c in positions.chunks_exact(3) {
+        min_p[0] = min_p[0].min(c[0]);
+        min_p[1] = min_p[1].min(c[1]);
+        min_p[2] = min_p[2].min(c[2]);
+        max_p[0] = max_p[0].max(c[0]);
+        max_p[1] = max_p[1].max(c[1]);
+        max_p[2] = max_p[2].max(c[2]);
+    }
+    let ratio = (max_triangles as f32 / tri_count as f32).clamp(0.05, 0.98);
+    let grid_dim = ((v_count as f32 * ratio).cbrt().round().clamp(6.0, 96.0)) as u64;
+    let span_x = (max_p[0] - min_p[0]).max(1e-5);
+    let span_y = (max_p[1] - min_p[1]).max(1e-5);
+    let span_z = (max_p[2] - min_p[2]).max(1e-5);
+
+    let mut cell_map: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
+    let mut vert_remap = vec![0u32; v_count];
+    let mut acc_pos: Vec<[f32; 3]> = Vec::new();
+    let mut acc_nrm: Vec<[f32; 3]> = Vec::new();
+    let mut acc_uv: Vec<[f32; 2]> = Vec::new();
+    let mut acc_cnt: Vec<f32> = Vec::new();
+
+    for vi in 0..v_count {
+        let Some(p) = read_vec3(positions, vi) else {
+            continue;
+        };
+        let n = read_vec3(normals, vi).unwrap_or([0.0, 1.0, 0.0]);
+        let uv = read_vec2(uvs, vi).unwrap_or([0.0, 0.0]);
+        let gx = (((p[0] - min_p[0]) / span_x) * (grid_dim as f32 - 1.0))
+            .round()
+            .clamp(0.0, (grid_dim - 1) as f32) as u64;
+        let gy = (((p[1] - min_p[1]) / span_y) * (grid_dim as f32 - 1.0))
+            .round()
+            .clamp(0.0, (grid_dim - 1) as f32) as u64;
+        let gz = (((p[2] - min_p[2]) / span_z) * (grid_dim as f32 - 1.0))
+            .round()
+            .clamp(0.0, (grid_dim - 1) as f32) as u64;
+        let key = (gx * grid_dim + gy) * grid_dim + gz;
+        let cluster_id = if let Some(&id) = cell_map.get(&key) {
+            id
+        } else {
+            let id = acc_pos.len();
+            cell_map.insert(key, id);
+            acc_pos.push([0.0; 3]);
+            acc_nrm.push([0.0; 3]);
+            acc_uv.push([0.0; 2]);
+            acc_cnt.push(0.0);
+            id
+        };
+        vert_remap[vi] = cluster_id as u32;
+        if let Some(cp) = acc_pos.get_mut(cluster_id) {
+            cp[0] += p[0]; cp[1] += p[1]; cp[2] += p[2];
+        }
+        if let Some(cn) = acc_nrm.get_mut(cluster_id) {
+            cn[0] += n[0]; cn[1] += n[1]; cn[2] += n[2];
+        }
+        if let Some(cuv) = acc_uv.get_mut(cluster_id) {
+            cuv[0] += uv[0]; cuv[1] += uv[1];
+        }
+        if let Some(cc) = acc_cnt.get_mut(cluster_id) {
+            *cc += 1.0;
+        }
+    }
+
+    let mut out_pos = Vec::with_capacity(acc_pos.len() * 3);
+    let mut out_nrm = Vec::with_capacity(acc_nrm.len() * 3);
+    let mut out_uv = Vec::with_capacity(acc_uv.len() * 2);
+    for i in 0..acc_pos.len() {
+        let cnt = acc_cnt.get(i).copied().unwrap_or(1.0).max(1.0);
+        let p = acc_pos[i];
+        out_pos.push(p[0] / cnt);
+        out_pos.push(p[1] / cnt);
+        out_pos.push(p[2] / cnt);
+        let n = acc_nrm[i];
+        let n_len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        if n_len > 1e-5 {
+            out_nrm.push(n[0] / n_len);
+            out_nrm.push(n[1] / n_len);
+            out_nrm.push(n[2] / n_len);
+        } else {
+            out_nrm.push(0.0);
+            out_nrm.push(1.0);
+            out_nrm.push(0.0);
+        }
+        let uv = acc_uv[i];
+        out_uv.push(uv[0] / cnt);
+        out_uv.push(uv[1] / cnt);
+    }
+
+    let mut out_indices = Vec::with_capacity(max_triangles.min(tri_count) * 3);
+    for tri in indices.chunks_exact(3) {
+        let (Some(&a), Some(&b), Some(&c)) = (
+            vert_remap.get(tri[0] as usize),
+            vert_remap.get(tri[1] as usize),
+            vert_remap.get(tri[2] as usize),
+        ) else {
+            continue;
+        };
+        if a == b || b == c || a == c {
+            continue;
+        }
+        out_indices.push(a);
+        out_indices.push(b);
+        out_indices.push(c);
+        if out_indices.len() / 3 >= max_triangles {
+            break;
+        }
+    }
+
+    let tangents = compute_tangents(&out_pos, &out_nrm, &out_uv, &out_indices);
+    NormalizedMeshBuffer {
+        positions: out_pos,
+        normals: out_nrm,
+        tangents,
+        uvs: out_uv,
+        indices: out_indices,
+    }
+}
+

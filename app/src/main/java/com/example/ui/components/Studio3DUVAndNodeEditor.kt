@@ -838,6 +838,7 @@ fun UvUnfoldWindowOverlay(
     activeBrushParamsJson: String?,
     currentColorArgb: Long,
     onPaintUVSegment: (String, Float, Float, Float, Float) -> Unit,
+    onPaintUVStrokeFinished: (String) -> Unit = {},
     onOpenUvVertexEditor: () -> Unit = {},
     onClose: () -> Unit,
     bgColor: Color,
@@ -980,32 +981,37 @@ fun UvUnfoldWindowOverlay(
                     )
                 }
                 val curObjId by rememberUpdatedState(selectedObject.id)
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(selectedObject.id, paintTool, paintSize, paintOpacity, activeBrushId, currentColorArgb) {
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                val w = size.width.toFloat().coerceAtLeast(1f)
-                                val h = size.height.toFloat().coerceAtLeast(1f)
-                                var prevU = (down.position.x / w).coerceIn(0f, 1f)
-                                var prevV = (down.position.y / h).coerceIn(0f, 1f)
-                                down.consume()
-                                onPaintUVSegment(curObjId, prevU, prevV, prevU, prevV)
-                                while (true) {
-                                    val ev = awaitPointerEvent()
-                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                    if (!ch.pressed) break
-                                    ch.consume()
-                                    val u = (ch.position.x / w).coerceIn(0f, 1f)
-                                    val v = (ch.position.y / h).coerceIn(0f, 1f)
-                                    onPaintUVSegment(curObjId, prevU, prevV, u, v)
-                                    prevU = u
-                                    prevV = v
-                                }
-                            }
-                        }
-                ) {
+                                val curOnFinished by rememberUpdatedState(onPaintUVStrokeFinished)
+                                Canvas(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .pointerInput(selectedObject.id, paintTool, paintSize, paintOpacity, activeBrushId, currentColorArgb) {
+                                            awaitEachGesture {
+                                                val down = awaitFirstDown(requireUnconsumed = false)
+                                                val w = size.width.toFloat().coerceAtLeast(1f)
+                                                val h = size.height.toFloat().coerceAtLeast(1f)
+                                                var prevU = (down.position.x / w).coerceIn(0f, 1f)
+                                                var prevV = (down.position.y / h).coerceIn(0f, 1f)
+                                                down.consume()
+                                                onPaintUVSegment(curObjId, prevU, prevV, prevU, prevV)
+                                                try {
+                                                    while (true) {
+                                                        val ev = awaitPointerEvent()
+                                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                                        if (!ch.pressed) break
+                                                        ch.consume()
+                                                        val u = (ch.position.x / w).coerceIn(0f, 1f)
+                                                        val v = (ch.position.y / h).coerceIn(0f, 1f)
+                                                        onPaintUVSegment(curObjId, prevU, prevV, u, v)
+                                                        prevU = u
+                                                        prevV = v
+                                                    }
+                                                } finally {
+                                                    curOnFinished(curObjId)
+                                                }
+                                            }
+                                        }
+                                ) {
                     val w = size.width
                     val h = size.height
                     // UV checkerboard faint grid

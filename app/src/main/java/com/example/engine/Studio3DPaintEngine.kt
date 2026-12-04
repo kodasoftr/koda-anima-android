@@ -1,5 +1,6 @@
 package com.example.engine
 
+import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -14,9 +15,12 @@ import com.example.model.ObjectTexturePaintLayer
 import com.example.model.ObjectUVMapSlot
 import com.example.model.SceneObject3D
 import com.example.model.StrokePoint
+import com.example.model.Symmetry3DAxis
 import com.example.model.ToolType
 import com.example.model.UvUnwrapProjection
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -35,7 +39,11 @@ data class TrianglePickResult(
     val v: Float,
     val subMeshIndex: Int,
     val depth: Float,
-    val objectId: String
+    val objectId: String,
+    val worldX: Float = 0f,
+    val worldY: Float = 0f,
+    val worldZ: Float = 0f,
+    val triIndex: Int = -1
 )
 
 data class DecodedTextureBuffer(
@@ -44,18 +52,161 @@ data class DecodedTextureBuffer(
     val height: Int
 )
 
+data class LivePaintStepOutcome(
+    val updatedObject: SceneObject3D,
+    val pickedColorArgb: Int? = null,
+    val requiresImmediateFlush: Boolean = false
+)
+
 /**
  * Native 3D Texture Painting, UV Projection, Layer Compositing & Ray-Triangle Picking Engine
  * for Kodanima Estúdio 3D ("3 Rodas").
+ *
+ * Upgraded with:
+ * - Persistent mutable live paint session buffer (zero per-move PNG encode/decode overhead)
+ * - 256x256 Dirty-Tile Undo/Redo patches (memory-safe even at 2048px textures)
+ * - Texture-Space 3D Spherical Projection Painting + X/Y/Z Symmetry across UV seams
+ * - UV Seam Padding (island border dilation) & 3D UV Bucket Fill via Rust Core
+ * - ThreadLocal scratch buffers for zero-GC ray-triangle picking
  */
 object Studio3DPaintEngine {
 
-    private val decodedTexCache = object : LruCache<Int, DecodedTextureBuffer>(40) {}
-    private val compositeTexCache = object : LruCache<Int, DecodedTextureBuffer>(24) {}
+    private const val UNDO_TILE_SIZE = 256
+
+    private val decodedTexCache = object : LruCache<Int, DecodedTextureBuffer>(36) {}
+    private val compositeTexCache = object : LruCache<Int, DecodedTextureBuffer>(20) {}
+
+    private class PickScratchBuffers {
+        var projX = FloatArray(0)
+        var projY = FloatArray(0)
+        var invZ = FloatArray(0)
+        var clipZ = FloatArray(0)
+
+        fun ensureCapacity(vCount: Int) {
+            if (projX.size < vCount) {
+                val cap = max(vCount, (vCount * 5) / 4)
+                projX = FloatArray(cap)
+                projY = FloatArray(cap)
+                invZ = FloatArray(cap)
+                clipZ = FloatArray(cap)
+            }
+        }
+    }
+
+    private val pickScratchLocal = ThreadLocal<PickScratchBuffers>()
+
+    private data class DirtyTilePatch(
+        val tileX: Int,
+        val tileY: Int,
+        val tileW: Int,
+        val tileH: Int,
+        val beforePixels: IntArray,
+        val afterPixels: IntArray
+    )
+
+    private data class TileUndoEntry(
+        val objectId: String,
+        val layerId: String,
+        val texWidth: Int,
+        val texHeight: Int,
+        val tiles: List<DirtyTilePatch>
+    )
+
+    private class LivePaintSession(
+        val objectId: String,
+        val layerId: String,
+        val width: Int,
+        val height: Int,
+        val bitmap: Bitmap,
+        val pixels: IntArray,
+        val canvas: Canvas
+    ) {
+        var dirty: Boolean = false
+        var strokeBeforePixels: IntArray? = null
+        var minDirtyX: Int = Int.MAX_VALUE
+        var minDirtyY: Int = Int.MAX_VALUE
+        var maxDirtyX: Int = -1
+        var maxDirtyY: Int = -1
+        var lastWorldHit: FloatArray? = null
+        var lastHitSubMeshIdx: Int = -1
+
+        fun markDirtyBounds(x0: Int, y0: Int, x1: Int, y1: Int) {
+            val cx0 = x0.coerceIn(0, width - 1)
+            val cy0 = y0.coerceIn(0, height - 1)
+            val cx1 = x1.coerceIn(0, width - 1)
+            val cy1 = y1.coerceIn(0, height - 1)
+            if (cx0 < minDirtyX) minDirtyX = cx0
+            if (cy0 < minDirtyY) minDirtyY = cy0
+            if (cx1 > maxDirtyX) maxDirtyX = cx1
+            if (cy1 > maxDirtyY) maxDirtyY = cy1
+            dirty = true
+        }
+
+        fun markFullDirty() {
+            minDirtyX = 0
+            minDirtyY = 0
+            maxDirtyX = width - 1
+            maxDirtyY = height - 1
+            dirty = true
+        }
+
+        fun resetDirtyBounds() {
+            minDirtyX = Int.MAX_VALUE
+            minDirtyY = Int.MAX_VALUE
+            maxDirtyX = -1
+            maxDirtyY = -1
+        }
+    }
+
+    private val sessionLock = Any()
+    @Volatile
+    private var activeSession: LivePaintSession? = null
+    private val liveRevisionCounter = AtomicInteger(0)
+
+    private val paintUndoStacks = ConcurrentHashMap<String, MutableList<TileUndoEntry>>()
+    private val paintRedoStacks = ConcurrentHashMap<String, MutableList<TileUndoEntry>>()
+    private val lastPickByObject = ConcurrentHashMap<String, TrianglePickResult>()
 
     fun clearCaches() {
         decodedTexCache.evictAll()
         compositeTexCache.evictAll()
+    }
+
+    fun trimMemory(level: Int) {
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> {
+                clearCaches()
+                paintUndoStacks.clear()
+                paintRedoStacks.clear()
+                releaseActiveSessionIfIdle()
+            }
+            level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE -> {
+                decodedTexCache.trimToSize(12)
+                compositeTexCache.trimToSize(6)
+            }
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                compositeTexCache.trimToSize(10)
+            }
+        }
+    }
+
+    private fun releaseActiveSessionIfIdle() {
+        synchronized(sessionLock) {
+            val sess = activeSession
+            if (sess != null && !sess.dirty) {
+                if (!sess.bitmap.isRecycled) sess.bitmap.recycle()
+                activeSession = null
+            }
+        }
+    }
+
+    fun hasPaintUndoFor(objectId: String): Boolean {
+        return !paintUndoStacks[objectId].isNullOrEmpty()
+    }
+
+    fun hasPaintRedoFor(objectId: String): Boolean {
+        return !paintRedoStacks[objectId].isNullOrEmpty()
     }
 
     /**
@@ -203,6 +354,7 @@ object Studio3DPaintEngine {
     /**
      * Exact ray / screen-point triangle intersection against a SceneObject3D using the same
      * vertex transform and camera projection pipeline as Camera3DEngine.renderSceneObjectsSoftware3D.
+     * Reuses thread-local scratch arrays and returns object-local 3D hit coordinates for Spherical Projection Painting.
      */
     fun pickObjectTriangleUV(
         obj: SceneObject3D,
@@ -252,6 +404,8 @@ object Studio3DPaintEngine {
         val activeSlot = obj.uvSlots.getOrNull(obj.activeUvSlotIndex) ?: obj.uvSlots.firstOrNull() ?: ObjectUVMapSlot()
         val activeSubMeshes = Mesh3DImporter.evaluateSceneAtTime(meshData, animTimeSec)
 
+        val scratch = pickScratchLocal.get() ?: PickScratchBuffers().also { pickScratchLocal.set(it) }
+
         var bestDepth = Float.MAX_VALUE
         var bestResult: TrianglePickResult? = null
         var vertOffset = 0
@@ -264,10 +418,11 @@ object Studio3DPaintEngine {
                 continue
             }
             val verts = sm.vertices
-            val projX = FloatArray(vCount)
-            val projY = FloatArray(vCount)
-            val invZ = FloatArray(vCount)
-            val clipZ = FloatArray(vCount)
+            scratch.ensureCapacity(vCount)
+            val projX = scratch.projX
+            val projY = scratch.projY
+            val invZ = scratch.invZ
+            val clipZ = scratch.clipZ
 
             for (vi in 0 until vCount) {
                 val off = vi * 3
@@ -308,6 +463,7 @@ object Studio3DPaintEngine {
             val indices = sm.indices
             var tri = 0
             while (tri + 2 < indices.size) {
+                val triIndex = tri / 3
                 val i0 = indices[tri]
                 val i1 = indices[tri + 1]
                 val i2 = indices[tri + 2]
@@ -353,6 +509,17 @@ object Studio3DPaintEngine {
                             var wv = rawV - floor(rawV)
                             if (wu < 0f) wu += 1f
                             if (wv < 0f) wv += 1f
+
+                            val wxLocal = (b0 * verts[i0 * 3] * invZ[i0] +
+                                b1 * verts[i1 * 3] * invZ[i1] +
+                                b2 * verts[i2 * 3] * invZ[i2]) * depth
+                            val wyLocal = (b0 * verts[i0 * 3 + 1] * invZ[i0] +
+                                b1 * verts[i1 * 3 + 1] * invZ[i1] +
+                                b2 * verts[i2 * 3 + 1] * invZ[i2]) * depth
+                            val wzLocal = (b0 * verts[i0 * 3 + 2] * invZ[i0] +
+                                b1 * verts[i1 * 3 + 2] * invZ[i1] +
+                                b2 * verts[i2 * 3 + 2] * invZ[i2]) * depth
+
                             bestDepth = depth
                             bestResult = TrianglePickResult(
                                 hit = true,
@@ -360,19 +527,602 @@ object Studio3DPaintEngine {
                                 v = wv.coerceIn(0f, 1f),
                                 subMeshIndex = smIdx,
                                 depth = depth,
-                                objectId = obj.id
+                                objectId = obj.id,
+                                worldX = wxLocal,
+                                worldY = wyLocal,
+                                worldZ = wzLocal,
+                                triIndex = triIndex
                             )
                         }
                     }
                 }
             }
         }
+        if (bestResult != null) {
+            lastPickByObject[obj.id] = bestResult
+        }
         return bestResult
     }
 
+    private fun resolveTierMaxPaintTex(): Int {
+        return HardwareCapabilitiesEngine.currentProfile.max3DPaintTexturePx.coerceIn(256, 2048)
+    }
+
+    private fun ensureLiveSessionLocked(
+        obj: SceneObject3D,
+        layer: ObjectTexturePaintLayer
+    ): LivePaintSession {
+        val maxTex = resolveTierMaxPaintTex()
+        val targetW = layer.texWidth.coerceIn(64, maxTex)
+        val targetH = layer.texHeight.coerceIn(64, maxTex)
+
+        val cur = activeSession
+        if (cur != null &&
+            cur.objectId == obj.id &&
+            cur.layerId == layer.id &&
+            cur.width == targetW &&
+            cur.height == targetH &&
+            !cur.bitmap.isRecycled
+        ) {
+            if (cur.strokeBeforePixels == null) {
+                cur.strokeBeforePixels = cur.pixels.copyOf()
+                cur.resetDirtyBounds()
+            }
+            return cur
+        }
+
+        // Release previous unused session if different object/layer
+        if (cur != null && !cur.bitmap.isRecycled) {
+            cur.bitmap.recycle()
+        }
+
+        val bmp = decodeBitmapFromBase64(layer.pixelsBase64)?.let { decoded ->
+            if (decoded.width == targetW && decoded.height == targetH && decoded.isMutable) {
+                decoded
+            } else {
+                Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+                    .copy(Bitmap.Config.ARGB_8888, true).also {
+                        if (!decoded.isRecycled) decoded.recycle()
+                    }
+            }
+        } ?: Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+
+        val px = IntArray(targetW * targetH)
+        bmp.getPixels(px, 0, targetW, 0, 0, targetW, targetH)
+        val newSess = LivePaintSession(
+            objectId = obj.id,
+            layerId = layer.id,
+            width = targetW,
+            height = targetH,
+            bitmap = bmp,
+            pixels = px,
+            canvas = Canvas(bmp)
+        ).apply {
+            strokeBeforePixels = px.copyOf()
+        }
+        activeSession = newSess
+        return newSess
+    }
+
+    private fun estimateMeshWorldSpan(vertices: FloatArray): Float {
+        if (vertices.size < 3) return 2.0f
+        var minX = Float.MAX_VALUE; var minY = Float.MAX_VALUE; var minZ = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE; var maxZ = -Float.MAX_VALUE
+        var i = 0
+        while (i + 2 < vertices.size) {
+            val x = vertices[i]; val y = vertices[i + 1]; val z = vertices[i + 2]
+            if (x < minX) minX = x; if (x > maxX) maxX = x
+            if (y < minY) minY = y; if (y > maxY) maxY = y
+            if (z < minZ) minZ = z; if (z > maxZ) maxZ = z
+            i += 3
+        }
+        return max(maxX - minX, max(maxY - minY, maxZ - minZ)).coerceAtLeast(0.1f)
+    }
+
     /**
-     * Paints a brush, eraser, or wet-smudge (Molhador) stroke segment onto [layer] in normalized [0..1] UV space.
-     * Supports all 12 native brushes and imported Krita/Kodanima brushes seamlessly.
+     * High-performance live 3D paint step operating in RAM (`LivePaintSession`) with ZERO per-move PNG encoding:
+     * - Uses Texture-Space 3D Spherical Projection (`NativeRustBridge.paint3DSphericalArgb`) for smooth
+     *   cross-seam strokes & X/Y/Z symmetry when 3D world hit info is available.
+     * - Supports Krita textured brushes via canvas rasterization + seam wrap.
+     * - Supports `BALDE` (3D UV bucket fill) & `CONTAGOTAS` (composite color sampling).
+     */
+    fun paintStrokeLive(
+        obj: SceneObject3D,
+        u0: Float,
+        v0: Float,
+        u1: Float,
+        v1: Float,
+        tool: Estudio3DPaintTool,
+        colorArgb: Long,
+        brushSizePx: Float,
+        opacity: Float,
+        brushPresetId: Int = 1,
+        customBrushParams: String? = null,
+        symmetryAxis: Symmetry3DAxis = Symmetry3DAxis.NONE,
+        hitWorldX: Float? = null,
+        hitWorldY: Float? = null,
+        hitWorldZ: Float? = null,
+        hitSubMeshIndex: Int = -1
+    ): LivePaintStepOutcome {
+        if (tool == Estudio3DPaintTool.CONTAGOTAS) {
+            val mesh = if (obj.meshAssetPath.isNotBlank()) Mesh3DImporter.getOrLoadMesh(obj.meshAssetPath) else null
+            val picked = sampleColorAtUV(obj, u1, v1, mesh?.subMeshes?.firstOrNull())
+            return LivePaintStepOutcome(updatedObject = obj, pickedColorArgb = picked)
+        }
+
+        val baseLayers = obj.paintLayers.ifEmpty {
+            listOf(ObjectTexturePaintLayer(name = "Camada 1", texWidth = resolveTierMaxPaintTex().coerceAtMost(512), texHeight = resolveTierMaxPaintTex().coerceAtMost(512)))
+        }
+        val targetIdx = obj.activePaintLayerIndex.coerceIn(0, baseLayers.lastIndex)
+        val targetLayer = baseLayers[targetIdx]
+
+        // Resolve 3D world hit either from explicit args or matching recent viewport pick
+        val recentPick = lastPickByObject[obj.id]
+        val hasMatchedPick = hitWorldX != null && hitWorldY != null && hitWorldZ != null ||
+            (recentPick != null && abs(recentPick.u - u1) < 0.002f && abs(recentPick.v - v1) < 0.002f)
+
+        val worldX = hitWorldX ?: if (hasMatchedPick) recentPick?.worldX else null
+        val worldY = hitWorldY ?: if (hasMatchedPick) recentPick?.worldY else null
+        val worldZ = hitWorldZ ?: if (hasMatchedPick) recentPick?.worldZ else null
+        val smIdx = if (hitSubMeshIndex >= 0) hitSubMeshIndex else (recentPick?.subMeshIndex ?: 0)
+
+        var requiresFlush = false
+
+        synchronized(sessionLock) {
+            val sess = ensureLiveSessionLocked(obj, targetLayer)
+            val w = sess.width
+            val h = sess.height
+
+            when (tool) {
+                Estudio3DPaintTool.BALDE -> {
+                    val sx = (u1.coerceIn(0f, 1f) * (w - 1)).roundToInt().coerceIn(0, w - 1)
+                    val sy = (v1.coerceIn(0f, 1f) * (h - 1)).roundToInt().coerceIn(0, h - 1)
+                    val changed = NativeRustBridge.bucketFillUvArgb(
+                        targetArgb = sess.pixels,
+                        width = w,
+                        height = h,
+                        seedX = sx,
+                        seedY = sy,
+                        fillArgb = colorArgb.toInt(),
+                        tolerance = 36
+                    )
+                    if (changed) {
+                        sess.bitmap.setPixels(sess.pixels, 0, w, 0, 0, w, h)
+                        sess.markFullDirty()
+                        requiresFlush = true
+                    }
+                }
+                Estudio3DPaintTool.MOLHADOR -> {
+                    val x0 = u0.coerceIn(0f, 1f) * (w - 1)
+                    val y0 = v0.coerceIn(0f, 1f) * (h - 1)
+                    val x1 = u1.coerceIn(0f, 1f) * (w - 1)
+                    val y1 = v1.coerceIn(0f, 1f) * (h - 1)
+                    applyWetSmudgeOnPixels(
+                        pixels = sess.pixels,
+                        w = w,
+                        h = h,
+                        x0 = x0,
+                        y0 = y0,
+                        x1 = x1,
+                        y1 = y1,
+                        radiusPx = (brushSizePx * 0.65f).coerceIn(3f, 52f),
+                        strength = (opacity * 0.82f).coerceIn(0.15f, 0.92f)
+                    )
+                    sess.bitmap.setPixels(sess.pixels, 0, w, 0, 0, w, h)
+                    val rPad = (brushSizePx * 0.8f).roundToInt().coerceAtLeast(4)
+                    sess.markDirtyBounds(
+                        min(x0, x1).toInt() - rPad,
+                        min(y0, y1).toInt() - rPad,
+                        max(x0, x1).toInt() + rPad,
+                        max(y0, y1).toInt() + rPad
+                    )
+                }
+                Estudio3DPaintTool.PINCEL, Estudio3DPaintTool.BORRACHA -> {
+                    val useSpherical = (worldX != null && worldY != null && worldZ != null) &&
+                        (symmetryAxis != Symmetry3DAxis.NONE || (brushPresetId == 1 && customBrushParams.isNullOrBlank()))
+
+                    var paintedSpherical = false
+                    if (useSpherical && worldX != null && worldY != null && worldZ != null) {
+                        val mesh = Mesh3DImporter.getOrLoadMesh(obj.meshAssetPath)
+                        val sm = mesh?.subMeshes?.getOrNull(smIdx.coerceIn(0, (mesh.subMeshes.size - 1).coerceAtLeast(0)))
+                        if (sm != null && sm.vertices.size >= 9 && sm.indices.size >= 3) {
+                            val activeSlot = obj.uvSlots.getOrNull(obj.activeUvSlotIndex)
+                                ?: obj.uvSlots.firstOrNull() ?: ObjectUVMapSlot()
+                            var vertOffset = 0
+                            for (i in 0 until smIdx.coerceAtMost(mesh.subMeshes.size)) {
+                                vertOffset += mesh.subMeshes[i].vertices.size / 3
+                            }
+                            val effUvs = generateUVsForProjection(sm.vertices, sm.uvs, activeSlot, vertOffset)
+                            val meshSpan = estimateMeshWorldSpan(sm.vertices)
+                            val radius3d = (meshSpan * (brushSizePx / max(w.toFloat(), 256f)) * 0.55f)
+                                .coerceIn(0.008f, 1.5f)
+                            val isEraser = (tool == Estudio3DPaintTool.BORRACHA)
+
+                            val prevW = sess.lastWorldHit
+                            val p0x = if (prevW != null && sess.lastHitSubMeshIdx == smIdx) prevW[0] else worldX
+                            val p0y = if (prevW != null && sess.lastHitSubMeshIdx == smIdx) prevW[1] else worldY
+                            val p0z = if (prevW != null && sess.lastHitSubMeshIdx == smIdx) prevW[2] else worldZ
+                            val d3d = sqrt((worldX - p0x) * (worldX - p0x) + (worldY - p0y) * (worldY - p0y) + (worldZ - p0z) * (worldZ - p0z))
+                            val stepLimit = if (d3d > radius3d * 1.4f && d3d < meshSpan * 0.45f) {
+                                max(1, (d3d / (radius3d * 0.4f)).roundToInt().coerceAtMost(10))
+                            } else 1
+
+                            var anyModified = false
+                            val dirtyRect = IntArray(4) { -1 }
+                            for (step in 1..stepLimit) {
+                                val t = step.toFloat() / stepLimit.toFloat()
+                                val hx = p0x + (worldX - p0x) * t
+                                val hy = p0y + (worldY - p0y) * t
+                                val hz = p0z + (worldZ - p0z) * t
+                                dirtyRect[0] = -1; dirtyRect[1] = -1; dirtyRect[2] = -1; dirtyRect[3] = -1
+                                val modified = NativeRustBridge.paint3DSphericalArgb(
+                                    targetArgb = sess.pixels,
+                                    texW = w,
+                                    texH = h,
+                                    vertices = sm.vertices,
+                                    uvs = effUvs,
+                                    indices = sm.indices,
+                                    hitX = hx,
+                                    hitY = hy,
+                                    hitZ = hz,
+                                    worldRadius = radius3d,
+                                    argbColor = colorArgb.toInt(),
+                                    opacity = opacity,
+                                    hardness = 0.72f,
+                                    isEraser = isEraser,
+                                    symMask = symmetryAxis.bitMask,
+                                    outDirtyRect = dirtyRect
+                                )
+                                if (modified) {
+                                    if (dirtyRect[2] >= dirtyRect[0] && dirtyRect[3] >= dirtyRect[1]) {
+                                        sess.markDirtyBounds(dirtyRect[0], dirtyRect[1], dirtyRect[2], dirtyRect[3])
+                                    } else {
+                                        sess.markFullDirty()
+                                    }
+                                    anyModified = true
+                                }
+                            }
+                            if (anyModified) {
+                                sess.bitmap.setPixels(sess.pixels, 0, w, 0, 0, w, h)
+                            }
+                            sess.lastWorldHit = floatArrayOf(worldX, worldY, worldZ)
+                            sess.lastHitSubMeshIdx = smIdx
+                            paintedSpherical = true
+                        }
+                    }
+
+                    if (!paintedSpherical) {
+                        val x0 = u0.coerceIn(0f, 1f) * (w - 1)
+                        val y0 = v0.coerceIn(0f, 1f) * (h - 1)
+                        val x1 = u1.coerceIn(0f, 1f) * (w - 1)
+                        val y1 = v1.coerceIn(0f, 1f) * (h - 1)
+                        val toolType = if (tool == Estudio3DPaintTool.BORRACHA) ToolType.ERASER else ToolType.BRUSH
+                        val isUWrap = abs(u1 - u0) > 0.72f && ((u0 < 0.15f && u1 > 0.85f) || (u0 > 0.85f && u1 < 0.15f))
+                        val isVWrap = abs(v1 - v0) > 0.72f && ((v0 < 0.15f && v1 > 0.85f) || (v0 > 0.85f && v1 < 0.15f))
+                        val isSeamJump = isUWrap || isVWrap
+                        val pts = if (isSeamJump) {
+                            listOf(StrokePoint(x1, y1, 1.0f))
+                        } else {
+                            listOf(StrokePoint(x0, y0, 1.0f), StrokePoint(x1, y1, 1.0f))
+                        }
+                        val stroke = DrawingStroke(
+                            tool = toolType,
+                            color = colorArgb,
+                            brushSize = brushSizePx.coerceIn(2f, 96f),
+                            opacity = opacity.coerceIn(0.05f, 1f),
+                            points = pts,
+                            brushPresetId = brushPresetId,
+                            customBrushParams = customBrushParams
+                        )
+                        KodanimaGraphicsEngine.drawStrokeToCanvas(stroke, sess.canvas, 1.0f, null, 1.0f)
+                        if (u1 < 0.06f || u1 > 0.94f) {
+                            val shift = if (u1 < 0.06f) w.toFloat() else -w.toFloat()
+                            sess.canvas.save()
+                            sess.canvas.translate(shift, 0f)
+                            KodanimaGraphicsEngine.drawStrokeToCanvas(stroke, sess.canvas, 1.0f, null, 1.0f)
+                            sess.canvas.restore()
+                        }
+                        sess.bitmap.getPixels(sess.pixels, 0, w, 0, 0, w, h)
+                        val rPad = (brushSizePx * 0.75f).roundToInt().coerceAtLeast(4)
+                        sess.markDirtyBounds(
+                            min(x0, x1).toInt() - rPad,
+                            min(y0, y1).toInt() - rPad,
+                            max(x0, x1).toInt() + rPad,
+                            max(y0, y1).toInt() + rPad
+                        )
+                    }
+                }
+                Estudio3DPaintTool.CONTAGOTAS -> Unit
+            }
+
+            liveRevisionCounter.incrementAndGet()
+            // Evict composite cache for this object so software 3D / GL preview refreshes immediately
+            compositeTexCache.evictAll()
+        }
+
+        val updatedLayers = if (obj.paintLayers.isEmpty()) {
+            baseLayers
+        } else null
+        val updatedObj = if (updatedLayers != null) {
+            obj.copy(paintLayers = updatedLayers, activePaintLayerIndex = targetIdx)
+        } else obj
+
+        val finalObj = if (requiresFlush) {
+            flushActivePaintSession(updatedObj)
+        } else updatedObj
+
+        return LivePaintStepOutcome(
+            updatedObject = finalObj,
+            pickedColorArgb = null,
+            requiresImmediateFlush = requiresFlush
+        )
+    }
+
+    /**
+     * Commits pending pixels in the active mutable `LivePaintSession` back to Base64 PNG ONCE
+     * (on pointer release `ACTION_UP`), recording a compact 256x256 Dirty-Tile Undo entry.
+     */
+    fun flushActivePaintSession(obj: SceneObject3D): SceneObject3D {
+        val sessSnapshot: LivePaintSession
+        val encodedB64: String
+        synchronized(sessionLock) {
+            val sess = activeSession ?: return obj
+            if (sess.objectId != obj.id || !sess.dirty || sess.bitmap.isRecycled) {
+                sess.lastWorldHit = null
+                sess.lastHitSubMeshIdx = -1
+                return obj
+            }
+            sessSnapshot = sess
+            val before = sess.strokeBeforePixels
+            if (before != null && sess.maxDirtyX >= sess.minDirtyX && sess.maxDirtyY >= sess.minDirtyY) {
+                val patches = buildDirtyTilePatches(
+                    before = before,
+                    after = sess.pixels,
+                    texW = sess.width,
+                    texH = sess.height,
+                    minX = sess.minDirtyX,
+                    minY = sess.minDirtyY,
+                    maxX = sess.maxDirtyX,
+                    maxY = sess.maxDirtyY
+                )
+                if (patches.isNotEmpty()) {
+                    val stack = paintUndoStacks.getOrPut(obj.id) { mutableListOf() }
+                    stack.add(
+                        TileUndoEntry(
+                            objectId = obj.id,
+                            layerId = sess.layerId,
+                            texWidth = sess.width,
+                            texHeight = sess.height,
+                            tiles = patches
+                        )
+                    )
+                    val maxUndo = HardwareCapabilitiesEngine.currentProfile.maxUndoHistory.coerceIn(6, 24)
+                    while (stack.size > maxUndo) {
+                        stack.removeAt(0)
+                    }
+                    paintRedoStacks[obj.id]?.clear()
+                }
+            }
+            encodedB64 = encodeBitmapToPngBase64(sess.bitmap)
+            sess.dirty = false
+            sess.strokeBeforePixels = sess.pixels.copyOf()
+            sess.resetDirtyBounds()
+            sess.lastWorldHit = null
+            sess.lastHitSubMeshIdx = -1
+        }
+
+        val layers = obj.paintLayers.ifEmpty {
+            listOf(ObjectTexturePaintLayer(id = sessSnapshot.layerId, name = "Camada 1"))
+        }
+        val targetIdx = layers.indexOfFirst { it.id == sessSnapshot.layerId }
+            .let { if (it >= 0) it else obj.activePaintLayerIndex.coerceIn(0, layers.lastIndex) }
+        val updatedLayers = layers.toMutableList()
+        updatedLayers[targetIdx] = updatedLayers[targetIdx].copy(
+            pixelsBase64 = encodedB64,
+            texWidth = sessSnapshot.width,
+            texHeight = sessSnapshot.height
+        )
+        clearCaches()
+        return obj.copy(
+            paintLayers = updatedLayers,
+            activePaintLayerIndex = targetIdx
+        )
+    }
+
+    private fun buildDirtyTilePatches(
+        before: IntArray,
+        after: IntArray,
+        texW: Int,
+        texH: Int,
+        minX: Int,
+        minY: Int,
+        maxX: Int,
+        maxY: Int
+    ): List<DirtyTilePatch> {
+        if (before.size != texW * texH || after.size != texW * texH) return emptyList()
+        val startTx = (minX.coerceIn(0, texW - 1)) / UNDO_TILE_SIZE
+        val endTx = (maxX.coerceIn(0, texW - 1)) / UNDO_TILE_SIZE
+        val startTy = (minY.coerceIn(0, texH - 1)) / UNDO_TILE_SIZE
+        val endTy = (maxY.coerceIn(0, texH - 1)) / UNDO_TILE_SIZE
+
+        val patches = ArrayList<DirtyTilePatch>()
+        for (ty in startTy..endTy) {
+            val py0 = ty * UNDO_TILE_SIZE
+            val tileH = min(UNDO_TILE_SIZE, texH - py0)
+            for (tx in startTx..endTx) {
+                val px0 = tx * UNDO_TILE_SIZE
+                val tileW = min(UNDO_TILE_SIZE, texW - px0)
+                val bTile = IntArray(tileW * tileH)
+                val aTile = IntArray(tileW * tileH)
+                var changed = false
+                for (row in 0 until tileH) {
+                    val srcOff = (py0 + row) * texW + px0
+                    val dstOff = row * tileW
+                    for (col in 0 until tileW) {
+                        val bVal = before[srcOff + col]
+                        val aVal = after[srcOff + col]
+                        bTile[dstOff + col] = bVal
+                        aTile[dstOff + col] = aVal
+                        if (bVal != aVal) changed = true
+                    }
+                }
+                if (changed) {
+                    patches.add(DirtyTilePatch(px0, py0, tileW, tileH, bTile, aTile))
+                }
+            }
+        }
+        return patches
+    }
+
+    fun undoPaintTile(obj: SceneObject3D): SceneObject3D? {
+        val stack = paintUndoStacks[obj.id] ?: return null
+        if (stack.isEmpty()) return null
+        val entry = stack.removeAt(stack.lastIndex)
+        val redo = paintRedoStacks.getOrPut(obj.id) { mutableListOf() }
+        redo.add(entry)
+        return applyTilePatchEntry(obj, entry, applyBefore = true)
+    }
+
+    fun redoPaintTile(obj: SceneObject3D): SceneObject3D? {
+        val stack = paintRedoStacks[obj.id] ?: return null
+        if (stack.isEmpty()) return null
+        val entry = stack.removeAt(stack.lastIndex)
+        val undo = paintUndoStacks.getOrPut(obj.id) { mutableListOf() }
+        undo.add(entry)
+        return applyTilePatchEntry(obj, entry, applyBefore = false)
+    }
+
+    private fun applyTilePatchEntry(
+        obj: SceneObject3D,
+        entry: TileUndoEntry,
+        applyBefore: Boolean
+    ): SceneObject3D? {
+        val idx = obj.paintLayers.indexOfFirst { it.id == entry.layerId }
+        if (idx !in obj.paintLayers.indices) return null
+        val layer = obj.paintLayers[idx]
+        val w = entry.texWidth.coerceAtLeast(1)
+        val h = entry.texHeight.coerceAtLeast(1)
+        val bmp = decodeBitmapFromBase64(layer.pixelsBase64)?.let { decoded ->
+            if (decoded.width == w && decoded.height == h && decoded.isMutable) decoded
+            else Bitmap.createScaledBitmap(decoded, w, h, true).copy(Bitmap.Config.ARGB_8888, true).also {
+                if (!decoded.isRecycled) decoded.recycle()
+            }
+        } ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+
+        val px = IntArray(w * h)
+        bmp.getPixels(px, 0, w, 0, 0, w, h)
+        for (tile in entry.tiles) {
+            val src = if (applyBefore) tile.beforePixels else tile.afterPixels
+            for (row in 0 until tile.tileH) {
+                val py = tile.tileY + row
+                if (py !in 0 until h) continue
+                val dstOff = py * w + tile.tileX
+                val srcOff = row * tile.tileW
+                val copyW = min(tile.tileW, w - tile.tileX)
+                if (copyW > 0) {
+                    System.arraycopy(src, srcOff, px, dstOff, copyW)
+                }
+            }
+        }
+        bmp.setPixels(px, 0, w, 0, 0, w, h)
+        val b64 = encodeBitmapToPngBase64(bmp)
+        if (!bmp.isRecycled) bmp.recycle()
+
+        synchronized(sessionLock) {
+            val cur = activeSession
+            if (cur != null && cur.objectId == obj.id && cur.layerId == layer.id &&
+                cur.width == w && cur.height == h && !cur.bitmap.isRecycled
+            ) {
+                System.arraycopy(px, 0, cur.pixels, 0, px.size)
+                cur.bitmap.setPixels(cur.pixels, 0, w, 0, 0, w, h)
+                cur.strokeBeforePixels = px.copyOf()
+                cur.dirty = false
+                cur.resetDirtyBounds()
+            }
+        }
+
+        val updatedLayers = obj.paintLayers.toMutableList()
+        updatedLayers[idx] = layer.copy(pixelsBase64 = b64, texWidth = w, texHeight = h)
+        clearCaches()
+        liveRevisionCounter.incrementAndGet()
+        return obj.copy(paintLayers = updatedLayers, activePaintLayerIndex = idx)
+    }
+
+    /**
+     * Dilates UV island border texels outward by [radiusPx] to eliminate mipmap/seam bleeding artifacts.
+     */
+    fun applyUvSeamPaddingToLayer(
+        layer: ObjectTexturePaintLayer,
+        radiusPx: Int = 4
+    ): ObjectTexturePaintLayer {
+        if (layer.pixelsBase64.isNullOrBlank()) return layer
+        val maxTex = resolveTierMaxPaintTex()
+        val w = layer.texWidth.coerceIn(64, maxTex)
+        val h = layer.texHeight.coerceIn(64, maxTex)
+        val bmp = decodeBitmapFromBase64(layer.pixelsBase64)?.let { decoded ->
+            if (decoded.width == w && decoded.height == h && decoded.isMutable) decoded
+            else Bitmap.createScaledBitmap(decoded, w, h, true).copy(Bitmap.Config.ARGB_8888, true).also {
+                if (!decoded.isRecycled) decoded.recycle()
+            }
+        } ?: return layer
+
+        val px = IntArray(w * h)
+        bmp.getPixels(px, 0, w, 0, 0, w, h)
+        NativeRustBridge.applyUvSeamPaddingArgb(px, w, h, radiusPx.coerceIn(1, 16))
+        bmp.setPixels(px, 0, w, 0, 0, w, h)
+        val outB64 = encodeBitmapToPngBase64(bmp)
+        if (!bmp.isRecycled) bmp.recycle()
+        synchronized(sessionLock) {
+            val cur = activeSession
+            if (cur != null && cur.layerId == layer.id && cur.width == w && cur.height == h && !cur.bitmap.isRecycled) {
+                System.arraycopy(px, 0, cur.pixels, 0, px.size)
+                cur.bitmap.setPixels(cur.pixels, 0, w, 0, 0, w, h)
+                cur.strokeBeforePixels = px.copyOf()
+                cur.dirty = false
+            }
+        }
+        clearCaches()
+        liveRevisionCounter.incrementAndGet()
+        return layer.copy(pixelsBase64 = outB64, texWidth = w, texHeight = h)
+    }
+
+    /**
+     * Samples the composited surface ARGB color at normalized UV coordinates for `CONTAGOTAS`.
+     */
+    fun sampleColorAtUV(
+        obj: SceneObject3D,
+        u: Float,
+        v: Float,
+        baseSubMesh: Mesh3DSubMesh? = null
+    ): Int {
+        val comp = resolveCompositeObjectTexture(
+            obj = obj,
+            basePixels = baseSubMesh?.texturePixels,
+            baseW = baseSubMesh?.textureWidth ?: 0,
+            baseH = baseSubMesh?.textureHeight ?: 0,
+            baseColorArgb = baseSubMesh?.baseColorArgb ?: obj.colorTint.toInt()
+        )
+        if (comp != null && comp.width > 0 && comp.height > 0 && comp.pixels.isNotEmpty()) {
+            val px = (u.coerceIn(0f, 1f) * (comp.width - 1)).roundToInt().coerceIn(0, comp.width - 1)
+            val py = (v.coerceIn(0f, 1f) * (comp.height - 1)).roundToInt().coerceIn(0, comp.height - 1)
+            val c = comp.pixels[py * comp.width + px]
+            if (((c ushr 24) and 0xFF) > 0) {
+                return (0xFF shl 24) or (c and 0x00FFFFFF)
+            }
+        }
+        if (baseSubMesh?.texturePixels != null && baseSubMesh.textureWidth > 0 && baseSubMesh.textureHeight > 0) {
+            val px = (u.coerceIn(0f, 1f) * (baseSubMesh.textureWidth - 1)).roundToInt().coerceIn(0, baseSubMesh.textureWidth - 1)
+            val py = (v.coerceIn(0f, 1f) * (baseSubMesh.textureHeight - 1)).roundToInt().coerceIn(0, baseSubMesh.textureHeight - 1)
+            val c = baseSubMesh.texturePixels[py * baseSubMesh.textureWidth + px]
+            return (0xFF shl 24) or (c and 0x00FFFFFF)
+        }
+        val base = baseSubMesh?.baseColorArgb ?: obj.colorTint.toInt()
+        return (0xFF shl 24) or (base and 0x00FFFFFF)
+    }
+
+    /**
+     * Paints a brush, eraser, wet-smudge (Molhador), or bucket stroke segment onto [layer] in normalized [0..1] UV space.
+     * Kept compatible for standalone/test callers while honoring tier texture resolution up to 2048px.
      */
     fun paintStrokeSegmentOnLayer(
         layer: ObjectTexturePaintLayer,
@@ -387,8 +1137,10 @@ object Studio3DPaintEngine {
         brushPresetId: Int = 1,
         customBrushParams: String? = null
     ): ObjectTexturePaintLayer {
-        val w = layer.texWidth.coerceIn(64, 1024)
-        val h = layer.texHeight.coerceIn(64, 1024)
+        if (tool == Estudio3DPaintTool.CONTAGOTAS) return layer
+        val maxTex = resolveTierMaxPaintTex()
+        val w = layer.texWidth.coerceIn(64, maxTex)
+        val h = layer.texHeight.coerceIn(64, maxTex)
         val bmp = decodeBitmapFromBase64(layer.pixelsBase64)?.let { decoded ->
             if (decoded.width == w && decoded.height == h && decoded.isMutable) {
                 decoded
@@ -405,9 +1157,21 @@ object Studio3DPaintEngine {
         val y1 = v1.coerceIn(0f, 1f) * (h - 1)
 
         when (tool) {
+            Estudio3DPaintTool.BALDE -> {
+                val px = IntArray(w * h)
+                bmp.getPixels(px, 0, w, 0, 0, w, h)
+                val sx = x1.roundToInt().coerceIn(0, w - 1)
+                val sy = y1.roundToInt().coerceIn(0, h - 1)
+                NativeRustBridge.bucketFillUvArgb(px, w, h, sx, sy, colorArgb.toInt(), 36)
+                bmp.setPixels(px, 0, w, 0, 0, w, h)
+            }
             Estudio3DPaintTool.MOLHADOR -> {
-                applyWetSmudgeOnBitmap(
-                    bitmap = bmp,
+                val px = IntArray(w * h)
+                bmp.getPixels(px, 0, w, 0, 0, w, h)
+                applyWetSmudgeOnPixels(
+                    pixels = px,
+                    w = w,
+                    h = h,
                     x0 = x0,
                     y0 = y0,
                     x1 = x1,
@@ -415,13 +1179,13 @@ object Studio3DPaintEngine {
                     radiusPx = (brushSizePx * 0.65f).coerceIn(3f, 52f),
                     strength = (opacity * 0.82f).coerceIn(0.15f, 0.92f)
                 )
+                bmp.setPixels(px, 0, w, 0, 0, w, h)
             }
             Estudio3DPaintTool.PINCEL, Estudio3DPaintTool.BORRACHA -> {
                 val canvas = Canvas(bmp)
                 val toolType = if (tool == Estudio3DPaintTool.BORRACHA) ToolType.ERASER else ToolType.BRUSH
-                // Avoid connecting strokes that wrap across UV seam edges (e.g. u wrapping 0.98 -> 0.02)
-                val isUWrap = kotlin.math.abs(u1 - u0) > 0.72f && ((u0 < 0.15f && u1 > 0.85f) || (u0 > 0.85f && u1 < 0.15f))
-                val isVWrap = kotlin.math.abs(v1 - v0) > 0.72f && ((v0 < 0.15f && v1 > 0.85f) || (v0 > 0.85f && v1 < 0.15f))
+                val isUWrap = abs(u1 - u0) > 0.72f && ((u0 < 0.15f && u1 > 0.85f) || (u0 > 0.85f && u1 < 0.15f))
+                val isVWrap = abs(v1 - v0) > 0.72f && ((v0 < 0.15f && v1 > 0.85f) || (v0 > 0.85f && v1 < 0.15f))
                 val isSeamJump = isUWrap || isVWrap
                 val pts = if (isSeamJump) {
                     listOf(StrokePoint(x1, y1, 1.0f))
@@ -439,7 +1203,6 @@ object Studio3DPaintEngine {
                 )
                 KodanimaGraphicsEngine.drawStrokeToCanvas(stroke, canvas, 1.0f, null, 1.0f)
 
-                // Mirror stamp lightly across horizontal UV seam boundary when painting near u=0 or u=1
                 if (u1 < 0.06f || u1 > 0.94f) {
                     val shift = if (u1 < 0.06f) w.toFloat() else -w.toFloat()
                     canvas.save()
@@ -448,6 +1211,7 @@ object Studio3DPaintEngine {
                     canvas.restore()
                 }
             }
+            Estudio3DPaintTool.CONTAGOTAS -> Unit
         }
 
         val updatedB64 = encodeBitmapToPngBase64(bmp)
@@ -458,8 +1222,10 @@ object Studio3DPaintEngine {
     /**
      * Wet smudge / blend tool ("Molhador"): drags and softens surrounding pigment along the stroke vector.
      */
-    private fun applyWetSmudgeOnBitmap(
-        bitmap: Bitmap,
+    private fun applyWetSmudgeOnPixels(
+        pixels: IntArray,
+        w: Int,
+        h: Int,
         x0: Float,
         y0: Float,
         x1: Float,
@@ -467,10 +1233,6 @@ object Studio3DPaintEngine {
         radiusPx: Float,
         strength: Float
     ) {
-        val w = bitmap.width
-        val h = bitmap.height
-        val pixels = IntArray(w * h)
-        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
         val dx = x1 - x0
         val dy = y1 - y0
         val dist = hypot(dx, dy)
@@ -507,7 +1269,6 @@ object Studio3DPaintEngine {
 
                     val sx = (sampleBaseX + ox * 0.85f).roundToInt().coerceIn(0, w - 1)
                     val sy = (sampleBaseY + oy * 0.85f).roundToInt().coerceIn(0, h - 1)
-                    // 4-tap neighbor soften around source coordinate
                     val c0 = work[sy * w + sx]
                     val c1 = work[sy * w + min(w - 1, sx + 1)]
                     val c2 = work[min(h - 1, sy + 1) * w + sx]
@@ -531,7 +1292,7 @@ object Studio3DPaintEngine {
                 }
             }
         }
-        bitmap.setPixels(work, 0, w, 0, 0, w, h)
+        System.arraycopy(work, 0, pixels, 0, pixels.size)
     }
 
     /**
@@ -541,16 +1302,17 @@ object Studio3DPaintEngine {
     fun mergePaintLayersIntoSingleUv(
         obj: SceneObject3D,
         baseSubMesh: Mesh3DSubMesh? = null,
-        texSize: Int = 512
+        texSize: Int = HardwareCapabilitiesEngine.currentProfile.max3DPaintTexturePx
     ): String {
-        val outSize = texSize.coerceIn(128, 1024)
+        val flushedObj = flushActivePaintSession(obj)
+        val outSize = texSize.coerceIn(128, resolveTierMaxPaintTex())
         val outBmp = Bitmap.createBitmap(outSize, outSize, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(outBmp)
         val drawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
 
-        val baseColor = baseSubMesh?.baseColorArgb ?: obj.colorTint.toInt()
-        val activeSlot = obj.uvSlots.getOrNull(obj.activeUvSlotIndex) ?: obj.uvSlots.firstOrNull()
-        val bakedBuf = decodePixelsFromBase64(obj.bakedTextureBase64)
+        val baseColor = baseSubMesh?.baseColorArgb ?: flushedObj.colorTint.toInt()
+        val activeSlot = flushedObj.uvSlots.getOrNull(flushedObj.activeUvSlotIndex) ?: flushedObj.uvSlots.firstOrNull()
+        val bakedBuf = decodePixelsFromBase64(flushedObj.bakedTextureBase64)
         val slotBuf = decodePixelsFromBase64(activeSlot?.textureBase64)
 
         when {
@@ -578,7 +1340,7 @@ object Studio3DPaintEngine {
         }
 
         val layerPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
-        for (layer in obj.paintLayers) {
+        for (layer in flushedObj.paintLayers) {
             if (!layer.isVisible || layer.opacity <= 0.01f || layer.pixelsBase64.isNullOrBlank()) continue
             val buf = decodePixelsFromBase64(layer.pixelsBase64) ?: continue
             val lBmp = Bitmap.createBitmap(buf.width, buf.height, Bitmap.Config.ARGB_8888)
@@ -598,8 +1360,8 @@ object Studio3DPaintEngine {
 
     /**
      * Resolves a fast cached composite texture pixel buffer for software 3D rasterization
-     * combining base mesh texture/color, active UV slot custom texture, baked merged UV, and live paint layers.
-     * Returns null when the submesh has no custom UV texture or visible paint overlays (zero overhead fast path).
+     * combining base mesh texture/color, active UV slot custom texture, baked merged UV,
+     * saved paint layers, and any live dirty `LivePaintSession` overlay (zero-latency strokes!).
      */
     fun resolveCompositeObjectTexture(
         obj: SceneObject3D,
@@ -608,10 +1370,23 @@ object Studio3DPaintEngine {
         baseH: Int,
         baseColorArgb: Int
     ): DecodedTextureBuffer? {
+        val liveSnapshot: DecodedTextureBuffer?
+        val liveLayerId: String?
+        synchronized(sessionLock) {
+            val s = activeSession?.takeIf { it.objectId == obj.id && it.dirty && !it.bitmap.isRecycled }
+            if (s != null) {
+                liveSnapshot = DecodedTextureBuffer(s.pixels.copyOf(), s.width, s.height)
+                liveLayerId = s.layerId
+            } else {
+                liveSnapshot = null
+                liveLayerId = null
+            }
+        }
         val activeSlot = obj.uvSlots.getOrNull(obj.activeUvSlotIndex) ?: obj.uvSlots.firstOrNull()
         val hasSlotTex = !activeSlot?.textureBase64.isNullOrBlank()
         val hasBaked = !obj.bakedTextureBase64.isNullOrBlank()
-        val hasVisiblePaint = obj.paintLayers.any { it.isVisible && it.opacity > 0.01f && !it.pixelsBase64.isNullOrBlank() }
+        val hasVisiblePaint = liveSnapshot != null ||
+            obj.paintLayers.any { it.isVisible && it.opacity > 0.01f && !it.pixelsBase64.isNullOrBlank() }
 
         if (!hasSlotTex && !hasBaked && !hasVisiblePaint) {
             return null
@@ -622,6 +1397,9 @@ object Studio3DPaintEngine {
         cacheKey = cacheKey * 31 + (activeSlot?.textureBase64?.hashCode() ?: 0)
         cacheKey = cacheKey * 31 + baseColorArgb
         cacheKey = cacheKey * 31 + (basePixels?.size ?: 0)
+        if (liveSnapshot != null) {
+            cacheKey = cacheKey * 31 + liveRevisionCounter.get()
+        }
         for (layer in obj.paintLayers) {
             if (!layer.isVisible || layer.opacity <= 0.01f) continue
             cacheKey = cacheKey * 31 + (layer.pixelsBase64?.hashCode() ?: 0)
@@ -629,14 +1407,17 @@ object Studio3DPaintEngine {
             cacheKey = cacheKey * 31 + (layer.opacity * 100f).roundToInt()
         }
 
-        compositeTexCache.get(cacheKey)?.let { return it }
+        if (liveSnapshot == null) {
+            compositeTexCache.get(cacheKey)?.let { return it }
+        }
 
+        val maxTex = resolveTierMaxPaintTex()
         val slotBuf = decodePixelsFromBase64(activeSlot?.textureBase64)
         val bakedBuf = decodePixelsFromBase64(obj.bakedTextureBase64)
-        val outW = bakedBuf?.width ?: slotBuf?.width ?: (if (basePixels != null && baseW > 0) baseW else 256)
-        val outH = bakedBuf?.height ?: slotBuf?.height ?: (if (basePixels != null && baseH > 0) baseH else 256)
-        val targetW = outW.coerceIn(64, 1024)
-        val targetH = outH.coerceIn(64, 1024)
+        val outW = liveSnapshot?.width ?: bakedBuf?.width ?: slotBuf?.width ?: (if (basePixels != null && baseW > 0) baseW else 256)
+        val outH = liveSnapshot?.height ?: bakedBuf?.height ?: slotBuf?.height ?: (if (basePixels != null && baseH > 0) baseH else 256)
+        val targetW = outW.coerceIn(64, maxTex)
+        val targetH = outH.coerceIn(64, maxTex)
 
         val compBmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(compBmp)
@@ -671,7 +1452,18 @@ object Studio3DPaintEngine {
 
         val layerPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
         for (layer in obj.paintLayers) {
-            if (!layer.isVisible || layer.opacity <= 0.01f || layer.pixelsBase64.isNullOrBlank()) continue
+            if (!layer.isVisible || layer.opacity <= 0.01f) continue
+            if (liveSnapshot != null && layer.id == liveLayerId) {
+                val liveBmp = Bitmap.createBitmap(liveSnapshot.width, liveSnapshot.height, Bitmap.Config.ARGB_8888)
+                liveBmp.setPixels(liveSnapshot.pixels, 0, liveSnapshot.width, 0, 0, liveSnapshot.width, liveSnapshot.height)
+                layerPaint.alpha = (layer.opacity.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+                KodanimaGraphicsEngine.applyLayerBlendMode(layerPaint, layer.blendEffect)
+                canvas.drawBitmap(liveBmp, null, Rect(0, 0, targetW, targetH), layerPaint)
+                layerPaint.xfermode = null
+                liveBmp.recycle()
+                continue
+            }
+            if (layer.pixelsBase64.isNullOrBlank()) continue
             val lBuf = decodePixelsFromBase64(layer.pixelsBase64) ?: continue
             val lBmp = Bitmap.createBitmap(lBuf.width, lBuf.height, Bitmap.Config.ARGB_8888)
             lBmp.setPixels(lBuf.pixels, 0, lBuf.width, 0, 0, lBuf.width, lBuf.height)
@@ -687,7 +1479,9 @@ object Studio3DPaintEngine {
         if (!compBmp.isRecycled) compBmp.recycle()
 
         return DecodedTextureBuffer(outPixels, targetW, targetH).also {
-            compositeTexCache.put(cacheKey, it)
+            if (liveSnapshot == null) {
+                compositeTexCache.put(cacheKey, it)
+            }
         }
     }
 }

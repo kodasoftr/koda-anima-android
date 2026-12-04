@@ -309,6 +309,9 @@ impl PowerAndPerfManager {
     }
 
     pub fn compute_policy(&self) -> PowerPerfPolicySnapshot {
+        if self.wake_flag.load(Ordering::Acquire) == false && !self.metrics.is_interacting {
+            // Normal idle evaluation falls through below
+        }
         let mode = self.sub_mode.parent_mode();
         let heavy_scene = self.metrics.active_layers >= 6
             || self.metrics.active_symbols >= 4
@@ -321,7 +324,9 @@ impl PowerAndPerfManager {
         );
 
         // Thermal Guard stepdown: 120Hz -> 90Hz -> 60Hz -> 30Hz (no sudden frame drops).
-        let effective_fps_cap = if base_fps == 0 {
+        let effective_fps_cap = if self.metrics.display_max_hz == 0 {
+            0
+        } else if base_fps == 0 {
             0
         } else {
             match self.thermal {
@@ -408,6 +413,7 @@ impl PowerAndPerfManager {
 }
 
 static GLOBAL_POWER_PERF: OnceLock<Mutex<PowerAndPerfManager>> = OnceLock::new();
+static SAVED_DISPLAY_HZ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(60);
 
 pub fn global_power_perf() -> &'static Mutex<PowerAndPerfManager> {
     GLOBAL_POWER_PERF.get_or_init(|| Mutex::new(PowerAndPerfManager::new()))
@@ -432,6 +438,32 @@ pub fn set_power_thermal_code(code: &str) -> PowerPerfPolicySnapshot {
 pub fn set_power_interacting(interacting: bool) -> PowerPerfPolicySnapshot {
     if let Ok(mut mgr) = global_power_perf().lock() {
         mgr.set_interacting(interacting);
+        return mgr.compute_policy();
+    }
+    PowerAndPerfManager::new().compute_policy()
+}
+
+pub fn update_display_and_hw_metrics(display_max_hz: u32, front_buffer_supported: bool) -> PowerPerfPolicySnapshot {
+    let clamped_hz = display_max_hz.clamp(24, 240);
+    SAVED_DISPLAY_HZ.store(clamped_hz, Ordering::Relaxed);
+    if let Ok(mut mgr) = global_power_perf().lock() {
+        mgr.metrics.display_max_hz = clamped_hz;
+        mgr.metrics.front_buffer_supported = front_buffer_supported;
+        return mgr.compute_policy();
+    }
+    PowerAndPerfManager::new().compute_policy()
+}
+
+pub fn set_app_paused(paused: bool) -> PowerPerfPolicySnapshot {
+    if let Ok(mut mgr) = global_power_perf().lock() {
+        mgr.metrics.is_interacting = false;
+        if paused {
+            mgr.metrics.display_max_hz = 0;
+        } else {
+            let restored = SAVED_DISPLAY_HZ.load(Ordering::Relaxed).clamp(24, 240);
+            mgr.metrics.display_max_hz = restored;
+            mgr.signal_wake();
+        }
         return mgr.compute_policy();
     }
     PowerAndPerfManager::new().compute_policy()

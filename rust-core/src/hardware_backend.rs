@@ -32,20 +32,24 @@ impl GpuBackendKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum CpuSimdLevel {
+    Aarch64DotProd,
     Aarch64Neon,
     ArmV7Neon,
     X86Avx2,
     X86Sse42,
+    X86Sse41,
     Scalar,
 }
 
 impl CpuSimdLevel {
     pub fn as_str(&self) -> &'static str {
         match self {
+            CpuSimdLevel::Aarch64DotProd => "AARCH64_DOTPROD",
             CpuSimdLevel::Aarch64Neon => "AARCH64_NEON",
             CpuSimdLevel::ArmV7Neon => "ARMV7_NEON",
             CpuSimdLevel::X86Avx2 => "X86_64_AVX2",
             CpuSimdLevel::X86Sse42 => "X86_64_SSE4_2",
+            CpuSimdLevel::X86Sse41 => "X86_64_SSE4_1",
             CpuSimdLevel::Scalar => "SCALAR",
         }
     }
@@ -53,10 +57,22 @@ impl CpuSimdLevel {
     pub fn lane_width(&self) -> usize {
         match self {
             CpuSimdLevel::X86Avx2 => 8,
-            CpuSimdLevel::Aarch64Neon | CpuSimdLevel::ArmV7Neon | CpuSimdLevel::X86Sse42 => 4,
+            CpuSimdLevel::Aarch64DotProd
+            | CpuSimdLevel::Aarch64Neon
+            | CpuSimdLevel::ArmV7Neon
+            | CpuSimdLevel::X86Sse42
+            | CpuSimdLevel::X86Sse41 => 4,
             CpuSimdLevel::Scalar => 1,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum GpuTier {
+    LowEntry,
+    Mid,
+    HighFlagship,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -70,13 +86,108 @@ pub struct HardwareCapabilitiesReport {
     pub fallback_chain: Vec<GpuBackendKind>,
     pub zero_copy_native_window: bool,
     pub gpu_vendor_hint: String,
+    pub gpu_tier: GpuTier,
+    pub max_texture_size: u32,
+    pub max_fbo_resolution: u32,
+    pub max_color_attachments: u32,
+    pub msaa_samples: u32,
+    pub supports_float_fbo: bool,
+    pub supports_front_buffer_ext: bool,
+    pub available_ram_mb: u32,
+    pub display_max_hz: u32,
+}
+
+/// Parses Linux `/sys/devices/system/cpu/online` (e.g. `"0-7"` or `"0-3,6-7"`) cleanly without panics.
+pub fn parse_online_cpu_cores() -> usize {
+    if let Ok(raw) = std::fs::read_to_string("/sys/devices/system/cpu/online") {
+        let mut count = 0usize;
+        for part in raw.trim().split(',') {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some((a, b)) = trimmed.split_once('-') {
+                if let (Ok(start), Ok(end)) = (a.trim().parse::<usize>(), b.trim().parse::<usize>()) {
+                    if end >= start {
+                        count = count.saturating_add(end - start + 1);
+                    }
+                }
+            } else if trimmed.parse::<usize>().is_ok() {
+                count = count.saturating_add(1);
+            }
+        }
+        if count > 0 {
+            return count;
+        }
+    }
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2)
+        .max(1)
+}
+
+/// Best-effort thread affinity binding for current worker thread.
+/// Ignores EPERM / SELinux denials gracefully and returns `false` on unsupported paths.
+pub fn apply_thread_affinity_best_effort(policy_code: &str) -> bool {
+    #[cfg(target_os = "android")]
+    {
+        #[repr(C)]
+        struct CpuSet([u64; 16]);
+        extern "C" {
+            fn sched_setaffinity(pid: c_int, cpusetsize: usize, mask: *const CpuSet) -> c_int;
+        }
+        let cores = parse_online_cpu_cores().clamp(1, 64);
+        if cores <= 1 {
+            return false;
+        }
+        let upper = policy_code.trim().to_ascii_uppercase();
+        let mut mask_bits: u64 = 0;
+        match upper.as_str() {
+            "LITTLE_CORES_ONLY" | "ECO" => {
+                let little_n = (cores / 2).max(1);
+                for i in 0..little_n {
+                    mask_bits |= 1u64 << i;
+                }
+            }
+            "BIG_CORES_PREFERRED" | "TURBO" => {
+                let big_start = cores / 2;
+                for i in big_start..cores {
+                    mask_bits |= 1u64 << i;
+                }
+            }
+            _ => {
+                for i in 0..cores {
+                    mask_bits |= 1u64 << i;
+                }
+            }
+        }
+        if mask_bits == 0 {
+            return false;
+        }
+        let mut set = CpuSet([0u64; 16]);
+        set.0[0] = mask_bits;
+        // SAFETY: `set` is stack-allocated 128-byte cpu_set_t passing valid size and current thread (`pid=0`).
+        let rc = unsafe { sched_setaffinity(0, std::mem::size_of::<CpuSet>(), &set as *const CpuSet) };
+        rc == 0
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = policy_code;
+        false
+    }
 }
 
 /// Detects the active CPU SIMD vector capability at runtime with zero panics.
 pub fn detect_cpu_simd() -> CpuSimdLevel {
     #[cfg(target_arch = "aarch64")]
     {
-        return CpuSimdLevel::Aarch64Neon;
+        if std::arch::is_aarch64_feature_detected!("dotprod") {
+            return CpuSimdLevel::Aarch64DotProd;
+        }
+        if std::arch::is_aarch64_feature_detected!("neon") {
+            return CpuSimdLevel::Aarch64Neon;
+        }
+        return CpuSimdLevel::Scalar;
     }
     #[cfg(target_arch = "x86_64")]
     {
@@ -85,6 +196,9 @@ pub fn detect_cpu_simd() -> CpuSimdLevel {
         }
         if std::arch::is_x86_feature_detected!("sse4.2") {
             return CpuSimdLevel::X86Sse42;
+        }
+        if std::arch::is_x86_feature_detected!("sse4.1") {
+            return CpuSimdLevel::X86Sse41;
         }
         return CpuSimdLevel::Scalar;
     }
@@ -162,18 +276,87 @@ pub fn select_gpu_backend_chain(
     }
 }
 
+pub fn classify_gpu_tier(
+    supports_vulkan: bool,
+    gles_major: i32,
+    gpu_renderer_hint: &str,
+    max_texture_size: u32,
+    available_ram_mb: u32,
+) -> GpuTier {
+    let lower = gpu_renderer_hint.to_ascii_lowercase();
+    let is_legacy_tbdr = lower.contains("powervr")
+        || lower.contains("mali-400")
+        || lower.contains("mali-t")
+        || lower.contains("adreno (tm) 3")
+        || lower.contains("adreno 3")
+        || lower.contains("adreno (tm) 4")
+        || lower.contains("adreno 4")
+        || lower.contains("swiftshader");
+
+    if is_legacy_tbdr || gles_major < 3 || max_texture_size < 2048 || available_ram_mb < 900 {
+        GpuTier::LowEntry
+    } else if supports_vulkan
+        && max_texture_size >= 4096
+        && available_ram_mb >= 2048
+        && !lower.contains("mali-g5")
+    {
+        GpuTier::HighFlagship
+    } else {
+        GpuTier::Mid
+    }
+}
+
 pub fn probe_hardware_report(
     supports_vulkan: bool,
     gles_major: i32,
     gpu_renderer_hint: &str,
 ) -> HardwareCapabilitiesReport {
+    probe_hardware_report_extended(
+        supports_vulkan,
+        gles_major,
+        gpu_renderer_hint,
+        4096,
+        4,
+        false,
+        false,
+        2048,
+        60,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn probe_hardware_report_extended(
+    supports_vulkan: bool,
+    gles_major: i32,
+    gpu_renderer_hint: &str,
+    max_texture_size: u32,
+    max_color_attachments: u32,
+    supports_float_fbo: bool,
+    supports_front_buffer_ext: bool,
+    available_ram_mb: u32,
+    display_max_hz: u32,
+) -> HardwareCapabilitiesReport {
     let simd = detect_cpu_simd();
-    let cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(2)
-        .max(1);
+    let cores = parse_online_cpu_cores();
     let (active_gpu, chain) =
         select_gpu_backend_chain(supports_vulkan, gles_major, gpu_renderer_hint);
+    let safe_max_tex = max_texture_size.clamp(512, 16384);
+    let tier = classify_gpu_tier(
+        supports_vulkan,
+        gles_major,
+        gpu_renderer_hint,
+        safe_max_tex,
+        available_ram_mb,
+    );
+    let max_fbo_resolution = match tier {
+        GpuTier::LowEntry => safe_max_tex.min(1024),
+        GpuTier::Mid => safe_max_tex.min(2048),
+        GpuTier::HighFlagship => safe_max_tex.min(4096),
+    };
+    let msaa_samples = match tier {
+        GpuTier::LowEntry | GpuTier::Mid => 0,
+        GpuTier::HighFlagship => 4,
+    };
 
     HardwareCapabilitiesReport {
         target_os: std::env::consts::OS.to_string(),
@@ -185,6 +368,15 @@ pub fn probe_hardware_report(
         fallback_chain: chain,
         zero_copy_native_window: has_ndk_native_window_support(),
         gpu_vendor_hint: gpu_renderer_hint.to_string(),
+        gpu_tier: tier,
+        max_texture_size: safe_max_tex,
+        max_fbo_resolution,
+        max_color_attachments: max_color_attachments.max(1),
+        msaa_samples,
+        supports_float_fbo,
+        supports_front_buffer_ext,
+        available_ram_mb,
+        display_max_hz: display_max_hz.clamp(24, 240),
     }
 }
 
@@ -233,8 +425,8 @@ pub fn composite_premultiplied_row_simd(
 
     #[cfg(target_arch = "aarch64")]
     {
-        if count >= 4 {
-            // SAFETY: `aarch64` mandates NEON/ASIMD; lengths are bounded by `count`.
+        if count >= 4 && std::arch::is_aarch64_feature_detected!("neon") {
+            // SAFETY: NEON runtime feature detected and lengths are bounded by `count`.
             unsafe {
                 composite_row_neon(
                     &cov_row[..count],

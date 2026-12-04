@@ -665,15 +665,26 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onPause() {
+        super.onPause()
+        viewModel.onAppPaused()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.onAppResumed(applicationContext)
+    }
+
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        KodanimaBitmapPool.trimMemory(level)
+        viewModel.onAppTrimMemory(level)
     }
 
     @Deprecated("Deprecated in Java")
     override fun onLowMemory() {
         @Suppress("DEPRECATION")
         super.onLowMemory()
+        viewModel.onAppTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
         KodanimaBitmapPool.clear()
     }
 

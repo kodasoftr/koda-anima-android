@@ -118,7 +118,9 @@ import com.example.model.BucketGradientPreset
 import com.example.model.OnionGhostTransform
 import com.example.model.SymbolTransformToolMode
 import com.example.model.TransformSpaceMode
+import com.example.engine.NativeGL3DEngine
 import com.example.model.Estudio3DPaintTool
+import com.example.model.Symmetry3DAxis
 import com.example.model.UvUnwrapProjection
 import com.example.model.PerspectiveRulerSettings
 import com.example.model.RemoteLiveStroke
@@ -275,6 +277,7 @@ data class EditorUiState(
     val studio3DPaintTool: Estudio3DPaintTool = Estudio3DPaintTool.PINCEL,
     val studio3DPaintSize: Float = 14f,
     val studio3DPaintOpacity: Float = 1.0f,
+    val studio3DSymmetryAxis: Symmetry3DAxis = Symmetry3DAxis.NONE,
     val studio3DActiveAxisLock: Int = 0,          // 0=Livre, 1=X, 2=Y, 3=Z
     val studio3DTransformShortcutMode: Int = 0,  // 0=Livre, 1=Mover(G), 2=Girar(R), 3=Escalar(S)
     val studio3DMeshRevision: Int = 0,
@@ -5460,30 +5463,63 @@ class KodanimaViewModel : ViewModel() {
         bucketFillJob?.cancel()
         NativeRustBridge.cancelFloodFill()
         val stateBefore = _uiState.value
-        if (isInCameraOr3DContext(stateBefore) && camera3DUndoStack.isNotEmpty()) {
-            val prevCam = camera3DUndoStack.removeAt(camera3DUndoStack.lastIndex)
-            camera3DRedoStack.add(stateBefore.project.camera3D)
-            if (camera3DRedoStack.size > maxHistorySize) {
-                camera3DRedoStack.removeAt(0)
+        if (isInCameraOr3DContext(stateBefore)) {
+            val selObjId = if (stateBefore.stageSelection.type == StageTargetType.OBJECT_3D) {
+                stateBefore.stageSelection.id
+            } else {
+                stateBefore.project.camera3D.scene3DObjects.firstOrNull()?.id
             }
-            _uiState.update { st ->
-                val safeSel = if (st.stageSelection.type == StageTargetType.OBJECT_3D &&
-                    prevCam.scene3DObjects.none { it.id == st.stageSelection.id }
-                ) {
-                    StageSelection(StageTargetType.CAMERA, "camera")
-                } else st.stageSelection
-                val updatedProj = st.project.copy(camera3D = prevCam, updatedAt = System.currentTimeMillis())
-                multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
-                st.copy(
-                    project = updatedProj,
-                    stageSelection = safeSel,
-                    studio3DMeshRevision = st.studio3DMeshRevision + 1,
-                    statusMessage = "Ação 3D desfeita."
-                )
+            val inPaintFlow = stateBefore.studio3DPaintEnabled ||
+                stateBefore.isStudio3DUvPaintScreenOpen ||
+                stateBefore.isStudio3DUVUnfoldOpen
+            if (inPaintFlow && selObjId != null && Studio3DPaintEngine.hasPaintUndoFor(selObjId)) {
+                val targetObj = stateBefore.project.camera3D.scene3DObjects.firstOrNull { it.id == selObjId }
+                val undoneObj = targetObj?.let { Studio3DPaintEngine.undoPaintTile(it) }
+                if (undoneObj != null) {
+                    _uiState.update { st ->
+                        val cam = st.project.camera3D
+                        val nextObjs = cam.scene3DObjects.map { if (it.id == selObjId) undoneObj else it }
+                        val updatedProj = st.project.copy(
+                            camera3D = cam.copy(scene3DObjects = nextObjs),
+                            updatedAt = System.currentTimeMillis()
+                        )
+                        multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
+                        st.copy(
+                            project = updatedProj,
+                            studio3DMeshRevision = st.studio3DMeshRevision + 1,
+                            statusMessage = "Pintura 3D desfeita."
+                        )
+                    }
+                    scheduleObject3DTexSyncIfCoop(selObjId)
+                    updateUndoRedoAvailability()
+                    return
+                }
             }
-            scheduleCamera3DSyncIfCoop(includeTextures = true)
-            updateUndoRedoAvailability()
-            return
+            if (camera3DUndoStack.isNotEmpty()) {
+                val prevCam = camera3DUndoStack.removeAt(camera3DUndoStack.lastIndex)
+                camera3DRedoStack.add(stateBefore.project.camera3D)
+                if (camera3DRedoStack.size > maxHistorySize) {
+                    camera3DRedoStack.removeAt(0)
+                }
+                _uiState.update { st ->
+                    val safeSel = if (st.stageSelection.type == StageTargetType.OBJECT_3D &&
+                        prevCam.scene3DObjects.none { it.id == st.stageSelection.id }
+                    ) {
+                        StageSelection(StageTargetType.CAMERA, "camera")
+                    } else st.stageSelection
+                    val updatedProj = st.project.copy(camera3D = prevCam, updatedAt = System.currentTimeMillis())
+                    multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
+                    st.copy(
+                        project = updatedProj,
+                        stageSelection = safeSel,
+                        studio3DMeshRevision = st.studio3DMeshRevision + 1,
+                        statusMessage = "Ação 3D desfeita."
+                    )
+                }
+                scheduleCamera3DSyncIfCoop(includeTextures = true)
+                updateUndoRedoAvailability()
+                return
+            }
         }
         val frameIdx = stateBefore.currentFrameIndex
         val currFrame = stateBefore.project.frames.getOrNull(frameIdx) ?: return
@@ -5647,30 +5683,63 @@ class KodanimaViewModel : ViewModel() {
         bucketFillJob?.cancel()
         NativeRustBridge.cancelFloodFill()
         val stateBefore = _uiState.value
-        if (isInCameraOr3DContext(stateBefore) && camera3DRedoStack.isNotEmpty()) {
-            val nextCam = camera3DRedoStack.removeAt(camera3DRedoStack.lastIndex)
-            camera3DUndoStack.add(stateBefore.project.camera3D)
-            if (camera3DUndoStack.size > maxHistorySize) {
-                camera3DUndoStack.removeAt(0)
+        if (isInCameraOr3DContext(stateBefore)) {
+            val selObjId = if (stateBefore.stageSelection.type == StageTargetType.OBJECT_3D) {
+                stateBefore.stageSelection.id
+            } else {
+                stateBefore.project.camera3D.scene3DObjects.firstOrNull()?.id
             }
-            _uiState.update { st ->
-                val safeSel = if (st.stageSelection.type == StageTargetType.OBJECT_3D &&
-                    nextCam.scene3DObjects.none { it.id == st.stageSelection.id }
-                ) {
-                    StageSelection(StageTargetType.CAMERA, "camera")
-                } else st.stageSelection
-                val updatedProj = st.project.copy(camera3D = nextCam, updatedAt = System.currentTimeMillis())
-                multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
-                st.copy(
-                    project = updatedProj,
-                    stageSelection = safeSel,
-                    studio3DMeshRevision = st.studio3DMeshRevision + 1,
-                    statusMessage = "Ação 3D refeita."
-                )
+            val inPaintFlow = stateBefore.studio3DPaintEnabled ||
+                stateBefore.isStudio3DUvPaintScreenOpen ||
+                stateBefore.isStudio3DUVUnfoldOpen
+            if (inPaintFlow && selObjId != null && Studio3DPaintEngine.hasPaintRedoFor(selObjId)) {
+                val targetObj = stateBefore.project.camera3D.scene3DObjects.firstOrNull { it.id == selObjId }
+                val redoneObj = targetObj?.let { Studio3DPaintEngine.redoPaintTile(it) }
+                if (redoneObj != null) {
+                    _uiState.update { st ->
+                        val cam = st.project.camera3D
+                        val nextObjs = cam.scene3DObjects.map { if (it.id == selObjId) redoneObj else it }
+                        val updatedProj = st.project.copy(
+                            camera3D = cam.copy(scene3DObjects = nextObjs),
+                            updatedAt = System.currentTimeMillis()
+                        )
+                        multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
+                        st.copy(
+                            project = updatedProj,
+                            studio3DMeshRevision = st.studio3DMeshRevision + 1,
+                            statusMessage = "Pintura 3D refeita."
+                        )
+                    }
+                    scheduleObject3DTexSyncIfCoop(selObjId)
+                    updateUndoRedoAvailability()
+                    return
+                }
             }
-            scheduleCamera3DSyncIfCoop(includeTextures = true)
-            updateUndoRedoAvailability()
-            return
+            if (camera3DRedoStack.isNotEmpty()) {
+                val nextCam = camera3DRedoStack.removeAt(camera3DRedoStack.lastIndex)
+                camera3DUndoStack.add(stateBefore.project.camera3D)
+                if (camera3DUndoStack.size > maxHistorySize) {
+                    camera3DUndoStack.removeAt(0)
+                }
+                _uiState.update { st ->
+                    val safeSel = if (st.stageSelection.type == StageTargetType.OBJECT_3D &&
+                        nextCam.scene3DObjects.none { it.id == st.stageSelection.id }
+                    ) {
+                        StageSelection(StageTargetType.CAMERA, "camera")
+                    } else st.stageSelection
+                    val updatedProj = st.project.copy(camera3D = nextCam, updatedAt = System.currentTimeMillis())
+                    multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
+                    st.copy(
+                        project = updatedProj,
+                        stageSelection = safeSel,
+                        studio3DMeshRevision = st.studio3DMeshRevision + 1,
+                        statusMessage = "Ação 3D refeita."
+                    )
+                }
+                scheduleCamera3DSyncIfCoop(includeTextures = true)
+                updateUndoRedoAvailability()
+                return
+            }
         }
         val frameIdx = stateBefore.currentFrameIndex
         val currFrame = stateBefore.project.frames.getOrNull(frameIdx) ?: return
@@ -5812,8 +5881,15 @@ class KodanimaViewModel : ViewModel() {
             val currFrameId = state.project.frames.getOrNull(state.currentFrameIndex)?.id
             val frameHasUndo = currFrameId != null && (perFrameUndoOps[currFrameId]?.isNotEmpty() == true)
             val frameHasRedo = currFrameId != null && (perFrameRedoOps[currFrameId]?.isNotEmpty() == true)
-            val camHasUndo = camera3DUndoStack.isNotEmpty()
-            val camHasRedo = camera3DRedoStack.isNotEmpty()
+            val selObjId = if (state.stageSelection.type == StageTargetType.OBJECT_3D) {
+                state.stageSelection.id
+            } else {
+                state.project.camera3D.scene3DObjects.firstOrNull()?.id
+            }
+            val paintHasUndo = selObjId != null && Studio3DPaintEngine.hasPaintUndoFor(selObjId)
+            val paintHasRedo = selObjId != null && Studio3DPaintEngine.hasPaintRedoFor(selObjId)
+            val camHasUndo = camera3DUndoStack.isNotEmpty() || paintHasUndo
+            val camHasRedo = camera3DRedoStack.isNotEmpty() || paintHasRedo
             state.copy(
                 canUndo = if (in3D) (camHasUndo || frameHasUndo) else frameHasUndo,
                 canRedo = if (in3D) (camHasRedo || frameHasRedo) else frameHasRedo
@@ -9136,6 +9212,54 @@ class KodanimaViewModel : ViewModel() {
         _uiState.update { it.copy(studio3DPaintOpacity = opacity.coerceIn(0.05f, 1f)) }
     }
 
+    fun setStudio3DSymmetryAxis(axis: Symmetry3DAxis) {
+        _uiState.update {
+            it.copy(
+                studio3DSymmetryAxis = axis,
+                statusMessage = if (axis == Symmetry3DAxis.NONE) "Simetria 3D desativada" else "Simetria 3D: ${axis.labelPt}"
+            )
+        }
+    }
+
+    fun applyUvSeamPaddingToSelectedObject(objectId: String? = null, radiusPx: Int = 4) {
+        val stateNow = _uiState.value
+        val targetId = objectId
+            ?: stateNow.stageSelection.id.takeIf { stateNow.stageSelection.type == StageTargetType.OBJECT_3D }
+            ?: stateNow.project.camera3D.scene3DObjects.firstOrNull()?.id
+            ?: return
+        var syncedObj: SceneObject3D? = null
+        _uiState.update { state ->
+            val cam = state.project.camera3D
+            val objs = cam.scene3DObjects.map { obj ->
+                if (obj.id != targetId) obj
+                else {
+                    val flushed = Studio3DPaintEngine.flushActivePaintSession(obj)
+                    val layers = flushed.paintLayers
+                    if (layers.isEmpty()) flushed
+                    else {
+                        val idx = flushed.activePaintLayerIndex.coerceIn(0, layers.lastIndex)
+                        val padded = Studio3DPaintEngine.applyUvSeamPaddingToLayer(layers[idx], radiusPx)
+                        val nextLayers = layers.toMutableList().apply { set(idx, padded) }
+                        flushed.copy(paintLayers = nextLayers).also { syncedObj = it }
+                    }
+                }
+            }
+            val updatedProj = state.project.copy(
+                camera3D = cam.copy(scene3DObjects = objs),
+                updatedAt = System.currentTimeMillis()
+            )
+            multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
+            state.copy(
+                studio3DMeshRevision = state.studio3DMeshRevision + 1,
+                project = updatedProj,
+                statusMessage = "Sangria UV (${radiusPx}px) aplicada nas costuras!"
+            )
+        }
+        if (syncedObj != null) {
+            scheduleObject3DTexSyncIfCoop(targetId)
+        }
+    }
+
     fun updateSceneObject3D(objectId: String, bumpRevision: Boolean = true, transform: (SceneObject3D) -> SceneObject3D) {
         pushCamera3DUndoSnapshot(coalesceMs = 600L)
         _uiState.update { state ->
@@ -9157,24 +9281,26 @@ class KodanimaViewModel : ViewModel() {
         u0: Float,
         v0: Float,
         u1: Float,
-        v1: Float
+        v1: Float,
+        hitWorldX: Float? = null,
+        hitWorldY: Float? = null,
+        hitWorldZ: Float? = null,
+        hitSubMeshIndex: Int = -1
     ) {
-        pushCamera3DUndoSnapshot(coalesceMs = 700L)
+        var needsFlushSync = false
         _uiState.update { state ->
             val cam = state.project.camera3D
             val preset = state.activeBrushPreset
             val customParams = if (preset.id !in 1..12 || preset.dynamicParams != BrushDynamicParams()) {
                 preset.dynamicParams.toCompactJson()
             } else null
+
+            var sampledColor: Int? = null
             val objs = cam.scene3DObjects.map { obj ->
                 if (obj.id != objectId) obj
                 else {
-                    val baseLayers = obj.paintLayers.ifEmpty {
-                        listOf(ObjectTexturePaintLayer(name = "Camada 1"))
-                    }
-                    val targetIdx = obj.activePaintLayerIndex.coerceIn(0, baseLayers.lastIndex)
-                    val updatedLayer = Studio3DPaintEngine.paintStrokeSegmentOnLayer(
-                        layer = baseLayers[targetIdx],
+                    val outcome = Studio3DPaintEngine.paintStrokeLive(
+                        obj = obj,
                         u0 = u0,
                         v0 = v0,
                         u1 = u1,
@@ -9184,14 +9310,57 @@ class KodanimaViewModel : ViewModel() {
                         brushSizePx = state.studio3DPaintSize,
                         opacity = state.studio3DPaintOpacity,
                         brushPresetId = preset.id,
-                        customBrushParams = customParams
+                        customBrushParams = customParams,
+                        symmetryAxis = state.studio3DSymmetryAxis,
+                        hitWorldX = hitWorldX,
+                        hitWorldY = hitWorldY,
+                        hitWorldZ = hitWorldZ,
+                        hitSubMeshIndex = hitSubMeshIndex
                     )
-                    val nextLayers = baseLayers.toMutableList().apply { set(targetIdx, updatedLayer) }
-                    obj.copy(
-                        paintLayers = nextLayers,
-                        activePaintLayerIndex = targetIdx
-                    )
+                    if (outcome.pickedColorArgb != null) {
+                        sampledColor = outcome.pickedColorArgb
+                    }
+                    if (outcome.requiresImmediateFlush) {
+                        needsFlushSync = true
+                    }
+                    outcome.updatedObject
                 }
+            }
+
+            val eyedropColor = sampledColor
+            if (eyedropColor != null) {
+                state.copy(
+                    currentColor = eyedropColor.toLong() and 0xFFFFFFFFL,
+                    statusMessage = "Cor capturada da superfície 3D!"
+                )
+            } else {
+                val updatedProj = state.project.copy(
+                    camera3D = cam.copy(scene3DObjects = objs),
+                    updatedAt = System.currentTimeMillis()
+                )
+                multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
+                state.copy(
+                    studio3DMeshRevision = state.studio3DMeshRevision + 1,
+                    project = updatedProj
+                )
+            }
+        }
+        if (needsFlushSync) {
+            scheduleObject3DTexSyncIfCoop(objectId)
+            updateUndoRedoAvailability()
+        }
+    }
+
+    fun finishStudio3DPaintStroke(objectId: String? = null) {
+        val stNow = _uiState.value
+        val targetId = objectId
+            ?: stNow.stageSelection.id.takeIf { stNow.stageSelection.type == StageTargetType.OBJECT_3D }
+            ?: stNow.project.camera3D.scene3DObjects.firstOrNull()?.id
+            ?: return
+        _uiState.update { state ->
+            val cam = state.project.camera3D
+            val objs = cam.scene3DObjects.map { obj ->
+                if (obj.id != targetId) obj else Studio3DPaintEngine.flushActivePaintSession(obj)
             }
             val updatedProj = state.project.copy(
                 camera3D = cam.copy(scene3DObjects = objs),
@@ -9203,19 +9372,21 @@ class KodanimaViewModel : ViewModel() {
                 project = updatedProj
             )
         }
-        scheduleObject3DTexSyncIfCoop(objectId)
+        scheduleObject3DTexSyncIfCoop(targetId)
+        updateUndoRedoAvailability()
     }
 
     fun mergeSceneObjectPaintLayers(objectId: String) {
         pushCamera3DUndoSnapshot(coalesceMs = 0L)
         var syncedObj: SceneObject3D? = null
+        val tierTexPx = HardwareCapabilitiesEngine.currentProfile.max3DPaintTexturePx
         _uiState.update { state ->
             val cam = state.project.camera3D
             val objs = cam.scene3DObjects.map { obj ->
                 if (obj.id != objectId) obj
                 else {
                     val firstSm = Mesh3DImporter.getOrLoadMesh(obj.meshAssetPath)?.subMeshes?.firstOrNull()
-                    val mergedB64 = Studio3DPaintEngine.mergePaintLayersIntoSingleUv(obj, firstSm, texSize = 512)
+                    val mergedB64 = Studio3DPaintEngine.mergePaintLayersIntoSingleUv(obj, firstSm, texSize = tierTexPx)
                     val activeSlot = obj.uvSlots.getOrNull(obj.activeUvSlotIndex) ?: obj.uvSlots.firstOrNull() ?: ObjectUVMapSlot()
                     val mergedSlot = activeSlot.copy(
                         name = "UV Mesclado",
@@ -10438,5 +10609,40 @@ class KodanimaViewModel : ViewModel() {
             multiplayerEngine.updateHostedProjectSnapshot(canonicalProject(next))
             next
         }
+    }
+
+    // ============================================================================================
+    // UNIVERSAL LIFECYCLE, MEMORY & THERMAL HOOKS
+    // ============================================================================================
+
+    fun onAppPaused() {
+        val activeObjId = _uiState.value.stageSelection.id
+            .takeIf { _uiState.value.stageSelection.type == StageTargetType.OBJECT_3D }
+            ?: _uiState.value.project.camera3D.scene3DObjects.firstOrNull()?.id
+        if (activeObjId != null) {
+            finishStudio3DPaintStroke(activeObjId)
+        }
+        NativeRustBridge.onLifecyclePause()
+        NativeGL3DEngine.releaseGlResourcesOnPause()
+    }
+
+    fun onAppResumed(context: Context) {
+        NativeRustBridge.onLifecycleResume()
+        val maxHz = HardwareCapabilitiesEngine.probeDisplayMaxHz(context)
+        val profile = HardwareCapabilitiesEngine.currentProfile
+        NativeRustBridge.setDisplayAndRamMetrics(maxHz, profile.supportsFrontBufferExt)
+        val policyCode = when (profile.gpuTier) {
+            com.example.engine.GpuTier.HIGH_FLAGSHIP -> "TURBO"
+            com.example.engine.GpuTier.LOW_ENTRY -> "ECO"
+            com.example.engine.GpuTier.MID -> "NORMAL"
+        }
+        NativeRustBridge.applyThreadAffinityBestEffort(policyCode)
+    }
+
+    fun onAppTrimMemory(level: Int) {
+        KodanimaBitmapPool.trimMemory(level)
+        Studio3DPaintEngine.trimMemory(level)
+        Mesh3DImporter.trimMemory(level)
+        NativeGL3DEngine.trimMemory(level)
     }
 }

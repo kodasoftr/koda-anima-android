@@ -162,6 +162,15 @@ object Mesh3DImporter {
         sceneCache.clear()
     }
 
+    fun trimMemory(level: Int) {
+        if (level >= 15 || HardwareCapabilitiesEngine.isLowMemoryPressure(minRequiredMb = 140L)) {
+            sceneCache.clear()
+        } else if (level >= 10 && sceneCache.size > 4) {
+            val toKeep = sceneCache.keys.take(4).toSet()
+            sceneCache.keys.retainAll(toKeep)
+        }
+    }
+
     fun getOrLoadMesh(meshAssetPath: String): Mesh3DSceneData? {
         if (meshAssetPath.isBlank()) return null
         val normalizedPath = if (meshAssetPath.startsWith("builtin:") && !meshAssetPath.startsWith("builtin://")) {
@@ -2015,8 +2024,22 @@ object Mesh3DImporter {
                 computeNormals(vOut, sm.indices)
             }
             val safeUvs = ensureNonZeroUvs(vOut, sm.uvs)
-            val tangents = computeTangents(vOut, nOut, safeUvs, sm.indices)
-            sm.copy(vertices = vOut, normals = nOut, uvs = safeUvs, tangents = tangents)
+            val triBudget = HardwareCapabilitiesEngine.currentProfile.gpuTier.max3DTriangleBudget
+            val finalSubMesh = if (sm.indices.size / 3 > triBudget) {
+                val dec = NativeRustBridge.decimateMeshForTier(vOut, nOut, safeUvs, sm.indices, triBudget)
+                val decTangents = computeTangents(dec.vertices, dec.normals, dec.uvs, dec.indices)
+                sm.copy(
+                    vertices = dec.vertices,
+                    normals = dec.normals,
+                    uvs = dec.uvs,
+                    indices = dec.indices,
+                    tangents = decTangents
+                )
+            } else {
+                val tangents = computeTangents(vOut, nOut, safeUvs, sm.indices)
+                sm.copy(vertices = vOut, normals = nOut, uvs = safeUvs, tangents = tangents)
+            }
+            finalSubMesh
         }
         val normalizedBones = bones.map { b ->
             b.copy(
@@ -2156,7 +2179,27 @@ object Mesh3DImporter {
 
     private fun decodeBitmapPixels(bytes: ByteArray, fileNameHint: String = ""): Triple<IntArray, Int, Int>? {
         val decoded = UniversalTextureDecoder.decodeToRgba8(bytes, fileNameHint) ?: return null
-        return Triple(decoded.pixels, decoded.width, decoded.height)
+        val maxDim = HardwareCapabilitiesEngine.currentProfile.max3DPaintTexturePx.coerceIn(512, 2048)
+        val lowMem = HardwareCapabilitiesEngine.isLowMemoryPressure()
+        val effectiveCap = if (lowMem) min(maxDim, 512) else maxDim
+        if (decoded.width <= effectiveCap && decoded.height <= effectiveCap) {
+            return Triple(decoded.pixels, decoded.width, decoded.height)
+        }
+        val scale = min(effectiveCap.toFloat() / decoded.width, effectiveCap.toFloat() / decoded.height)
+        val tw = (decoded.width * scale).toInt().coerceAtLeast(1)
+        val th = (decoded.height * scale).toInt().coerceAtLeast(1)
+        return try {
+            val srcBmp = Bitmap.createBitmap(decoded.width, decoded.height, Bitmap.Config.ARGB_8888)
+            srcBmp.setPixels(decoded.pixels, 0, decoded.width, 0, 0, decoded.width, decoded.height)
+            val scaledBmp = Bitmap.createScaledBitmap(srcBmp, tw, th, true)
+            if (scaledBmp !== srcBmp) srcBmp.recycle()
+            val outPixels = IntArray(tw * th)
+            scaledBmp.getPixels(outPixels, 0, tw, 0, 0, tw, th)
+            scaledBmp.recycle()
+            Triple(outPixels, tw, th)
+        } catch (_: Throwable) {
+            Triple(decoded.pixels, decoded.width, decoded.height)
+        }
     }
 
     private fun decodeDataUri(uri: String): ByteArray? {

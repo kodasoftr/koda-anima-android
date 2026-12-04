@@ -41,14 +41,18 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Colorize
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Flip
+import androidx.compose.material.icons.filled.FormatColorFill
 import androidx.compose.material.icons.filled.Grain
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Texture
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.WaterDrop
@@ -93,6 +97,7 @@ import com.example.model.LayerBlendEffect
 import com.example.model.ObjectTexturePaintLayer
 import com.example.model.SceneObject3D
 import com.example.model.StageShadingMode
+import com.example.model.Symmetry3DAxis
 import com.example.ui.theme.CyanAccent
 import com.example.ui.theme.NeonGreen
 import com.example.ui.theme.NeonPink
@@ -115,10 +120,14 @@ fun Studio3DUvPaintScreen(
     onSelectObject: (String) -> Unit,
     onUpdateObject: (String, Boolean, (SceneObject3D) -> SceneObject3D) -> Unit,
     onPaintUVSegment: (String, Float, Float, Float, Float) -> Unit,
+    onPaintUVStrokeFinished: (String) -> Unit = {},
     onMergePaintLayers: (String) -> Unit,
+    onApplyUvSeamPadding: (String) -> Unit = {},
     onExportObjectZip: (SceneObject3D) -> Unit,
     paintTool: Estudio3DPaintTool,
     onSelectPaintTool: (Estudio3DPaintTool) -> Unit,
+    symmetryAxis: Symmetry3DAxis = Symmetry3DAxis.NONE,
+    onSelectSymmetryAxis: (Symmetry3DAxis) -> Unit = {},
     paintSize: Float,
     onChangePaintSize: (Float) -> Unit,
     paintOpacity: Float,
@@ -279,6 +288,7 @@ fun Studio3DUvPaintScreen(
                         var isMultiTouch = false
 
                         val obj0 = curObjState
+                        var paintedObjId: String? = null
                         if (!curOrbitState && obj0 != null) {
                             val sx = firstDown.position.x * (renderW.toFloat() / size.width.coerceAtLeast(1))
                             val sy = firstDown.position.y * (renderH.toFloat() / size.height.coerceAtLeast(1))
@@ -300,63 +310,71 @@ fun Studio3DUvPaintScreen(
                             )
                             if (hit != null) {
                                 prevUv = hit.u to hit.v
+                                paintedObjId = obj0.id
                                 onPaintUVSegment(obj0.id, hit.u, hit.v, hit.u, hit.v)
                             }
                         }
 
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val activeChanges = event.changes.filter { it.pressed }
-                            if (activeChanges.isEmpty()) break
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val activeChanges = event.changes.filter { it.pressed }
+                                if (activeChanges.isEmpty()) break
 
-                            if (activeChanges.size >= 2) {
-                                isMultiTouch = true
-                                val zoomFactor = event.calculateZoom()
-                                val panDelta = event.calculatePan()
-                                if (kotlin.math.abs(zoomFactor - 1f) > 0.002f) {
-                                    viewZoom = (curZoomState * zoomFactor).coerceIn(0.35f, 4.0f)
-                                }
-                                panX = (panX + panDelta.x).coerceIn(-viewWPx * 0.6f, viewWPx * 0.6f)
-                                panY = (panY + panDelta.y).coerceIn(-viewHPx * 0.6f, viewHPx * 0.6f)
-                                event.changes.forEach { it.consume() }
-                            } else if (!isMultiTouch) {
-                                val ch = activeChanges.first()
-                                ch.consume()
-                                val objNow = curObjState
-                                if (!curOrbitState && objNow != null) {
-                                    val sx = ch.position.x * (renderW.toFloat() / size.width.coerceAtLeast(1))
-                                    val sy = ch.position.y * (renderH.toFloat() / size.height.coerceAtLeast(1))
-                                    val hit = Studio3DPaintEngine.pickObjectTriangleUV(
-                                        obj = objNow,
-                                        frameIndex = 0,
-                                        autoInterpolate = true,
-                                        screenX = sx,
-                                        screenY = sy,
-                                        camYawDeg = curYawState,
-                                        camPitchDeg = curPitchState,
-                                        camRollDeg = 0f,
-                                        camPanX = 0f,
-                                        camPanY = 0f,
-                                        focalPx = curFocalState,
-                                        vpCx = curVpCxState,
-                                        vpCy = curVpCyState,
-                                        worldUnitScale = curWorldScaleState
-                                    )
-                                    if (hit != null) {
-                                        val last = prevUv ?: (hit.u to hit.v)
-                                        onPaintUVSegment(objNow.id, last.first, last.second, hit.u, hit.v)
-                                        prevUv = hit.u to hit.v
+                                if (activeChanges.size >= 2) {
+                                    isMultiTouch = true
+                                    val zoomFactor = event.calculateZoom()
+                                    val panDelta = event.calculatePan()
+                                    if (kotlin.math.abs(zoomFactor - 1f) > 0.002f) {
+                                        viewZoom = (curZoomState * zoomFactor).coerceIn(0.35f, 4.0f)
                                     }
-                                } else {
-                                    val dx = ch.position.x - prevPos.x
-                                    val dy = ch.position.y - prevPos.y
-                                    camYaw += dx * 0.42f
-                                    camPitch = (camPitch + dy * 0.42f).coerceIn(-85f, 85f)
+                                    panX = (panX + panDelta.x).coerceIn(-viewWPx * 0.6f, viewWPx * 0.6f)
+                                    panY = (panY + panDelta.y).coerceIn(-viewHPx * 0.6f, viewHPx * 0.6f)
+                                    event.changes.forEach { it.consume() }
+                                } else if (!isMultiTouch) {
+                                    val ch = activeChanges.first()
+                                    ch.consume()
+                                    val objNow = curObjState
+                                    if (!curOrbitState && objNow != null) {
+                                        val sx = ch.position.x * (renderW.toFloat() / size.width.coerceAtLeast(1))
+                                        val sy = ch.position.y * (renderH.toFloat() / size.height.coerceAtLeast(1))
+                                        val hit = Studio3DPaintEngine.pickObjectTriangleUV(
+                                            obj = objNow,
+                                            frameIndex = 0,
+                                            autoInterpolate = true,
+                                            screenX = sx,
+                                            screenY = sy,
+                                            camYawDeg = curYawState,
+                                            camPitchDeg = curPitchState,
+                                            camRollDeg = 0f,
+                                            camPanX = 0f,
+                                            camPanY = 0f,
+                                            focalPx = curFocalState,
+                                            vpCx = curVpCxState,
+                                            vpCy = curVpCyState,
+                                            worldUnitScale = curWorldScaleState
+                                        )
+                                        if (hit != null) {
+                                            val last = prevUv ?: (hit.u to hit.v)
+                                            paintedObjId = objNow.id
+                                            onPaintUVSegment(objNow.id, last.first, last.second, hit.u, hit.v)
+                                            prevUv = hit.u to hit.v
+                                        }
+                                    } else {
+                                        val dx = ch.position.x - prevPos.x
+                                        val dy = ch.position.y - prevPos.y
+                                        camYaw += dx * 0.42f
+                                        camPitch = (camPitch + dy * 0.42f).coerceIn(-85f, 85f)
+                                    }
+                                    prevPos = ch.position
                                 }
-                                prevPos = ch.position
+                            }
+                        } finally {
+                            isInteracting = false
+                            if (!isMultiTouch && paintedObjId != null) {
+                                onPaintUVStrokeFinished(paintedObjId)
                             }
                         }
-                        isInteracting = false
                     }
                 }
         )
@@ -525,6 +543,7 @@ fun Studio3DUvPaintScreen(
                 activeBrushParamsJson = activeParamsJson,
                 currentColorArgb = currentColorArgb,
                 onPaintUVSegment = onPaintUVSegment,
+                onPaintUVStrokeFinished = onPaintUVStrokeFinished,
                 onOpenUvVertexEditor = onOpenUvVertexEditor,
                 onClose = { showUvUnfold = false },
                 bgColor = panelColor,
@@ -643,18 +662,36 @@ fun Studio3DUvPaintScreen(
                             }
                         }
 
-                        Button(
-                            onClick = { onMergePaintLayers(selectedObj.id) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(36.dp)
-                                .testTag("uv_paint_merge_btn"),
-                            colors = ButtonDefaults.buttonColors(containerColor = NeonGreen),
-                            shape = RoundedCornerShape(10.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(Icons.Default.MergeType, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text("Mesclar em 1 UV só", fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold, color = Color.Black)
+                            Button(
+                                onClick = { onApplyUvSeamPadding(selectedObj.id) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("uv_paint_seam_padding_btn"),
+                                colors = ButtonDefaults.buttonColors(containerColor = CyanAccent),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Default.Texture, contentDescription = "Sangria UV", tint = Color.Black, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Sangria UV", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = Color.Black, maxLines = 1)
+                            }
+                            Button(
+                                onClick = { onMergePaintLayers(selectedObj.id) },
+                                modifier = Modifier
+                                    .weight(1.2f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("uv_paint_merge_btn"),
+                                colors = ButtonDefaults.buttonColors(containerColor = NeonGreen),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Default.MergeType, contentDescription = "Mesclar em 1 UV só", tint = Color.Black, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Mesclar 1 UV", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = Color.Black, maxLines = 1)
+                            }
                         }
                     }
                 }
@@ -742,12 +779,14 @@ fun Studio3DUvPaintScreen(
                         .testTag("uv_paint_color_btn")
                 )
 
-                // Paint tools (Pincel, Borracha, Molhador)
+                // Paint tools (Pincel, Borracha, Molhador, Balde 3D, Conta-gotas)
                 Estudio3DPaintTool.entries.forEach { t ->
                     val ic = when (t) {
                         Estudio3DPaintTool.PINCEL -> Icons.Default.Brush
                         Estudio3DPaintTool.BORRACHA -> Icons.Default.DeleteOutline
                         Estudio3DPaintTool.MOLHADOR -> Icons.Default.WaterDrop
+                        Estudio3DPaintTool.BALDE -> Icons.Default.FormatColorFill
+                        Estudio3DPaintTool.CONTAGOTAS -> Icons.Default.Colorize
                     }
                     UvPaintChip(
                         label = t.labelPt,
@@ -761,6 +800,21 @@ fun Studio3DUvPaintScreen(
                         isOrbitMode = false
                         onSelectPaintTool(t)
                     }
+                }
+
+                // 3D Symmetry Axis Cycle Toggle (Off -> Eixo X -> Eixo Y -> Eixo Z)
+                UvPaintChip(
+                    label = if (symmetryAxis == Symmetry3DAxis.NONE) "Sim: Off" else "Sim: ${symmetryAxis.labelPt}",
+                    selected = symmetryAxis != Symmetry3DAxis.NONE,
+                    accent = CyanAccent,
+                    panelColor = bgColor,
+                    textColor = textColor,
+                    icon = Icons.Default.Flip,
+                    testTag = "uv_paint_symmetry_btn"
+                ) {
+                    val allAxes = Symmetry3DAxis.entries
+                    val nextAxis = allAxes[(symmetryAxis.ordinal + 1) % allAxes.size]
+                    onSelectSymmetryAxis(nextAxis)
                 }
 
                 // Reused Mobile 2D Brush Selector Pill

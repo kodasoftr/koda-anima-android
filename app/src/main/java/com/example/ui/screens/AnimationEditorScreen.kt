@@ -655,6 +655,9 @@ fun AnimationEditorScreen(
                 onPaintSceneObjectUV = { objId, u0, v0, u1, v1 ->
                     viewModel.paintSceneObjectSurfaceSegment(objId, u0, v0, u1, v1)
                 },
+                onPaintSceneObjectUVFinished = { objId ->
+                    viewModel.finishStudio3DPaintStroke(objId)
+                },
                 currentTimelineTick = uiState.currentTimelineTick,
                 playbackTimeMs = uiState.playbackTimeMs,
                 isPlaying = uiState.isPlaying,
@@ -1547,6 +1550,9 @@ fun AnimationEditorScreen(
                         onPaintUVSegment = { objId, u0, v0, u1, v1 ->
                             viewModel.paintSceneObjectSurfaceSegment(objId, u0, v0, u1, v1)
                         },
+                        onPaintUVStrokeFinished = { objId ->
+                            viewModel.finishStudio3DPaintStroke(objId)
+                        },
                         onOpenUvVertexEditor = { viewModel.openStudio3DUvEditor() },
                         onClose = { viewModel.toggleStudio3DUVUnfold() },
                         bgColor = panelColor,
@@ -1585,13 +1591,19 @@ fun AnimationEditorScreen(
                         onPaintUVSegment = { objId, u0, v0, u1, v1 ->
                             viewModel.paintSceneObjectSurfaceSegment(objId, u0, v0, u1, v1)
                         },
+                        onPaintUVStrokeFinished = { objId ->
+                            viewModel.finishStudio3DPaintStroke(objId)
+                        },
                         onMergePaintLayers = { viewModel.mergeSceneObjectPaintLayers(it) },
+                        onApplyUvSeamPadding = { viewModel.applyUvSeamPaddingToSelectedObject(it) },
                         onExportObjectZip = { obj ->
                             pendingExportObjId = obj.id
                             export3DObjLauncher.launch("${obj.name.ifBlank { "modelo_3d" }}.zip")
                         },
                         paintTool = uiState.studio3DPaintTool,
                         onSelectPaintTool = { viewModel.setStudio3DPaintTool(it) },
+                        symmetryAxis = uiState.studio3DSymmetryAxis,
+                        onSelectSymmetryAxis = { viewModel.setStudio3DSymmetryAxis(it) },
                         paintSize = uiState.studio3DPaintSize,
                         onChangePaintSize = { viewModel.setStudio3DPaintSize(it) },
                         paintOpacity = uiState.studio3DPaintOpacity,

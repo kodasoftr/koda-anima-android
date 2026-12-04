@@ -718,7 +718,16 @@ data class ObjectUVMapSlot(
 enum class Estudio3DPaintTool(val labelPt: String) {
     PINCEL("Pincel"),
     BORRACHA("Borracha"),
-    MOLHADOR("Molhador")
+    MOLHADOR("Molhador"),
+    BALDE("Balde 3D"),
+    CONTAGOTAS("Conta-gotas")
+}
+
+enum class Symmetry3DAxis(val labelPt: String, val bitMask: Int) {
+    NONE("Off", 0),
+    X("Eixo X", 1),
+    Y("Eixo Y", 2),
+    Z("Eixo Z", 4)
 }
 
 data class ObjectTexturePaintLayer(

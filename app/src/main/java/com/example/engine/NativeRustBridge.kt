@@ -337,6 +337,97 @@ object NativeRustBridge {
         projH: Float
     ): FloatArray?
 
+    @JvmStatic
+    external fun nativeProbeExtendedHardwareProfileJson(
+        supportsVulkan: Boolean,
+        glesMajor: Int,
+        gpuRendererHint: String,
+        maxTextureSize: Int,
+        maxColorAttachments: Int,
+        supportsFloatFbo: Boolean,
+        supportsFrontBufferExt: Boolean,
+        availableRamMb: Int,
+        displayMaxHz: Int
+    ): String?
+
+    @JvmStatic
+    external fun nativeApplyThreadAffinityBestEffort(policyCode: String): Boolean
+
+    @JvmStatic
+    external fun nativeSetDisplayAndRamMetrics(
+        displayMaxHz: Int,
+        frontBufferSupported: Boolean
+    ): String?
+
+    @JvmStatic
+    external fun nativeOnLifecyclePause(): String?
+
+    @JvmStatic
+    external fun nativeOnLifecycleResume(): String?
+
+    @JvmStatic
+    external fun nativeRaycastMeshBvh(
+        ox: Float,
+        oy: Float,
+        oz: Float,
+        dx: Float,
+        dy: Float,
+        dz: Float,
+        vertices: FloatArray,
+        uvs: FloatArray,
+        indices: IntArray
+    ): FloatArray?
+
+    @JvmStatic
+    external fun nativePaint3DSphericalArgb(
+        targetArgb: IntArray,
+        texW: Int,
+        texH: Int,
+        vertices: FloatArray,
+        uvs: FloatArray,
+        indices: IntArray,
+        hitX: Float,
+        hitY: Float,
+        hitZ: Float,
+        worldRadius: Float,
+        argbColor: Int,
+        opacity: Float,
+        hardness: Float,
+        isEraser: Boolean,
+        symMask: Int,
+        outDirtyRect: IntArray?
+    ): Boolean
+
+    @JvmStatic
+    external fun nativeApplyUvSeamPaddingArgb(
+        targetArgb: IntArray,
+        width: Int,
+        height: Int,
+        radiusPx: Int
+    ): Int
+
+    @JvmStatic
+    external fun nativeBucketFillUvArgb(
+        targetArgb: IntArray,
+        width: Int,
+        height: Int,
+        seedX: Int,
+        seedY: Int,
+        fillArgb: Int,
+        tolerance: Int,
+        outBounds: IntArray?
+    ): Boolean
+
+    @JvmStatic
+    external fun nativeDecimateMeshPacked(
+        positions: FloatArray,
+        normals: FloatArray,
+        uvs: FloatArray,
+        indices: IntArray,
+        maxTriangles: Int,
+        outCounts: IntArray
+    ): IntArray?
+
     /**
      * Task 1: Sutherland-Hodgman 3D near-plane clipper (`camZ >= nearZ`) across Rust JNI or pure-Kotlin math.
      * Prevents perspective sign-flips, bow-tie homographies, and duplicate ghost layers when zooming close.
@@ -1604,5 +1695,618 @@ object NativeRustBridge {
             } catch (_: Throwable) {}
         }
         return null
+    }
+
+    fun probeExtendedHardwareProfileJson(
+        supportsVulkan: Boolean,
+        glesMajor: Int,
+        gpuRendererHint: String,
+        maxTextureSize: Int,
+        maxColorAttachments: Int,
+        supportsFloatFbo: Boolean,
+        supportsFrontBufferExt: Boolean,
+        availableRamMb: Int,
+        displayMaxHz: Int
+    ): String? {
+        if (isNativeAvailable()) {
+            try {
+                nativeProbeExtendedHardwareProfileJson(
+                    supportsVulkan, glesMajor, gpuRendererHint,
+                    maxTextureSize, maxColorAttachments,
+                    supportsFloatFbo, supportsFrontBufferExt,
+                    availableRamMb, displayMaxHz
+                )?.takeIf { it.isNotBlank() }?.let { return it }
+            } catch (_: Throwable) {}
+        }
+        return null
+    }
+
+    fun applyThreadAffinityBestEffort(policyCode: String): Boolean {
+        if (isNativeAvailable()) {
+            try {
+                return nativeApplyThreadAffinityBestEffort(policyCode)
+            } catch (_: Throwable) {}
+        }
+        return false
+    }
+
+    fun setDisplayAndRamMetrics(displayMaxHz: Int, frontBufferSupported: Boolean) {
+        if (isNativeAvailable()) {
+            try {
+                nativeSetDisplayAndRamMetrics(displayMaxHz.coerceIn(24, 240), frontBufferSupported)
+            } catch (_: Throwable) {}
+        }
+    }
+
+    fun onLifecyclePause() {
+        resetStylusPredictionHistory()
+        if (isNativeAvailable()) {
+            try {
+                nativeOnLifecyclePause()
+            } catch (_: Throwable) {}
+        }
+    }
+
+    fun onLifecycleResume() {
+        if (isNativeAvailable()) {
+            try {
+                nativeOnLifecycleResume()
+            } catch (_: Throwable) {}
+        }
+    }
+
+    data class RaycastMeshHit(
+        val triIndex: Int,
+        val distance: Float,
+        val u: Float,
+        val v: Float,
+        val worldX: Float,
+        val worldY: Float,
+        val worldZ: Float,
+        val normalX: Float,
+        val normalY: Float,
+        val normalZ: Float
+    )
+
+    fun raycastMeshBvh(
+        ox: Float,
+        oy: Float,
+        oz: Float,
+        dx: Float,
+        dy: Float,
+        dz: Float,
+        vertices: FloatArray,
+        uvs: FloatArray,
+        indices: IntArray
+    ): RaycastMeshHit? {
+        if (vertices.size < 9 || indices.size < 3) return null
+        if (isNativeAvailable()) {
+            try {
+                val res = nativeRaycastMeshBvh(ox, oy, oz, dx, dy, dz, vertices, uvs, indices)
+                if (res != null && res.size >= 10) {
+                    return RaycastMeshHit(
+                        triIndex = res[0].toInt(),
+                        distance = res[1],
+                        u = res[2],
+                        v = res[3],
+                        worldX = res[4],
+                        worldY = res[5],
+                        worldZ = res[6],
+                        normalX = res[7],
+                        normalY = res[8],
+                        normalZ = res[9]
+                    )
+                }
+            } catch (_: Throwable) {}
+        }
+        return raycastMeshKotlinFallback(ox, oy, oz, dx, dy, dz, vertices, uvs, indices)
+    }
+
+    private fun raycastMeshKotlinFallback(
+        ox: Float,
+        oy: Float,
+        oz: Float,
+        dxRaw: Float,
+        dyRaw: Float,
+        dzRaw: Float,
+        vertices: FloatArray,
+        uvs: FloatArray,
+        indices: IntArray
+    ): RaycastMeshHit? {
+        val len = kotlin.math.sqrt(dxRaw * dxRaw + dyRaw * dyRaw + dzRaw * dzRaw)
+        if (len < 1e-6f) return null
+        val dx = dxRaw / len
+        val dy = dyRaw / len
+        val dz = dzRaw / len
+        val vCount = vertices.size / 3
+        val uvCount = uvs.size / 2
+        var bestT = Float.MAX_VALUE
+        var bestHit: RaycastMeshHit? = null
+        var tIdx = 0
+        while (tIdx + 2 < indices.size) {
+            val i0 = indices[tIdx]; val i1 = indices[tIdx + 1]; val i2 = indices[tIdx + 2]
+            val tri = tIdx / 3
+            tIdx += 3
+            if (i0 !in 0 until vCount || i1 !in 0 until vCount || i2 !in 0 until vCount) continue
+            val p0x = vertices[i0 * 3]; val p0y = vertices[i0 * 3 + 1]; val p0z = vertices[i0 * 3 + 2]
+            val e1x = vertices[i1 * 3] - p0x; val e1y = vertices[i1 * 3 + 1] - p0y; val e1z = vertices[i1 * 3 + 2] - p0z
+            val e2x = vertices[i2 * 3] - p0x; val e2y = vertices[i2 * 3 + 1] - p0y; val e2z = vertices[i2 * 3 + 2] - p0z
+            val px = dy * e2z - dz * e2y
+            val py = dz * e2x - dx * e2z
+            val pz = dx * e2y - dy * e2x
+            val det = e1x * px + e1y * py + e1z * pz
+            if (kotlin.math.abs(det) < 1e-7f) continue
+            val invDet = 1f / det
+            val tx = ox - p0x; val ty = oy - p0y; val tz = oz - p0z
+            val bv = (tx * px + ty * py + tz * pz) * invDet
+            if (bv < -1e-4f || bv > 1.0001f) continue
+            val qx = ty * e1z - tz * e1y
+            val qy = tz * e1x - tx * e1z
+            val qz = tx * e1y - ty * e1x
+            val bw = (dx * qx + dy * qy + dz * qz) * invDet
+            if (bw < -1e-4f || bv + bw > 1.0001f) continue
+            val dist = (e2x * qx + e2y * qy + e2z * qz) * invDet
+            if (dist > 1e-5f && dist < bestT) {
+                bestT = dist
+                val bu = (1f - bv - bw).coerceAtLeast(0f)
+                val u0 = if (i0 < uvCount) uvs[i0 * 2] else 0f
+                val v0 = if (i0 < uvCount) uvs[i0 * 2 + 1] else 0f
+                val u1 = if (i1 < uvCount) uvs[i1 * 2] else 0f
+                val v1 = if (i1 < uvCount) uvs[i1 * 2 + 1] else 0f
+                val u2 = if (i2 < uvCount) uvs[i2 * 2] else 0f
+                val v2 = if (i2 < uvCount) uvs[i2 * 2 + 1] else 0f
+                val hu = (((bu * u0 + bv.coerceAtLeast(0f) * u1 + bw.coerceAtLeast(0f) * u2) % 1f) + 1f) % 1f
+                val hv = (((bu * v0 + bv.coerceAtLeast(0f) * v1 + bw.coerceAtLeast(0f) * v2) % 1f) + 1f) % 1f
+                val nx = e1y * e2z - e1z * e2y
+                val ny = e1z * e2x - e1x * e2z
+                val nz = e1x * e2y - e1y * e2x
+                val nLen = kotlin.math.sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-6f)
+                bestHit = RaycastMeshHit(
+                    triIndex = tri,
+                    distance = dist,
+                    u = hu,
+                    v = hv,
+                    worldX = ox + dx * dist,
+                    worldY = oy + dy * dist,
+                    worldZ = oz + dz * dist,
+                    normalX = nx / nLen,
+                    normalY = ny / nLen,
+                    normalZ = nz / nLen
+                )
+            }
+        }
+        return bestHit
+    }
+
+    /**
+     * Paints a 3D sphere projected onto object-space UV texels (supporting X/Y/Z symmetry bitmask).
+     * Bitmask: 1 = X, 2 = Y, 4 = Z. Returns true when at least 1 pixel changed.
+     */
+    fun paint3DSphericalArgb(
+        targetArgb: IntArray,
+        texW: Int,
+        texH: Int,
+        vertices: FloatArray,
+        uvs: FloatArray,
+        indices: IntArray,
+        hitX: Float,
+        hitY: Float,
+        hitZ: Float,
+        worldRadius: Float,
+        argbColor: Int,
+        opacity: Float,
+        hardness: Float,
+        isEraser: Boolean,
+        symMask: Int,
+        outDirtyRect: IntArray? = null
+    ): Boolean {
+        if (texW <= 0 || texH <= 0 || targetArgb.size < texW * texH || vertices.size < 9 || indices.size < 3) {
+            return false
+        }
+        if (isNativeAvailable()) {
+            try {
+                if (nativePaint3DSphericalArgb(
+                        targetArgb, texW, texH, vertices, uvs, indices,
+                        hitX, hitY, hitZ, worldRadius, argbColor, opacity, hardness,
+                        isEraser, symMask, outDirtyRect
+                    )
+                ) {
+                    return true
+                }
+            } catch (_: Throwable) {}
+        }
+        return paint3DSphericalKotlin(
+            targetArgb, texW, texH, vertices, uvs, indices,
+            hitX, hitY, hitZ, worldRadius, argbColor, opacity, hardness,
+            isEraser, symMask, outDirtyRect
+        )
+    }
+
+    private fun paint3DSphericalKotlin(
+        targetArgb: IntArray,
+        texW: Int,
+        texH: Int,
+        vertices: FloatArray,
+        uvs: FloatArray,
+        indices: IntArray,
+        hitX: Float,
+        hitY: Float,
+        hitZ: Float,
+        worldRadius: Float,
+        argbColor: Int,
+        opacity: Float,
+        hardness: Float,
+        isEraser: Boolean,
+        symMask: Int,
+        outDirtyRect: IntArray?
+    ): Boolean {
+        val radius = worldRadius.coerceIn(0.002f, 250f)
+        val radiusSq = radius * radius
+        val op = opacity.coerceIn(0.01f, 1f)
+        val hard = hardness.coerceIn(0.05f, 1f)
+        val sxList = if ((symMask and 1) != 0) floatArrayOf(1f, -1f) else floatArrayOf(1f)
+        val syList = if ((symMask and 2) != 0) floatArrayOf(1f, -1f) else floatArrayOf(1f)
+        val szList = if ((symMask and 4) != 0) floatArrayOf(1f, -1f) else floatArrayOf(1f)
+
+        val targets = ArrayList<FloatArray>(8)
+        for (sx in sxList) for (sy in syList) for (sz in szList) {
+            val px = hitX * sx; val py = hitY * sy; val pz = hitZ * sz
+            if (targets.none { d ->
+                    val dx = d[0] - px; val dy = d[1] - py; val dz = d[2] - pz
+                    dx * dx + dy * dy + dz * dz < 1e-8f
+                }
+            ) {
+                targets.add(floatArrayOf(px, py, pz))
+            }
+        }
+
+        val vCount = vertices.size / 3
+        val uvCount = uvs.size / 2
+        val wf = texW.toFloat()
+        val hf = texH.toFloat()
+        fun wrap01(v: Float): Float = if (v in 0f..1f) v else ((v % 1f) + 1f) % 1f
+        fun edge2d(ax: Float, ay: Float, bx: Float, by: Float, cx: Float, cy: Float): Float =
+            (cx - ax) * (by - ay) - (cy - ay) * (bx - ax)
+
+        val sr = ((argbColor ushr 16) and 0xFF).toFloat()
+        val sg = ((argbColor ushr 8) and 0xFF).toFloat()
+        val sb = (argbColor and 0xFF).toFloat()
+        val sAlphaNorm = ((argbColor ushr 24) and 0xFF) / 255f
+
+        var minDx = Int.MAX_VALUE; var minDy = Int.MAX_VALUE
+        var maxDx = -1; var maxDy = -1
+        var tIdx = 0
+        while (tIdx + 2 < indices.size) {
+            val i0 = indices[tIdx]; val i1 = indices[tIdx + 1]; val i2 = indices[tIdx + 2]
+            tIdx += 3
+            if (i0 !in 0 until vCount || i1 !in 0 until vCount || i2 !in 0 until vCount) continue
+            val p0x = vertices[i0 * 3]; val p0y = vertices[i0 * 3 + 1]; val p0z = vertices[i0 * 3 + 2]
+            val p1x = vertices[i1 * 3]; val p1y = vertices[i1 * 3 + 1]; val p1z = vertices[i1 * 3 + 2]
+            val p2x = vertices[i2 * 3]; val p2y = vertices[i2 * 3 + 1]; val p2z = vertices[i2 * 3 + 2]
+
+            val bMinX = minOf(p0x, p1x, p2x) - radius; val bMaxX = maxOf(p0x, p1x, p2x) + radius
+            val bMinY = minOf(p0y, p1y, p2y) - radius; val bMaxY = maxOf(p0y, p1y, p2y) + radius
+            val bMinZ = minOf(p0z, p1z, p2z) - radius; val bMaxZ = maxOf(p0z, p1z, p2z) + radius
+            if (targets.none { c ->
+                    c[0] in bMinX..bMaxX && c[1] in bMinY..bMaxY && c[2] in bMinZ..bMaxZ
+                }
+            ) continue
+
+            val px0 = wrap01(if (i0 < uvCount) uvs[i0 * 2] else 0f) * wf
+            val py0 = wrap01(if (i0 < uvCount) uvs[i0 * 2 + 1] else 0f) * hf
+            val px1 = wrap01(if (i1 < uvCount) uvs[i1 * 2] else 0f) * wf
+            val py1 = wrap01(if (i1 < uvCount) uvs[i1 * 2 + 1] else 0f) * hf
+            val px2 = wrap01(if (i2 < uvCount) uvs[i2 * 2] else 0f) * wf
+            val py2 = wrap01(if (i2 < uvCount) uvs[i2 * 2 + 1] else 0f) * hf
+
+            val area = edge2d(px0, py0, px1, py1, px2, py2)
+            if (kotlin.math.abs(area) < 1e-4f) continue
+            val invArea = 1f / area
+
+            val cx0 = (kotlin.math.floor(minOf(px0, px1, px2)).toInt() - 1).coerceIn(0, texW - 1)
+            val cx1 = (kotlin.math.ceil(maxOf(px0, px1, px2)).toInt() + 1).coerceIn(0, texW - 1)
+            val cy0 = (kotlin.math.floor(minOf(py0, py1, py2)).toInt() - 1).coerceIn(0, texH - 1)
+            val cy1 = (kotlin.math.ceil(maxOf(py0, py1, py2)).toInt() + 1).coerceIn(0, texH - 1)
+
+            for (py in cy0..cy1) {
+                val fy = py + 0.5f
+                val rowOff = py * texW
+                for (px in cx0..cx1) {
+                    val fx = px + 0.5f
+                    val w0 = edge2d(px1, py1, px2, py2, fx, fy) * invArea
+                    val w1 = edge2d(px2, py2, px0, py0, fx, fy) * invArea
+                    val w2 = 1f - w0 - w1
+                    if (w0 < -0.04f || w1 < -0.04f || w2 < -0.04f) continue
+                    val cw0 = w0.coerceAtLeast(0f)
+                    val cw1 = w1.coerceAtLeast(0f)
+                    val cw2 = w2.coerceAtLeast(0f)
+                    val wSum = (cw0 + cw1 + cw2).coerceAtLeast(1e-5f)
+                    val wx = (p0x * cw0 + p1x * cw1 + p2x * cw2) / wSum
+                    val wy = (p0y * cw0 + p1y * cw1 + p2y * cw2) / wSum
+                    val wz = (p0z * cw0 + p1z * cw1 + p2z * cw2) / wSum
+
+                    var minDSq = Float.MAX_VALUE
+                    for (c in targets) {
+                        val dx = wx - c[0]; val dy = wy - c[1]; val dz = wz - c[2]
+                        val dSq = dx * dx + dy * dy + dz * dz
+                        if (dSq < minDSq) minDSq = dSq
+                    }
+                    if (minDSq > radiusSq) continue
+
+                    val normDist = (kotlin.math.sqrt(minDSq) / radius).coerceIn(0f, 1f)
+                    val falloff = if (normDist <= hard) 1f else {
+                        val tSoft = ((normDist - hard) / (1f - hard).coerceAtLeast(1e-4f)).coerceIn(0f, 1f)
+                        1f - (tSoft * tSoft * (3f - 2f * tSoft))
+                    }
+                    val cov = (falloff * op).coerceIn(0f, 1f)
+                    if (cov <= 0.002f) continue
+
+                    val idx = rowOff + px
+                    val dst = targetArgb[idx]
+                    if (isEraser) {
+                        val da = ((dst ushr 24) and 0xFF).toFloat()
+                        val na = (da * (1f - cov)).toInt().coerceIn(0, 255)
+                        targetArgb[idx] = (na shl 24) or (dst and 0x00FF_FFFF)
+                    } else {
+                        val sa = (sAlphaNorm * cov).coerceIn(0f, 1f)
+                        val da = ((dst ushr 24) and 0xFF) / 255f
+                        val dr = ((dst ushr 16) and 0xFF).toFloat()
+                        val dg = ((dst ushr 8) and 0xFF).toFloat()
+                        val db = (dst and 0xFF).toFloat()
+                        val inv = 1f - sa
+                        val oa = (sa + da * inv).coerceIn(0f, 1f)
+                        if (oa > 1e-4f) {
+                            val invOa = 1f / oa
+                            val or = ((sr * sa + dr * da * inv) * invOa).toInt().coerceIn(0, 255)
+                            val og = ((sg * sa + dg * da * inv) * invOa).toInt().coerceIn(0, 255)
+                            val ob = ((sb * sa + db * da * inv) * invOa).toInt().coerceIn(0, 255)
+                            val oau = (oa * 255f).toInt().coerceIn(0, 255)
+                            targetArgb[idx] = (oau shl 24) or (or shl 16) or (og shl 8) or ob
+                        }
+                    }
+                    if (px < minDx) minDx = px
+                    if (py < minDy) minDy = py
+                    if (px > maxDx) maxDx = px
+                    if (py > maxDy) maxDy = py
+                }
+            }
+        }
+        if (maxDx < 0) return false
+        if (outDirtyRect != null && outDirtyRect.size >= 4) {
+            outDirtyRect[0] = minDx
+            outDirtyRect[1] = minDy
+            outDirtyRect[2] = maxDx
+            outDirtyRect[3] = maxDy
+        }
+        return true
+    }
+
+    /**
+     * Dilates UV island border texels outward by `radiusPx` pixels to eliminate UV seams under mipmapping.
+     */
+    fun applyUvSeamPaddingArgb(
+        targetArgb: IntArray,
+        width: Int,
+        height: Int,
+        radiusPx: Int = 4
+    ): Int {
+        val total = width * height
+        if (width <= 0 || height <= 0 || targetArgb.size < total || radiusPx <= 0) return 0
+        if (isNativeAvailable()) {
+            try {
+                return nativeApplyUvSeamPaddingArgb(targetArgb, width, height, radiusPx)
+            } catch (_: Throwable) {}
+        }
+        val rad = radiusPx.coerceIn(1, 16)
+        val dist = IntArray(total) { Int.MAX_VALUE }
+        val queue = IntArray(total)
+        var head = 0
+        var tail = 0
+        for (i in 0 until total) {
+            if (((targetArgb[i] ushr 24) and 0xFF) >= 12) {
+                dist[i] = 0
+                queue[tail++] = i
+            }
+        }
+        val dxs = intArrayOf(-1, 1, 0, 0, -1, 1, -1, 1)
+        val dys = intArrayOf(0, 0, -1, 1, -1, -1, 1, 1)
+        var padded = 0
+        while (head < tail) {
+            val idx = queue[head++]
+            val d = dist[idx]
+            if (d >= rad) continue
+            val x = idx % width
+            val y = idx / width
+            val src = targetArgb[idx]
+            for (k in 0 until 8) {
+                val nx = x + dxs[k]
+                val ny = y + dys[k]
+                if (nx !in 0 until width || ny !in 0 until height) continue
+                val nIdx = ny * width + nx
+                if (dist[nIdx] > d + 1) {
+                    dist[nIdx] = d + 1
+                    val dst = targetArgb[nIdx]
+                    if (((dst ushr 24) and 0xFF) < 12) {
+                        val a = ((src ushr 24) and 0xFF).coerceAtLeast(200)
+                        targetArgb[nIdx] = (a shl 24) or (src and 0x00FF_FFFF)
+                        padded++
+                    }
+                    queue[tail++] = nIdx
+                }
+            }
+        }
+        return padded
+    }
+
+    /**
+     * Flood-fills UV texture pixels starting from `(seedX, seedY)`. Returns true if modified.
+     */
+    fun bucketFillUvArgb(
+        targetArgb: IntArray,
+        width: Int,
+        height: Int,
+        seedX: Int,
+        seedY: Int,
+        fillArgb: Int,
+        tolerance: Int = 28,
+        outBounds: IntArray? = null
+    ): Boolean {
+        val total = width * height
+        if (width <= 0 || height <= 0 || targetArgb.size < total) return false
+        if (seedX !in 0 until width || seedY !in 0 until height) return false
+        if (isNativeAvailable()) {
+            try {
+                if (nativeBucketFillUvArgb(targetArgb, width, height, seedX, seedY, fillArgb, tolerance, outBounds)) {
+                    return true
+                }
+            } catch (_: Throwable) {}
+        }
+        val targetPx = targetArgb[seedY * width + seedX]
+        if (targetPx == fillArgb) return false
+        val tol = tolerance.coerceIn(0, 255)
+        val visited = ByteArray(total)
+        val queue = IntArray(total)
+        var head = 0
+        var tail = 0
+        val start = seedY * width + seedX
+        visited[start] = 1
+        queue[tail++] = start
+        var minX = seedX; var minY = seedY; var maxX = seedX; var maxY = seedY
+        fun match(a: Int, b: Int): Boolean {
+            val da = kotlin.math.abs(((a ushr 24) and 0xFF) - ((b ushr 24) and 0xFF))
+            val dr = kotlin.math.abs(((a ushr 16) and 0xFF) - ((b ushr 16) and 0xFF))
+            val dg = kotlin.math.abs(((a ushr 8) and 0xFF) - ((b ushr 8) and 0xFF))
+            val db = kotlin.math.abs((a and 0xFF) - (b and 0xFF))
+            return maxOf(da, dr, dg, db) <= tol
+        }
+        while (head < tail) {
+            val idx = queue[head++]
+            if (!match(targetArgb[idx], targetPx)) continue
+            targetArgb[idx] = fillArgb
+            val x = idx % width
+            val y = idx / width
+            if (x < minX) minX = x
+            if (x > maxX) maxX = x
+            if (y < minY) minY = y
+            if (y > maxY) maxY = y
+            if (x > 0 && visited[idx - 1].toInt() == 0) { visited[idx - 1] = 1; queue[tail++] = idx - 1 }
+            if (x + 1 < width && visited[idx + 1].toInt() == 0) { visited[idx + 1] = 1; queue[tail++] = idx + 1 }
+            if (y > 0 && visited[idx - width].toInt() == 0) { visited[idx - width] = 1; queue[tail++] = idx - width }
+            if (y + 1 < height && visited[idx + width].toInt() == 0) { visited[idx + width] = 1; queue[tail++] = idx + width }
+        }
+        if (outBounds != null && outBounds.size >= 4) {
+            outBounds[0] = minX; outBounds[1] = minY; outBounds[2] = maxX; outBounds[3] = maxY
+        }
+        return true
+    }
+
+    data class DecimatedMeshData(
+        val vertices: FloatArray,
+        val normals: FloatArray,
+        val uvs: FloatArray,
+        val indices: IntArray
+    )
+
+    fun decimateMeshForTier(
+        vertices: FloatArray,
+        normals: FloatArray,
+        uvs: FloatArray,
+        indices: IntArray,
+        maxTriangles: Int
+    ): DecimatedMeshData {
+        val triCount = indices.size / 3
+        if (maxTriangles <= 0 || triCount <= maxTriangles || vertices.size < 9) {
+            return DecimatedMeshData(vertices, normals, uvs, indices)
+        }
+        if (isNativeAvailable()) {
+            try {
+                val counts = IntArray(2)
+                val packed = nativeDecimateMeshPacked(vertices, normals, uvs, indices, maxTriangles, counts)
+                val newV = counts[0]
+                val newI = counts[1]
+                if (packed != null && newV > 0 && newI >= 3 && packed.size >= newV * 8 + newI) {
+                    var off = 0
+                    val pos = FloatArray(newV * 3) { java.lang.Float.intBitsToFloat(packed[off++]) }
+                    val nrm = FloatArray(newV * 3) { java.lang.Float.intBitsToFloat(packed[off++]) }
+                    val nUvs = FloatArray(newV * 2) { java.lang.Float.intBitsToFloat(packed[off++]) }
+                    val nIdx = IntArray(newI) { packed[off++] }
+                    return DecimatedMeshData(pos, nrm, nUvs, nIdx)
+                }
+            } catch (_: Throwable) {}
+        }
+        // Pure-Kotlin spatial-grid vertex-clustering decimation fallback
+        val vCount = vertices.size / 3
+        var minX = Float.MAX_VALUE; var minY = Float.MAX_VALUE; var minZ = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE; var maxZ = -Float.MAX_VALUE
+        for (vi in 0 until vCount) {
+            val x = vertices[vi * 3]; val y = vertices[vi * 3 + 1]; val z = vertices[vi * 3 + 2]
+            if (x < minX) minX = x; if (x > maxX) maxX = x
+            if (y < minY) minY = y; if (y > maxY) maxY = y
+            if (z < minZ) minZ = z; if (z > maxZ) maxZ = z
+        }
+        val ratio = (maxTriangles.toFloat() / triCount.toFloat()).coerceIn(0.05f, 0.98f)
+        val gridDim = Math.cbrt((vCount * ratio).toDouble()).toInt().coerceIn(6, 96).toLong()
+        val spanX = (maxX - minX).coerceAtLeast(1e-5f)
+        val spanY = (maxY - minY).coerceAtLeast(1e-5f)
+        val spanZ = (maxZ - minZ).coerceAtLeast(1e-5f)
+
+        val map = HashMap<Long, Int>()
+        val remap = IntArray(vCount)
+        val accP = ArrayList<FloatArray>()
+        val accN = ArrayList<FloatArray>()
+        val accU = ArrayList<FloatArray>()
+        val accC = ArrayList<Float>()
+
+        for (vi in 0 until vCount) {
+            val x = vertices[vi * 3]; val y = vertices[vi * 3 + 1]; val z = vertices[vi * 3 + 2]
+            val nx = if (vi * 3 < normals.size) normals[vi * 3] else 0f
+            val ny = if (vi * 3 + 1 < normals.size) normals[vi * 3 + 1] else 1f
+            val nz = if (vi * 3 + 2 < normals.size) normals[vi * 3 + 2] else 0f
+            val u = if (vi * 2 < uvs.size) uvs[vi * 2] else 0f
+            val v = if (vi * 2 + 1 < uvs.size) uvs[vi * 2 + 1] else 0f
+            val gx = (((x - minX) / spanX) * (gridDim - 1)).toLong().coerceIn(0, gridDim - 1)
+            val gy = (((y - minY) / spanY) * (gridDim - 1)).toLong().coerceIn(0, gridDim - 1)
+            val gz = (((z - minZ) / spanZ) * (gridDim - 1)).toLong().coerceIn(0, gridDim - 1)
+            val key = (gx * gridDim + gy) * gridDim + gz
+            val cid = map.getOrPut(key) {
+                val id = accP.size
+                accP.add(FloatArray(3)); accN.add(FloatArray(3)); accU.add(FloatArray(2)); accC.add(0f)
+                id
+            }
+            remap[vi] = cid
+            accP[cid][0] += x; accP[cid][1] += y; accP[cid][2] += z
+            accN[cid][0] += nx; accN[cid][1] += ny; accN[cid][2] += nz
+            accU[cid][0] += u; accU[cid][1] += v
+            accC[cid] = accC[cid] + 1f
+        }
+
+        val outP = FloatArray(accP.size * 3)
+        val outN = FloatArray(accN.size * 3)
+        val outU = FloatArray(accU.size * 2)
+        for (i in accP.indices) {
+            val cnt = accC[i].coerceAtLeast(1f)
+            outP[i * 3] = accP[i][0] / cnt; outP[i * 3 + 1] = accP[i][1] / cnt; outP[i * 3 + 2] = accP[i][2] / cnt
+            val nx = accN[i][0]; val ny = accN[i][1]; val nz = accN[i][2]
+            val nLen = kotlin.math.sqrt(nx * nx + ny * ny + nz * nz)
+            if (nLen > 1e-5f) {
+                outN[i * 3] = nx / nLen; outN[i * 3 + 1] = ny / nLen; outN[i * 3 + 2] = nz / nLen
+            } else {
+                outN[i * 3] = 0f; outN[i * 3 + 1] = 1f; outN[i * 3 + 2] = 0f
+            }
+            outU[i * 2] = accU[i][0] / cnt; outU[i * 2 + 1] = accU[i][1] / cnt
+        }
+
+        val outIdxList = ArrayList<Int>(maxTriangles * 3)
+        var t = 0
+        while (t + 2 < indices.size) {
+            val a = remap.getOrNull(indices[t]) ?: -1
+            val b = remap.getOrNull(indices[t + 1]) ?: -1
+            val c = remap.getOrNull(indices[t + 2]) ?: -1
+            t += 3
+            if (a < 0 || b < 0 || c < 0 || a == b || b == c || a == c) continue
+            outIdxList.add(a); outIdxList.add(b); outIdxList.add(c)
+            if (outIdxList.size / 3 >= maxTriangles) break
+        }
+        return DecimatedMeshData(outP, outN, outU, outIdxList.toIntArray())
     }
 }

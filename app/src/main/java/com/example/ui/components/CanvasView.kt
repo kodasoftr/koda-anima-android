@@ -835,6 +835,7 @@ fun CanvasView(
     onSelectedStageObjectDelta: ((dx: Float, dy: Float, dz: Float, dRotX: Float, dRotY: Float, dRotZ: Float, scaleFactor: Float) -> Unit)? = null,
     studio3DPaintEnabled: Boolean = false,
     onPaintSceneObjectUV: ((objectId: String, u0: Float, v0: Float, u1: Float, v1: Float) -> Unit)? = null,
+    onPaintSceneObjectUVFinished: ((objectId: String) -> Unit)? = null,
     theme: KodanimaTheme = KodanimaTheme.ROXO_BLACK,
     currentTimelineTick: Int = currentFrameIndex,
     playbackTimeMs: Long? = null,
@@ -2044,6 +2045,7 @@ fun CanvasView(
         val curOnStageObjectDelta by rememberUpdatedState(onSelectedStageObjectDelta)
         val curStudio3DPaintEnabled by rememberUpdatedState(studio3DPaintEnabled)
         val curOnPaintSceneObjectUV by rememberUpdatedState(onPaintSceneObjectUV)
+        val curOnPaintSceneObjectUVFinished by rememberUpdatedState(onPaintSceneObjectUVFinished)
         val curOnStrokeCompleted by rememberUpdatedState(onStrokeCompleted)
         val curOnEyedropper by rememberUpdatedState(onEyedropperColorPicked)
         val curOnBucket by rememberUpdatedState(onBucketFill)
@@ -3424,9 +3426,13 @@ fun CanvasView(
                             }
                             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                                 if (isPaintingStage3DObject) {
+                                    val finishedObjId = paint3DTargetObjId
                                     isPaintingStage3DObject = false
                                     paint3DTargetObjId = null
                                     paint3DLastUV = null
+                                    if (finishedObjId != null) {
+                                        curOnPaintSceneObjectUVFinished?.invoke(finishedObjId)
+                                    }
                                     return@pointerInteropFilter true
                                 }
                                 if (isDraggingStage3DCam || isOrbiting3D) {

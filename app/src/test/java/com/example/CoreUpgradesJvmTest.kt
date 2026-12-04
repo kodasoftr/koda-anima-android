@@ -150,4 +150,145 @@ class CoreUpgradesJvmTest {
         assertEquals("SWEEP", stroke.bucketGradientTypeName)
         assertEquals(0.75f, stroke.bucketOpacity, 0.001f)
     }
+
+    @Test
+    fun rustJniExports_areAllWrappedInCatchUnwind() {
+        val rustSrcDir = listOf(
+            File("rust-core/src"),
+            File("../rust-core/src")
+        ).firstOrNull { it.isDirectory }
+        assertNotNull("rust-core/src directory should exist", rustSrcDir)
+
+        val jniFiles = listOf("jni_bridge.rs", "lib.rs").map { File(rustSrcDir!!, it) }
+        val fnRegex = Regex("""pub\s+extern\s+"system"\s+fn\s+(Java_[A-Za-z0-9_]+)(?:<'[^>]+>)?\s*\(""")
+        var checkedExports = 0
+        for (f in jniFiles) {
+            val txt = f.readText()
+            val matches = fnRegex.findAll(txt).toList()
+            for (i in matches.indices) {
+                checkedExports++
+                val start = matches[i].range.first
+                val end = if (i + 1 < matches.size) matches[i + 1].range.first else txt.length
+                val fnSlice = txt.substring(start, end)
+                assertTrue(
+                    "JNI export ${matches[i].groupValues[1]} in ${f.name} must use jni_catch / catch_unwind",
+                    fnSlice.contains("jni_catch(") || fnSlice.contains("catch_unwind(")
+                )
+            }
+        }
+        assertTrue("Expected at least 30 JNI exports audited, got $checkedExports", checkedExports >= 30)
+    }
+
+    @Test
+    fun gpuTierClassification_mapsEntryMidFlagshipCorrectly() {
+        assertEquals(
+            com.example.engine.GpuTier.LOW_ENTRY,
+            com.example.engine.HardwareCapabilitiesEngine.classifyGpuTier(
+                supportsVulkan = false,
+                glesMajor = 2,
+                gpuRenderer = "PowerVR Rogue GE8320",
+                maxTextureSize = 2048,
+                totalRamMb = 1800L,
+                isLowRamDevice = true
+            )
+        )
+        assertEquals(
+            com.example.engine.GpuTier.MID,
+            com.example.engine.HardwareCapabilitiesEngine.classifyGpuTier(
+                supportsVulkan = true,
+                glesMajor = 3,
+                gpuRenderer = "Mali-G57 MC2",
+                maxTextureSize = 4096,
+                totalRamMb = 4096L,
+                isLowRamDevice = false
+            )
+        )
+        assertEquals(
+            com.example.engine.GpuTier.HIGH_FLAGSHIP,
+            com.example.engine.HardwareCapabilitiesEngine.classifyGpuTier(
+                supportsVulkan = true,
+                glesMajor = 3,
+                gpuRenderer = "Adreno (TM) 740",
+                maxTextureSize = 8192,
+                totalRamMb = 8192L,
+                isLowRamDevice = false
+            )
+        )
+    }
+
+    @Test
+    fun studio3DTools_raycastSphericalSymmetryPaddingBucketDecimateWorkCleanly() {
+        // Simple quad mesh on Z=0 plane from [-1,-1] to [1,1]
+        val vertices = floatArrayOf(
+            -1f, -1f, 0f,
+            1f, -1f, 0f,
+            1f, 1f, 0f,
+            -1f, 1f, 0f
+        )
+        val uvs = floatArrayOf(
+            0f, 0f,
+            1f, 0f,
+            1f, 1f,
+            0f, 1f
+        )
+        val normals = floatArrayOf(
+            0f, 0f, 1f,
+            0f, 0f, 1f,
+            0f, 0f, 1f,
+            0f, 0f, 1f
+        )
+        val indices = intArrayOf(0, 1, 2, 0, 2, 3)
+
+        val rayHit = NativeRustBridge.raycastMeshBvh(
+            vertices = vertices,
+            uvs = uvs,
+            indices = indices,
+            ox = 0.25f, oy = 0.25f, oz = 2f,
+            dx = 0f, dy = 0f, dz = -1f
+        )
+        assertNotNull("BVH raycast should hit quad", rayHit)
+        assertEquals(0.25f, rayHit!!.worldX, 0.02f)
+        assertEquals(0.25f, rayHit.worldY, 0.02f)
+
+        val w = 32
+        val h = 32
+        val argb = IntArray(w * h)
+        val dirty = IntArray(4) { -1 }
+        val painted = NativeRustBridge.paint3DSphericalArgb(
+            targetArgb = argb,
+            texW = w,
+            texH = h,
+            vertices = vertices,
+            uvs = uvs,
+            indices = indices,
+            hitX = 0.6f,
+            hitY = 0f,
+            hitZ = 0f,
+            worldRadius = 0.35f,
+            argbColor = 0xFFFF0000.toInt(),
+            opacity = 1f,
+            hardness = 0.9f,
+            isEraser = false,
+            symMask = 1, // X symmetry mirrors hit at x = -0.6 too
+            outDirtyRect = dirty
+        )
+        assertTrue("3D spherical paint should modify texels", painted)
+        assertTrue("Right side near u=0.8 should be painted", (argb[16 * w + 25] ushr 24) > 0)
+        assertTrue("Symmetric left side near u=0.2 should be painted", (argb[16 * w + 6] ushr 24) > 0)
+
+        val padded = NativeRustBridge.applyUvSeamPaddingArgb(argb, w, h, radiusPx = 2)
+        assertTrue("Seam padding should dilate border pixels", padded > 0)
+
+        val fillBuf = IntArray(16 * 16) { 0xFF000000.toInt() }
+        val filled = NativeRustBridge.bucketFillUvArgb(fillBuf, 16, 16, 4, 4, 0xFF00FF00.toInt(), tolerance = 10)
+        assertTrue("UV bucket fill should fill region", filled)
+        assertEquals(0xFF00FF00.toInt(), fillBuf[0])
+
+        val gridVerts = FloatArray(100 * 3) { idx -> (idx % 10).toFloat() }
+        val gridNrm = FloatArray(100 * 3) { idx -> if (idx % 3 == 2) 1f else 0f }
+        val gridUv = FloatArray(100 * 2) { 0.5f }
+        val gridIdx = IntArray(162 * 3) { i -> (i % 99) }
+        val decimated = NativeRustBridge.decimateMeshForTier(gridVerts, gridNrm, gridUv, gridIdx, maxTriangles = 40)
+        assertTrue("Decimated triangle count should respect budget", decimated.indices.size / 3 <= 40)
+    }
 }
