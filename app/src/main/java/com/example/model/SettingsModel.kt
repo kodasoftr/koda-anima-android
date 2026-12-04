@@ -372,6 +372,137 @@ enum class RustPowerProfile(val id: String, val fpsCap: Int) {
     }
 }
 
+enum class RustPowerSubMode(
+    val id: String,
+    val parentProfile: RustPowerProfile,
+    val fpsCap: Int,
+    val lanTickHz: Int,
+    val labelPt: String,
+    val descPt: String
+) {
+    // 1. Eco (Eficiência)
+    ECO_MIN_24HZ(
+        "ECO_MIN_24HZ",
+        RustPowerProfile.ECO,
+        24,
+        30,
+        "Mínimo 24 Hz",
+        "Consumo mínimo absoluto em 24 FPS para esboço leve"
+    ),
+    ECO_MED_30HZ(
+        "ECO_MED_30HZ",
+        RustPowerProfile.ECO,
+        30,
+        30,
+        "Médio 30 Hz",
+        "30 FPS estáveis com núcleos LITTLE e baixa temperatura"
+    ),
+    ECO_MAX_60HZ(
+        "ECO_MAX_60HZ",
+        RustPowerProfile.ECO,
+        60,
+        30,
+        "Máximo 60 Hz",
+        "Até 60 FPS econômicos mantendo baixo consumo de bateria"
+    ),
+    ECO_AUTO(
+        "ECO_AUTO",
+        RustPowerProfile.ECO,
+        45,
+        30,
+        "Automático Eco",
+        "Ajusta dinamicamente entre 24–45 Hz conforme o toque"
+    ),
+
+    // 2. Normal (Balanceado)
+    NORMAL_STABLE_60HZ(
+        "NORMAL_STABLE_60HZ",
+        RustPowerProfile.NORMAL,
+        60,
+        60,
+        "Estável 60 Hz",
+        "60 FPS fixos com ritmo suave e baixa geração de calor"
+    ),
+    NORMAL_FLUID_90HZ(
+        "NORMAL_FLUID_90HZ",
+        RustPowerProfile.NORMAL,
+        90,
+        60,
+        "Fluido 90 Hz",
+        "90 FPS balanceados para telas de alta taxa"
+    ),
+    NORMAL_DYNAMIC_ON_DEMAND(
+        "NORMAL_DYNAMIC_ON_DEMAND",
+        RustPowerProfile.NORMAL,
+        90,
+        60,
+        "Dinâmico Sob Demanda",
+        "0 FPS em repouso e 90 Hz imediatos ao encostar a caneta"
+    ),
+    NORMAL_AUTO_BALANCED(
+        "NORMAL_AUTO_BALANCED",
+        RustPowerProfile.NORMAL,
+        90,
+        60,
+        "Automático Balanceado",
+        "Detecta camadas/pincel e alterna entre 60 e 90 Hz"
+    ),
+
+    // 3. Turbo (Performance)
+    TURBO_90HZ(
+        "TURBO_90HZ",
+        RustPowerProfile.TURBO,
+        90,
+        90,
+        "Turbo 90 Hz",
+        "90 FPS com núcleos BIG e menor latência de traço"
+    ),
+    TURBO_120HZ_FRONTBUF(
+        "TURBO_120HZ_FRONTBUF",
+        RustPowerProfile.TURBO,
+        120,
+        120,
+        "120 Hz Front-Buffer",
+        "Latência zero de papel real com previsão de 1 quadro"
+    ),
+    TURBO_UNLIMITED(
+        "TURBO_UNLIMITED",
+        RustPowerProfile.TURBO,
+        240,
+        120,
+        "Ilimitado (Tela Máx)",
+        "Taxa máxima suportada pelo display e GPU sem gargalo"
+    ),
+    TURBO_AUTO_THERMAL_GUARD(
+        "TURBO_AUTO_THERMAL_GUARD",
+        RustPowerProfile.TURBO,
+        120,
+        120,
+        "Auto + Proteção Térmica",
+        "120 Hz com redução gradual automática se aquecer"
+    );
+
+    companion object {
+        fun forProfile(profile: RustPowerProfile): List<RustPowerSubMode> =
+            entries.filter { it.parentProfile == profile }
+
+        fun defaultForProfile(profile: RustPowerProfile): RustPowerSubMode = when (profile) {
+            RustPowerProfile.ECO -> ECO_AUTO
+            RustPowerProfile.NORMAL -> NORMAL_AUTO_BALANCED
+            RustPowerProfile.TURBO -> TURBO_AUTO_THERMAL_GUARD
+        }
+
+        fun fromId(raw: String?): RustPowerSubMode {
+            val clean = raw?.trim()?.uppercase().orEmpty()
+            return entries.firstOrNull { it.id == clean } ?: when (clean) {
+                "ECO" -> ECO_AUTO
+                "TURBO" -> TURBO_AUTO_THERMAL_GUARD
+                else -> NORMAL_AUTO_BALANCED
+            }
+        }
+    }
+}
+
 data class AppPreferences(
     val uiMode: AppUiMode = AppUiMode.MOBILE,
     val theme: KodanimaTheme = KodanimaTheme.ROXO_BLACK,
@@ -382,6 +513,7 @@ data class AppPreferences(
     val enableGpuAcceleration: Boolean = true,// Renderização acelerada por hardware GPU Skia
     val lowPowerMode: Boolean = false,        // Otimização para dispositivos com baixa performance
     val rustPowerProfile: RustPowerProfile = RustPowerProfile.NORMAL,
+    val rustPowerSubMode: RustPowerSubMode = RustPowerSubMode.NORMAL_AUTO_BALANCED,
     val appLanguage: String = "",             // Vazio = detecta idioma do sistema operacional na 1ª execução
     val autoCompressOnClose: Boolean = true,  // Compacta em .koda2d ao fechar e apaga pasta temporária
     val customProjectsDirectory: String = "", // Pasta personalizada para salvar projetos .koda2d

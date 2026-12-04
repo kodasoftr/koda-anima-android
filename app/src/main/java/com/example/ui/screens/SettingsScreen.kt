@@ -89,6 +89,7 @@ import com.example.model.NetworkTransportMode
 import com.example.model.PressureCurve
 import com.example.model.PressureMode
 import com.example.model.RustPowerProfile
+import com.example.model.RustPowerSubMode
 import com.example.ui.theme.NeonGreen
 import com.example.ui.theme.OrangeAccent
 import com.example.viewmodel.KodanimaViewModel
@@ -892,8 +893,11 @@ fun SettingsScreen(
                     gpuRendererHint = hwProfile.gpuRenderer
                 )
             }
-            val orchestratorJson = remember(uiState.rustOrchestratorStatusJson, prefs.rustPowerProfile, prefs.isMultiplayerEnabled) {
+            val orchestratorJson = remember(uiState.rustOrchestratorStatusJson, prefs.rustPowerProfile, prefs.rustPowerSubMode, prefs.isMultiplayerEnabled) {
                 uiState.rustOrchestratorStatusJson.ifBlank { NativeRustBridge.getOrchestratorStatusJson() }
+            }
+            val powerPolicyJson = remember(prefs.rustPowerSubMode, prefs.rustPowerProfile, uiState.rustOrchestratorStatusJson) {
+                NativeRustBridge.getPowerPolicyJson()
             }
             val parsedHw = remember(rustHwJson) {
                 try { org.json.JSONObject(rustHwJson) } catch (_: Exception) { org.json.JSONObject() }
@@ -901,10 +905,17 @@ fun SettingsScreen(
             val parsedOrch = remember(orchestratorJson) {
                 try { org.json.JSONObject(orchestratorJson) } catch (_: Exception) { org.json.JSONObject() }
             }
+            val parsedPolicy = remember(powerPolicyJson) {
+                try { org.json.JSONObject(powerPolicyJson) } catch (_: Exception) { org.json.JSONObject() }
+            }
             val modulesObj = parsedOrch.optJSONObject("modules") ?: org.json.JSONObject()
-            val activeThermal = parsedOrch.optString("thermal_state", "COOL")
-            val effectiveWorkers = parsedOrch.optInt("effective_worker_cap", 2)
-            val activeFpsCap = parsedOrch.optInt("fps_cap", prefs.rustPowerProfile.fpsCap)
+            val activeThermal = parsedPolicy.optString("thermal_state", parsedOrch.optString("thermal_state", "COOL"))
+            val effectiveWorkers = parsedPolicy.optInt("active_workers", parsedOrch.optInt("effective_worker_cap", 2))
+            val activeFpsCap = parsedPolicy.optInt("effective_fps_cap", prefs.rustPowerSubMode.fpsCap)
+            val cpuAffinity = parsedPolicy.optString("cpu_affinity", "ADAPTIVE_BALANCED")
+            val lanTickHz = parsedPolicy.optInt("lan_tick_hz", prefs.rustPowerSubMode.lanTickHz)
+            val frontBufEnabled = parsedPolicy.optBoolean("front_buffer_enabled", false)
+            val idleFpsZero = parsedPolicy.optBoolean("idle_fps_zero", true)
             val lanActiveThreads = parsedOrch.optInt("lan_active_threads", 0)
             val lanActiveSockets = parsedOrch.optInt("lan_active_sockets", 0)
 
@@ -930,6 +941,7 @@ fun SettingsScreen(
                     powerCards.forEach { (triple, tag) ->
                         val (profile, title, desc) = triple
                         val isSel = prefs.rustPowerProfile == profile
+                        val subModes = RustPowerSubMode.forProfile(profile)
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -944,27 +956,79 @@ fun SettingsScreen(
                                 .testTag(tag),
                             color = if (isSel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = title,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = desc,
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        lineHeight = 14.sp
-                                    )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = title,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = desc,
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            lineHeight = 14.sp
+                                        )
+                                    }
+                                    if (isSel) {
+                                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                    }
                                 }
-                                if (isSel) {
-                                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+
+                                // 4 Sub-options per Power Mode (12 total)
+                                subModes.chunked(2).forEach { rowSubs ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        rowSubs.forEach { sub ->
+                                            val isSubSel = prefs.rustPowerSubMode == sub
+                                            Surface(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .clip(RoundedCornerShape(9.dp))
+                                                    .border(
+                                                        width = if (isSubSel) 1.6.dp else 1.dp,
+                                                        color = if (isSubSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                                        shape = RoundedCornerShape(9.dp)
+                                                    )
+                                                    .clickable { viewModel.setRustPowerSubMode(sub) }
+                                                    .testTag("power_submode_${sub.id.lowercase()}"),
+                                                color = if (isSubSel) {
+                                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                                } else {
+                                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+                                                }
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                ) {
+                                                    Text(
+                                                        text = sub.labelPt,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (isSubSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                    Text(
+                                                        text = sub.descPt,
+                                                        fontSize = 9.5.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        lineHeight = 12.sp
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -999,7 +1063,8 @@ fun SettingsScreen(
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp)),
+                            .clip(RoundedCornerShape(10.dp))
+                            .testTag("rust_power_policy_telemetry"),
                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.09f)
                     ) {
                         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -1015,7 +1080,12 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "${strings.thermalLabel}: $activeThermal • ${strings.workersLabel}: $effectiveWorkers",
+                                text = "${strings.thermalLabel}: $activeThermal • ${strings.workersLabel}: $effectiveWorkers • CPU: $cpuAffinity",
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "LAN: ${lanTickHz} Hz • Front-Buf: ${if (frontBufEnabled) "ON" else "OFF"} • Repouso 0 FPS: ${if (idleFpsZero) "ON" else "OFF"}",
                                 fontSize = 10.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

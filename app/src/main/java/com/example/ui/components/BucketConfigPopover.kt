@@ -1,18 +1,23 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ColorLens
 import androidx.compose.material.icons.filled.FormatColorFill
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Image
@@ -44,20 +50,24 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.BucketFillConfig
@@ -68,7 +78,10 @@ import com.example.model.BucketReferenceMode
 import com.example.model.GradientColorStop
 import com.example.model.Layer
 import com.example.model.LocalAppStrings
+import java.util.UUID
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * Floating Config. Balde popover opened when tapping the Bucket tool (or its gear icon).
@@ -90,6 +103,7 @@ fun BucketConfigPopover(
     onSelectBucketTargetLayer: (String) -> Unit,
     onDismiss: () -> Unit,
     currentBrushColor: Long = 0xFF00D2FFL,
+    recentColors: List<Long> = emptyList(),
     onPickTextureImage: (() -> Unit)? = null,
     onSaveGradientPreset: ((String) -> Unit)? = null,
     onApplyGradientPreset: ((BucketGradientPreset) -> Unit)? = null,
@@ -98,7 +112,8 @@ fun BucketConfigPopover(
 ) {
     val strings = LocalAppStrings.current
     var expandText by remember(config.expandPixels) { mutableStateOf(config.expandPixels.toString()) }
-    var activeStopIndex by remember { mutableIntStateOf(0) }
+    var activeStopId by remember { mutableStateOf(config.gradientStops.firstOrNull()?.id ?: "stop_0") }
+    var showStopColorPicker by remember { mutableStateOf(false) }
     val allAvailableLayers = remember(frameLayers, localLayers) {
         val list = ArrayList<Triple<Layer, Boolean, Int>>(frameLayers.size + localLayers.size)
         frameLayers.forEachIndexed { idx, l -> list.add(Triple(l, false, idx)) }
@@ -359,87 +374,332 @@ fun BucketConfigPopover(
                 }
 
                 if (config.fillMode == BucketFillMode.GRADIENT) {
+                    val safeStops = remember(config.gradientStops) {
+                        val raw = if (config.gradientStops.size >= 2) {
+                            config.gradientStops
+                        } else {
+                            listOf(
+                                GradientColorStop(0f, 0xFF00D2FFL, "stop_0"),
+                                GradientColorStop(1f, 0xFFFF3366L, "stop_1")
+                            )
+                        }
+                        raw.sortedBy { it.position.coerceIn(0f, 1f) }
+                    }
+                    val activeStop = safeStops.firstOrNull { it.id == activeStopId } ?: safeStops.first()
+                    val activeIdx = safeStops.indexOfFirst { it.id == activeStop.id }.coerceAtLeast(0)
+
+                    val sortedColorStopsArray = remember(safeStops) {
+                        var lastPos = -0.001f
+                        safeStops.map { st ->
+                            val clamped = st.position.coerceIn(0f, 1f)
+                            val mono = if (clamped <= lastPos) (lastPos + 0.001f).coerceAtMost(1f) else clamped
+                            lastPos = mono
+                            mono to Color(st.color)
+                        }.toTypedArray()
+                    }
+
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(textColor.copy(alpha = 0.05f))
                             .padding(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                        verticalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
+                        // Type selector: Linear, Radial, Sweep
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             listOf(
                                 BucketGradientType.LINEAR to strings.bucketLinearLabel,
-                                BucketGradientType.RADIAL to strings.bucketRadialLabel
+                                BucketGradientType.RADIAL to strings.bucketRadialLabel,
+                                BucketGradientType.SWEEP to "Angular"
                             ).forEach { (gType, gLabel) ->
                                 val active = config.gradientType == gType
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clip(RoundedCornerShape(6.dp))
+                                        .heightIn(min = 34.dp)
+                                        .clip(RoundedCornerShape(7.dp))
                                         .background(if (active) accentColor.copy(alpha = 0.25f) else Color.Transparent)
-                                        .border(1.dp, if (active) accentColor else textColor.copy(alpha = 0.2f), RoundedCornerShape(6.dp))
+                                        .border(1.dp, if (active) accentColor else textColor.copy(alpha = 0.2f), RoundedCornerShape(7.dp))
                                         .clickable { onUpdateConfig(config.copy(gradientType = gType)) }
-                                        .padding(vertical = 4.dp),
+                                        .padding(vertical = 4.dp)
+                                        .testTag("bucket_grad_type_${gType.name.lowercase()}"),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(gLabel, color = if (active) accentColor else textColor, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = gLabel,
+                                        color = if (active) accentColor else textColor,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
                                 }
                             }
                         }
 
-                        Text(
-                            "${strings.bucketAngleLabel}: ${config.gradientAngleDeg.roundToInt()}°",
-                            color = textColor,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Slider(
-                            value = config.gradientAngleDeg.coerceIn(0f, 360f),
-                            onValueChange = { onUpdateConfig(config.copy(gradientAngleDeg = it)) },
-                            valueRange = 0f..360f,
-                            modifier = Modifier.fillMaxWidth().height(20.dp),
-                            colors = SliderDefaults.colors(thumbColor = accentColor, activeTrackColor = accentColor)
-                        )
+                        // Interactive Prancheta (Gradient Bar + 2D Shape Preview + Draggable/Tappable Stops)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            // 2D Live Preview Thumbnail matching current gradientType + angle
+                            Canvas(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .border(1.dp, textColor.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                                    .testTag("bucket_gradient_2d_preview")
+                            ) {
+                                val w = size.width
+                                val h = size.height
+                                val c = Offset(w / 2f, h / 2f)
+                                val rad = Math.toRadians(config.gradientAngleDeg.toDouble())
+                                val half = (minOf(w, h) * 0.5f).coerceAtLeast(1f)
+                                val dx = (cos(rad) * half).toFloat()
+                                val dy = (sin(rad) * half).toFloat()
+                                val brush = when (config.gradientType) {
+                                    BucketGradientType.LINEAR -> Brush.linearGradient(
+                                        colorStops = sortedColorStopsArray,
+                                        start = Offset(c.x - dx, c.y - dy),
+                                        end = Offset(c.x + dx, c.y + dy)
+                                    )
+                                    BucketGradientType.RADIAL -> Brush.radialGradient(
+                                        colorStops = sortedColorStopsArray,
+                                        center = c,
+                                        radius = half * 1.1f
+                                    )
+                                    BucketGradientType.SWEEP -> Brush.sweepGradient(
+                                        colorStops = sortedColorStopsArray,
+                                        center = c
+                                    )
+                                }
+                                drawRect(brush = brush)
+                            }
 
-                        val safeStops = if (config.gradientStops.size >= 2) config.gradientStops else listOf(
-                            GradientColorStop(0f, 0xFF00D2FFL, "stop_0"),
-                            GradientColorStop(1f, 0xFFFF3366L, "stop_1")
-                        )
-                        val clampedStopIdx = activeStopIndex.coerceIn(0, safeStops.lastIndex)
+                            // Prancheta Gradient Ramp + Draggable Stops
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Prancheta do Degradê (arraste ou toque)",
+                                    color = textColor.copy(alpha = 0.78f),
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Spacer(Modifier.height(3.dp))
+                                BoxWithConstraints(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(36.dp)
+                                        .testTag("bucket_gradient_prancheta")
+                                ) {
+                                    val density = LocalDensity.current
+                                    val totalWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(24f)
+                                    val handleSizeDp = 20.dp
+                                    val handlePx = with(density) { handleSizeDp.toPx() }
+                                    val usableWidthPx = (totalWidthPx - handlePx).coerceAtLeast(1f)
+
+                                    // Gradient bar strip
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(18.dp)
+                                            .align(Alignment.TopCenter)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Brush.horizontalGradient(colorStops = sortedColorStopsArray))
+                                            .border(1.dp, textColor.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
+                                            .clickable { showStopColorPicker = true }
+                                    )
+
+                                    // Stop handles placed proportionally along the bar
+                                    safeStops.forEach { stop ->
+                                        val isSel = stop.id == activeStop.id
+                                        val xPx = (stop.position.coerceIn(0f, 1f) * usableWidthPx).roundToInt()
+                                        Box(
+                                            modifier = Modifier
+                                                .offset { IntOffset(xPx, with(density) { 14.dp.roundToPx() }) }
+                                                .size(handleSizeDp)
+                                                .clip(CircleShape)
+                                                .background(Color(stop.color))
+                                                .border(
+                                                    width = if (isSel) 2.5.dp else 1.2.dp,
+                                                    color = if (isSel) accentColor else Color.White,
+                                                    shape = CircleShape
+                                                )
+                                                .pointerInput(stop.id, usableWidthPx, config.gradientStops) {
+                                                    detectHorizontalDragGestures(
+                                                        onDragStart = { activeStopId = stop.id },
+                                                        onHorizontalDrag = { change, dragAmount ->
+                                                            change.consume()
+                                                            val curList = config.gradientStops.ifEmpty { safeStops }
+                                                            val curTarget = curList.firstOrNull { it.id == stop.id } ?: return@detectHorizontalDragGestures
+                                                            val nextPos = (curTarget.position + (dragAmount / usableWidthPx)).coerceIn(0f, 1f)
+                                                            val updated = curList.map {
+                                                                if (it.id == stop.id) it.copy(position = nextPos) else it
+                                                            }.sortedBy { it.position }
+                                                            onUpdateConfig(config.copy(gradientStops = updated))
+                                                        }
+                                                    )
+                                                }
+                                                .clickable {
+                                                    activeStopId = stop.id
+                                                    showStopColorPicker = true
+                                                }
+                                                .testTag("bucket_stop_handle_${stop.id}")
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Stop Actions Row: + Stop, - Stop, Roda de Cores, Usar Cor
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 36.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(accentColor.copy(alpha = 0.18f))
+                                    .border(1.dp, accentColor.copy(alpha = 0.5f), RoundedCornerShape(7.dp))
+                                    .clickable {
+                                        val nextPos = if (activeIdx < safeStops.lastIndex) {
+                                            ((activeStop.position + safeStops[activeIdx + 1].position) * 0.5f).coerceIn(0.02f, 0.98f)
+                                        } else {
+                                            ((activeStop.position + 0.5f) * 0.5f).coerceIn(0.02f, 0.98f)
+                                        }
+                                        val newId = "stop_${UUID.randomUUID().toString().take(6)}"
+                                        val newStop = GradientColorStop(position = nextPos, color = currentBrushColor, id = newId)
+                                        val updated = (safeStops + newStop).sortedBy { it.position }
+                                        activeStopId = newId
+                                        onUpdateConfig(config.copy(gradientStops = updated))
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                                    .testTag("bucket_add_stop_btn"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("+ Stop", color = accentColor, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                            }
+
+                            val canRemove = safeStops.size > 2
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 36.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(if (canRemove) textColor.copy(alpha = 0.1f) else textColor.copy(alpha = 0.03f))
+                                    .clickable(enabled = canRemove) {
+                                        val remaining = safeStops.filterNot { it.id == activeStop.id }
+                                        if (remaining.size >= 2) {
+                                            activeStopId = remaining.first().id
+                                            onUpdateConfig(config.copy(gradientStops = remaining))
+                                        }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                                    .testTag("bucket_remove_stop_btn"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "- Stop",
+                                    color = if (canRemove) textColor else textColor.copy(alpha = 0.3f),
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 36.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(accentColor)
+                                    .clickable { showStopColorPicker = true }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                                    .testTag("bucket_open_color_wheel_btn"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.Default.ColorLens, contentDescription = "Roda de Cores", tint = Color.White, modifier = Modifier.size(14.dp))
+                                    Text("Roda de Cores", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
+                            }
+                        }
+
+                        // Fine Position Slider for active stop + Active Brush Color quick button
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            safeStops.forEachIndexed { sIdx, stop ->
-                                val isSelStop = sIdx == clampedStopIdx
-                                Box(
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(stop.color))
-                                        .border(if (isSelStop) 2.dp else 1.dp, if (isSelStop) accentColor else textColor.copy(alpha = 0.45f), CircleShape)
-                                        .clickable { activeStopIndex = sIdx }
-                                )
-                            }
-                            Spacer(Modifier.weight(1f))
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(activeStop.color))
+                                    .border(1.5.dp, accentColor, CircleShape)
+                                    .clickable { showStopColorPicker = true }
+                            )
+                            Text(
+                                text = "Pos: ${(activeStop.position * 100f).roundToInt()}%",
+                                color = textColor,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Slider(
+                                value = activeStop.position.coerceIn(0f, 1f),
+                                onValueChange = { p ->
+                                    val updated = safeStops.map {
+                                        if (it.id == activeStop.id) it.copy(position = p.coerceIn(0f, 1f)) else it
+                                    }.sortedBy { it.position }
+                                    onUpdateConfig(config.copy(gradientStops = updated))
+                                },
+                                valueRange = 0f..1f,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(20.dp)
+                                    .testTag("bucket_stop_position_slider"),
+                                colors = SliderDefaults.colors(thumbColor = accentColor, activeTrackColor = accentColor)
+                            )
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(accentColor.copy(alpha = 0.16f))
                                     .clickable {
-                                        val updated = safeStops.toMutableList()
-                                        updated[clampedStopIdx] = updated[clampedStopIdx].copy(color = currentBrushColor)
+                                        val updated = safeStops.map {
+                                            if (it.id == activeStop.id) it.copy(color = currentBrushColor) else it
+                                        }
                                         onUpdateConfig(config.copy(gradientStops = updated))
                                     }
-                                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                                    .testTag("bucket_use_brush_color_btn")
                             ) {
-                                Text("Usar Cor Ativa", color = accentColor, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                Text("Usar Cor", color = accentColor, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                             }
+                        }
+
+                        if (config.gradientType != BucketGradientType.RADIAL) {
+                            Text(
+                                "${strings.bucketAngleLabel}: ${config.gradientAngleDeg.roundToInt()}°",
+                                color = textColor,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Slider(
+                                value = config.gradientAngleDeg.coerceIn(0f, 360f),
+                                onValueChange = { onUpdateConfig(config.copy(gradientAngleDeg = it)) },
+                                valueRange = 0f..360f,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(20.dp)
+                                    .testTag("bucket_angle_slider"),
+                                colors = SliderDefaults.colors(thumbColor = accentColor, activeTrackColor = accentColor)
+                            )
                         }
 
                         Row(
@@ -455,13 +715,14 @@ fun BucketConfigPopover(
                             ).forEach { col ->
                                 Box(
                                     modifier = Modifier
-                                        .size(16.dp)
+                                        .size(18.dp)
                                         .clip(CircleShape)
                                         .background(Color(col))
                                         .border(0.8.dp, textColor.copy(alpha = 0.4f), CircleShape)
                                         .clickable {
-                                            val updated = safeStops.toMutableList()
-                                            updated[clampedStopIdx] = updated[clampedStopIdx].copy(color = col)
+                                            val updated = safeStops.map {
+                                                if (it.id == activeStop.id) it.copy(color = col) else it
+                                            }
                                             onUpdateConfig(config.copy(gradientStops = updated))
                                         }
                                 )
@@ -481,7 +742,7 @@ fun BucketConfigPopover(
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(accentColor.copy(alpha = 0.2f))
                                         .clickable { onSaveGradientPreset("P${config.savedGradientPresets.size + 1}") }
-                                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                                        .padding(horizontal = 7.dp, vertical = 4.dp)
                                         .testTag("bucket_save_gradient_preset_btn")
                                 ) {
                                     Text("+ Preset", color = accentColor, fontSize = 9.sp, fontWeight = FontWeight.Bold)
@@ -493,12 +754,35 @@ fun BucketConfigPopover(
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(textColor.copy(alpha = 0.08f))
                                         .clickable { onApplyGradientPreset?.invoke(preset) }
-                                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                                        .padding(horizontal = 7.dp, vertical = 4.dp)
                                 ) {
                                     Text(preset.name, color = textColor, fontSize = 9.sp, maxLines = 1)
                                 }
                             }
                         }
+                    }
+
+                    if (showStopColorPicker) {
+                        ColorPickerDialog(
+                            initialColor = activeStop.color,
+                            recentColors = recentColors,
+                            onColorSelected = { newCol ->
+                                val curList = config.gradientStops.ifEmpty { safeStops }
+                                val updated = curList.map {
+                                    if (it.id == activeStop.id) it.copy(color = newCol) else it
+                                }
+                                onUpdateConfig(config.copy(gradientStops = updated))
+                            },
+                            onApplyColor = { newCol ->
+                                val curList = config.gradientStops.ifEmpty { safeStops }
+                                val updated = curList.map {
+                                    if (it.id == activeStop.id) it.copy(color = newCol) else it
+                                }
+                                onUpdateConfig(config.copy(gradientStops = updated))
+                                showStopColorPicker = false
+                            },
+                            onDismiss = { showStopColorPicker = false }
+                        )
                     }
                 } else if (config.fillMode == BucketFillMode.TEXTURE) {
                     Column(

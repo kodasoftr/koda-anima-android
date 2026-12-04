@@ -2301,19 +2301,33 @@ object KodanimaGraphicsEngine {
             }
             list.sortBy { it.first }
             val colors = IntArray(list.size) { list[it].second }
-            val positions = FloatArray(list.size) { list[it].first }
+            val positions = FloatArray(list.size)
+            for (i in list.indices) {
+                val rawP = list[i].first.coerceIn(0f, 1f)
+                positions[i] = if (i == 0) rawP else max(rawP, (positions[i - 1] + 0.0005f)).coerceAtMost(1f)
+            }
             val cx = (minX + maxX) * 0.5f
             val cy = (minY + maxY) * 0.5f
             val w = (maxX - minX).coerceAtLeast(2f)
             val h = (maxY - minY).coerceAtLeast(2f)
-            if (gradType == "RADIAL") {
-                val rad = max(w, h) * 0.55f
-                RadialGradient(cx, cy, rad.coerceAtLeast(1f), colors, positions, Shader.TileMode.CLAMP)
-            } else {
-                val rad = Math.toRadians(angleDeg.toDouble())
-                val dx = cos(rad).toFloat() * (w * 0.5f)
-                val dy = sin(rad).toFloat() * (h * 0.5f)
-                LinearGradient(cx - dx, cy - dy, cx + dx, cy + dy, colors, positions, Shader.TileMode.CLAMP)
+            when (gradType.trim().uppercase()) {
+                "RADIAL" -> {
+                    val rad = max(w, h) * 0.55f
+                    RadialGradient(cx, cy, rad.coerceAtLeast(1f), colors, positions, Shader.TileMode.CLAMP)
+                }
+                "SWEEP" -> {
+                    android.graphics.SweepGradient(cx, cy, colors, positions).apply {
+                        if (abs(angleDeg) > 0.01f) {
+                            setLocalMatrix(android.graphics.Matrix().apply { setRotate(angleDeg, cx, cy) })
+                        }
+                    }
+                }
+                else -> {
+                    val rad = Math.toRadians(angleDeg.toDouble())
+                    val dx = cos(rad).toFloat() * (w * 0.5f)
+                    val dy = sin(rad).toFloat() * (h * 0.5f)
+                    LinearGradient(cx - dx, cy - dy, cx + dx, cy + dy, colors, positions, Shader.TileMode.CLAMP)
+                }
             }
         } catch (_: Exception) {
             null

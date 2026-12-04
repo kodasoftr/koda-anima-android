@@ -1,14 +1,21 @@
 pub mod archive_batch;
 pub mod archive_relink;
 pub mod canvas_tools;
+pub mod chunk_engine;
+pub mod coop_lan;
 pub mod frame_interp;
 pub mod hardware_backend;
 pub mod hybrid_renderer;
 pub mod i18n;
+pub mod jni_bridge;
 pub mod krita_brush_engine;
 pub mod lan_network;
 pub mod mesh_parser;
+pub mod module3_symbols;
 pub mod module_orchestrator;
+pub mod power_perf;
+pub mod render_engine;
+pub mod simd_blend;
 pub mod texture_decoder;
 pub mod timeline_symbol;
 

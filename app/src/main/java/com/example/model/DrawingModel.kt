@@ -206,7 +206,8 @@ enum class BucketFillMode {
 
 enum class BucketGradientType {
     LINEAR,
-    RADIAL
+    RADIAL,
+    SWEEP
 }
 
 data class BucketGradientPreset(

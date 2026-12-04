@@ -274,6 +274,69 @@ object NativeRustBridge {
         vpBottom: Float
     ): String?
 
+    @JvmStatic
+    external fun nativeSetPowerSubModeJson(subModeCode: String): String?
+
+    @JvmStatic
+    external fun nativeGetPowerPolicyJson(): String?
+
+    @JvmStatic
+    external fun nativeIngestStylusDirectBuffer(
+        sampleDirect: ByteBuffer,
+        timestampMs: Long,
+        brushRadiusPx: Float
+    ): FloatArray?
+
+    @JvmStatic
+    external fun nativePlanViewportChunksJson(
+        sliceId: Long,
+        generation: Long,
+        vpLeft: Float,
+        vpTop: Float,
+        vpRight: Float,
+        vpBottom: Float,
+        screenPxPerWorldPx: Float,
+        brushRadiusPx: Float,
+        overscanWorld: Float
+    ): String?
+
+    @JvmStatic
+    external fun nativeStageChunkBackAndTrySwap(
+        sliceId: Long,
+        generation: Long,
+        lodLevel: Int,
+        cx: Int,
+        cy: Int,
+        chunkSpan: Float,
+        trySwap: Boolean
+    ): Boolean
+
+    @JvmStatic
+    external fun nativePushCoopJitterAndSmooth(
+        peerId: String,
+        seqId: Int,
+        strokeId: String,
+        pointsXyp: FloatArray,
+        flush: Boolean
+    ): FloatArray?
+
+    @JvmStatic
+    external fun nativePlanModule3InstancedBatchesJson(
+        inputsJson: String,
+        vpLeft: Float,
+        vpTop: Float,
+        vpRight: Float,
+        vpBottom: Float
+    ): String?
+
+    @JvmStatic
+    external fun nativeComputePlayProjection(
+        bufW: Int,
+        bufH: Int,
+        projW: Float,
+        projH: Float
+    ): FloatArray?
+
     /**
      * Task 1: Sutherland-Hodgman 3D near-plane clipper (`camZ >= nearZ`) across Rust JNI or pure-Kotlin math.
      * Prevents perspective sign-flips, bow-tie homographies, and duplicate ghost layers when zooming close.
@@ -622,6 +685,19 @@ object NativeRustBridge {
         }.toString()
     }
 
+    @Volatile private var fallbackPowerSubModeId: String = "NORMAL_AUTO_BALANCED"
+    @Volatile private var fallbackStylusPrevX: Float = Float.NaN
+    @Volatile private var fallbackStylusPrevY: Float = Float.NaN
+    @Volatile private var fallbackStylusPrevP: Float = 1f
+    @Volatile private var fallbackStylusPrevTs: Long = 0L
+    private val stylusDirectPacketBuffer: ThreadLocal<ByteBuffer> = ThreadLocal.withInitial {
+        ByteBuffer.allocateDirect(20).order(java.nio.ByteOrder.nativeOrder())
+    }
+    private val fallbackChunkLock = Any()
+    private val fallbackChunkFrontGen = java.util.HashMap<Long, Long>()
+    private val fallbackChunkBackStaged = java.util.HashMap<Long, MutableSet<String>>()
+    private val fallbackCoopLastSeq = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
     fun setPowerProfile(profileCode: String): String {
         val norm = when (profileCode.trim().uppercase()) {
             "ECO" -> "ECO"
@@ -629,6 +705,11 @@ object NativeRustBridge {
             else -> "NORMAL"
         }
         fallbackPowerProfile = norm
+        fallbackPowerSubModeId = when (norm) {
+            "ECO" -> "ECO_AUTO"
+            "TURBO" -> "TURBO_AUTO_THERMAL_GUARD"
+            else -> "NORMAL_AUTO_BALANCED"
+        }
         if (norm == "ECO") {
             fallbackModuleStates["stage_3d"] = false
             fallbackModuleStates["video_export"] = false
@@ -637,14 +718,100 @@ object NativeRustBridge {
         }
         if (isNativeAvailable()) {
             try {
+                nativeSetPowerSubModeJson(fallbackPowerSubModeId)
+            } catch (_: Throwable) {}
+            try {
                 nativeSetPowerProfile(norm)?.takeIf { it.isNotBlank() }?.let { return it }
             } catch (_: Throwable) {}
         }
         return buildFallbackOrchestratorJson()
     }
 
+    fun setPowerSubModeJson(subModeCode: String): String {
+        val sub = com.example.model.RustPowerSubMode.fromId(subModeCode)
+        fallbackPowerSubModeId = sub.id
+        fallbackPowerProfile = sub.parentProfile.id
+        if (sub.parentProfile == com.example.model.RustPowerProfile.ECO) {
+            fallbackModuleStates["stage_3d"] = false
+            fallbackModuleStates["video_export"] = false
+            fallbackModuleStates["audio_synth"] = false
+            fallbackModuleStates["frame_interp"] = false
+        }
+        if (isNativeAvailable()) {
+            try {
+                nativeSetPowerProfile(sub.parentProfile.id)
+                nativeSetPowerSubModeJson(sub.id)?.takeIf { it.isNotBlank() }?.let { return it }
+            } catch (_: Throwable) {}
+        }
+        return buildFallbackPowerPolicyJson(sub)
+    }
+
+    fun getPowerPolicyJson(): String {
+        if (isNativeAvailable()) {
+            try {
+                nativeGetPowerPolicyJson()?.takeIf { it.isNotBlank() }?.let { return it }
+            } catch (_: Throwable) {}
+        }
+        return buildFallbackPowerPolicyJson(com.example.model.RustPowerSubMode.fromId(fallbackPowerSubModeId))
+    }
+
+    private fun buildFallbackPowerPolicyJson(sub: com.example.model.RustPowerSubMode): String {
+        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(2)
+        val rawWorkers = when (sub.parentProfile) {
+            com.example.model.RustPowerProfile.ECO -> 1
+            com.example.model.RustPowerProfile.NORMAL -> 2.coerceAtMost(cores)
+            com.example.model.RustPowerProfile.TURBO -> cores.coerceIn(2, 6)
+        }
+        val activeWorkers = when (fallbackThermalState) {
+            "CRITICAL" -> 1
+            "THROTTLED" -> rawWorkers.coerceAtMost(2).coerceAtLeast(1)
+            "WARM" -> rawWorkers.coerceAtMost(3).coerceAtLeast(1)
+            else -> rawWorkers
+        }
+        val effectiveFps = when (fallbackThermalState) {
+            "CRITICAL" -> sub.fpsCap.coerceAtMost(30)
+            "THROTTLED" -> sub.fpsCap.coerceAtMost(60)
+            "WARM" -> sub.fpsCap.coerceAtMost(90)
+            else -> sub.fpsCap
+        }
+        val cpuAffinity = when {
+            sub.parentProfile == com.example.model.RustPowerProfile.ECO || fallbackThermalState == "CRITICAL" -> "LITTLE_CORES_ONLY"
+            sub.parentProfile == com.example.model.RustPowerProfile.TURBO && fallbackThermalState == "COOL" -> "BIG_CORES_PREFERRED"
+            else -> "ADAPTIVE_BALANCED"
+        }
+        val frontBuf = (sub == com.example.model.RustPowerSubMode.TURBO_120HZ_FRONTBUF ||
+            sub == com.example.model.RustPowerSubMode.TURBO_UNLIMITED ||
+            sub == com.example.model.RustPowerSubMode.TURBO_AUTO_THERMAL_GUARD) &&
+            fallbackThermalState == "COOL"
+        val lanHz = when {
+            sub.parentProfile == com.example.model.RustPowerProfile.ECO || fallbackThermalState == "CRITICAL" -> 30
+            sub.parentProfile == com.example.model.RustPowerProfile.TURBO && fallbackThermalState == "COOL" -> 120
+            sub.parentProfile == com.example.model.RustPowerProfile.TURBO && fallbackThermalState == "WARM" -> 90
+            else -> 60
+        }
+        return org.json.JSONObject().apply {
+            put("main_mode", sub.parentProfile.id)
+            put("sub_mode", sub.id)
+            put("thermal_state", fallbackThermalState)
+            put("cpu_affinity", cpuAffinity)
+            put("effective_fps_cap", effectiveFps)
+            put("idle_fps_zero", sub.parentProfile == com.example.model.RustPowerProfile.ECO ||
+                sub == com.example.model.RustPowerSubMode.NORMAL_DYNAMIC_ON_DEMAND ||
+                sub == com.example.model.RustPowerSubMode.NORMAL_AUTO_BALANCED)
+            put("active_workers", activeWorkers)
+            put("lan_tick_hz", lanHz)
+            put("front_buffer_enabled", frontBuf)
+            put("strict_dirty_rects", sub.parentProfile == com.example.model.RustPowerProfile.ECO ||
+                sub == com.example.model.RustPowerSubMode.NORMAL_DYNAMIC_ON_DEMAND ||
+                fallbackThermalState != "COOL")
+            put("stylus_prediction_enabled", sub.parentProfile != com.example.model.RustPowerProfile.ECO &&
+                fallbackThermalState != "CRITICAL")
+        }.toString()
+    }
+
     fun setThermalState(thermalCode: String): String {
         val norm = when (thermalCode.trim().uppercase()) {
+            "CRITICAL" -> "CRITICAL"
             "WARM" -> "WARM"
             "THROTTLED" -> "THROTTLED"
             else -> "COOL"
@@ -1242,5 +1409,200 @@ object NativeRustBridge {
             }
         }
         return SymbolFlyweightPlan(vis, keys, culled)
+    }
+
+    /**
+     * Zero-allocation DirectByteBuffer stylus ingestion + 1-frame linear velocity lookahead.
+     */
+    fun ingestStylusSampleDirect(
+        x: Float,
+        y: Float,
+        pressure: Float,
+        tiltX: Float = 0f,
+        tiltY: Float = 0f,
+        timestampMs: Long = System.currentTimeMillis(),
+        brushRadiusPx: Float = 12f
+    ): FloatArray {
+        val clampedP = pressure.coerceIn(0f, 1f)
+        if (isNativeAvailable()) {
+            try {
+                val buf = stylusDirectPacketBuffer.get()
+                if (buf != null) {
+                    buf.clear()
+                    buf.putFloat(x)
+                    buf.putFloat(y)
+                    buf.putFloat(clampedP)
+                    buf.putFloat(tiltX)
+                    buf.putFloat(tiltY)
+                    buf.flip()
+                    val res = nativeIngestStylusDirectBuffer(buf, timestampMs, brushRadiusPx)
+                    if (res != null && res.size >= 3) {
+                        return res
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+        val prevX = fallbackStylusPrevX
+        val prevY = fallbackStylusPrevY
+        val prevTs = fallbackStylusPrevTs
+        fallbackStylusPrevX = x
+        fallbackStylusPrevY = y
+        fallbackStylusPrevP = clampedP
+        fallbackStylusPrevTs = timestampMs
+        if (!prevX.isNaN() && !prevY.isNaN() && prevTs > 0L && timestampMs > prevTs && fallbackPowerProfile != "ECO") {
+            val dtMs = (timestampMs - prevTs).coerceIn(1L, 40L).toFloat()
+            val gain = (8f / dtMs).coerceIn(0.15f, 0.65f)
+            val predX = x + (x - prevX).coerceIn(-64f, 64f) * gain
+            val predY = y + (y - prevY).coerceIn(-64f, 64f) * gain
+            return floatArrayOf(predX, predY, clampedP)
+        }
+        return floatArrayOf(x, y, clampedP)
+    }
+
+    fun resetStylusPredictionHistory() {
+        fallbackStylusPrevX = Float.NaN
+        fallbackStylusPrevY = Float.NaN
+        fallbackStylusPrevTs = 0L
+        notifyPenUp()
+    }
+
+    /**
+     * Plans visible + 1-ring prefetch chunks & strictly evicts offscreen chunks via Rust chunk_engine.
+     */
+    fun planViewportChunksJson(
+        sliceId: Long,
+        generation: Long,
+        vpLeft: Float,
+        vpTop: Float,
+        vpRight: Float,
+        vpBottom: Float,
+        screenPxPerWorldPx: Float,
+        brushRadiusPx: Float,
+        overscanWorld: Float = 0f
+    ): String? {
+        if (isNativeAvailable()) {
+            try {
+                nativePlanViewportChunksJson(
+                    sliceId, generation, vpLeft, vpTop, vpRight, vpBottom,
+                    screenPxPerWorldPx, brushRadiusPx, overscanWorld
+                )?.takeIf { it.isNotBlank() }?.let { return it }
+            } catch (_: Throwable) {}
+        }
+        return null
+    }
+
+    fun stageChunkBackAndTrySwap(
+        sliceId: Long,
+        generation: Long,
+        lodLevel: Int,
+        cx: Int,
+        cy: Int,
+        chunkSpan: Float,
+        trySwap: Boolean
+    ): Boolean {
+        if (isNativeAvailable()) {
+            try {
+                return nativeStageChunkBackAndTrySwap(sliceId, generation, lodLevel, cx, cy, chunkSpan, trySwap)
+            } catch (_: Throwable) {}
+        }
+        synchronized(fallbackChunkLock) {
+            val set = fallbackChunkBackStaged.getOrPut(sliceId) { HashSet() }
+            set.add("$generation:$lodLevel:$cx:$cy")
+            if (trySwap) {
+                fallbackChunkFrontGen[sliceId] = generation
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Pushes a Co-op point slice into Rust jitter buffer and returns Catmull-Rom smoothed `[x,y,p,...]`.
+     */
+    fun pushCoopJitterAndSmooth(
+        peerId: String,
+        seqId: Int,
+        strokeId: String,
+        pointsXyp: FloatArray,
+        flush: Boolean = false
+    ): FloatArray {
+        if (pointsXyp.size < 3) return pointsXyp
+        if (isNativeAvailable()) {
+            try {
+                val res = nativePushCoopJitterAndSmooth(peerId, seqId, strokeId, pointsXyp, flush)
+                if (res != null && res.size >= 3) return res
+            } catch (_: Throwable) {}
+        }
+        val key = "$peerId:$strokeId"
+        val prevSeq = fallbackCoopLastSeq[key] ?: -1
+        if (seqId <= prevSeq && prevSeq >= 0) {
+            return pointsXyp
+        }
+        fallbackCoopLastSeq[key] = seqId
+        val n = pointsXyp.size / 3
+        if (n < 3) return pointsXyp
+        val out = FloatArray(((n - 1) * 2 + 1) * 3)
+        var w = 0
+        for (i in 0 until n - 1) {
+            val i0 = (i - 1).coerceAtLeast(0) * 3
+            val i1 = i * 3
+            val i2 = (i + 1) * 3
+            val i3 = (i + 2).coerceAtMost(n - 1) * 3
+            out[w++] = pointsXyp[i1]
+            out[w++] = pointsXyp[i1 + 1]
+            out[w++] = pointsXyp[i1 + 2]
+            val t = 0.5f
+            val t2 = t * t
+            val t3 = t2 * t
+            for (c in 0..2) {
+                val p0 = pointsXyp[i0 + c]; val p1 = pointsXyp[i1 + c]
+                val p2 = pointsXyp[i2 + c]; val p3 = pointsXyp[i3 + c]
+                val v = 0.5f * ((2f * p1) + (-p0 + p2) * t + (2f * p0 - 5f * p1 + 4f * p2 - p3) * t2 + (-p0 + 3f * p1 - 3f * p2 + p3) * t3)
+                out[w++] = if (c == 2) v.coerceIn(0.05f, 1f) else v
+            }
+        }
+        val last = (n - 1) * 3
+        out[w++] = pointsXyp[last]
+        out[w++] = pointsXyp[last + 1]
+        out[w] = pointsXyp[last + 2]
+        return out
+    }
+
+    /**
+     * Computes Play buffer projection scaling `[scaleX, scaleY, projW, projH]` via Rust so frames never crop.
+     */
+    fun computePlayProjection(
+        bufW: Int,
+        bufH: Int,
+        projW: Float,
+        projH: Float
+    ): FloatArray {
+        val sw = bufW.coerceAtLeast(1)
+        val sh = bufH.coerceAtLeast(1)
+        val pw = projW.coerceAtLeast(1f)
+        val ph = projH.coerceAtLeast(1f)
+        if (isNativeAvailable()) {
+            try {
+                val res = nativeComputePlayProjection(sw, sh, pw, ph)
+                if (res != null && res.size >= 4 && res[0] > 0f && res[1] > 0f) return res
+            } catch (_: Throwable) {}
+        }
+        return floatArrayOf(sw.toFloat() / pw, sh.toFloat() / ph, pw, ph)
+    }
+
+    fun planModule3InstancedBatchesJson(
+        inputsJson: String,
+        vpLeft: Float,
+        vpTop: Float,
+        vpRight: Float,
+        vpBottom: Float
+    ): String? {
+        if (isNativeAvailable()) {
+            try {
+                nativePlanModule3InstancedBatchesJson(inputsJson, vpLeft, vpTop, vpRight, vpBottom)
+                    ?.takeIf { it.isNotBlank() }?.let { return it }
+            } catch (_: Throwable) {}
+        }
+        return null
     }
 }

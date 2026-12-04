@@ -27,6 +27,7 @@ import com.example.model.UserAccount
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -52,6 +53,23 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
+
+/**
+ * Process-scoped holder keeping the LAN Co-op server and connected peers alive even when
+ * exiting the editor screen or recreating MainActivity/KodanimaViewModel.
+ */
+object MultiplayerSessionHolder {
+    private val processScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
+    private var sharedEngine: MultiplayerStudioEngine? = null
+
+    @Synchronized
+    fun getOrCreate(): MultiplayerStudioEngine {
+        return sharedEngine ?: MultiplayerStudioEngine(processScope).also { sharedEngine = it }
+    }
+
+    fun peek(): MultiplayerStudioEngine? = sharedEngine
+}
 
 /**
  * High-performance local Wi-Fi/Hotspot collaborative engine using native Android networking APIs:
@@ -117,7 +135,7 @@ class MultiplayerStudioEngine(
             return try {
                 val obj = JSONObject(rawJsonLine)
                 val type = obj.optString("type", "")
-                if (type !in setOf("STROKE", "STROKE_PREVIEW", "CURSOR", "UNDO_STROKE", "ADD_LAYER", "MOVE_LAYER", "PING", "PONG")) {
+                if (type !in setOf("STROKE", "STROKE_PREVIEW", "CURSOR", "UNDO_STROKE", "ADD_LAYER", "INSERT_LAYER_AT", "MOVE_LAYER", "PING", "PONG")) {
                     return rawJsonLine
                 }
                 val baos = java.io.ByteArrayOutputStream(256)
@@ -307,7 +325,7 @@ class MultiplayerStudioEngine(
                 val obj = JSONObject(jsonLine)
                 when (obj.optString("type")) {
                     "STROKE", "STROKE_PREVIEW", "CURSOR", "UNDO_STROKE", "REDO_STROKE",
-                    "ADD_LAYER", "MOVE_LAYER", "ADD_FRAME", "CLEAR_FRAME",
+                    "ADD_LAYER", "INSERT_LAYER_AT", "MOVE_LAYER", "ADD_FRAME", "CLEAR_FRAME",
                     "SYNC_FRAME_LOCAL_LAYERS", "PING", "PONG" -> true
                     else -> false
                 }
@@ -341,6 +359,7 @@ class MultiplayerStudioEngine(
     var onClearFrameReceived: ((frameIndex: Int) -> Unit)? = null
     var onAddFrameReceived: ((insertAt: Int) -> Unit)? = null
     var onAddLayerReceived: ((layerName: String) -> Unit)? = null
+    var onInsertLayerAtReceived: ((frameIndex: Int, insertAt: Int, layer: Layer, isLocalLayer: Boolean) -> Unit)? = null
     var onFrameLocalLayersReceived: ((frameIndex: Int, localLayers: List<Layer>) -> Unit)? = null
     var onRemoteCursorUpdated: ((RemotePeerCursor) -> Unit)? = null
     var onProjectSynced: ((AnimationProject) -> Unit)? = null
@@ -372,6 +391,55 @@ class MultiplayerStudioEngine(
         bakedTextureBase64: String?
     ) -> Unit)? = null
     var onScene3DAssetReceived: ((senderId: String, objectId: String, fileName: String, assetBytesBase64: String) -> Unit)? = null
+
+    @Volatile
+    var adaptiveLanTickHz: Int = 60
+        private set
+
+    fun updateAdaptiveLanTickHz(hz: Int) {
+        adaptiveLanTickHz = hz.coerceIn(15, 120)
+    }
+
+    fun isHostingSessionActive(): Boolean = activeRoomInfo != null && serverSocket?.isClosed == false
+
+    fun getActiveRoomSnapshot(): RemoteRoomInfo? = activeRoomInfo
+
+    fun getHostedProjectSnapshot(): AnimationProject? = latestHostProject
+
+    fun getConnectedPeersSnapshot(): List<ConnectedFriendInfo> = hostConnectedPeers.values.toList()
+
+    fun clearUiCallbacks() {
+        onKnockReceived = null
+        onDiscoveredRoomsUpdated = null
+        onStrokeReceived = null
+        onClearFrameReceived = null
+        onAddFrameReceived = null
+        onAddLayerReceived = null
+        onInsertLayerAtReceived = null
+        onFrameLocalLayersReceived = null
+        onRemoteCursorUpdated = null
+        onProjectSynced = null
+        onConnected = null
+        onFriendConnected = null
+        onConnectedPeersUpdated = null
+        onHostShutdown = null
+        onPingUpdated = null
+        onFriendRequestReceived = null
+        onFriendAccepted = null
+        onPeerInfoUpdated = null
+        onRoomInviteReceived = null
+        onDisconnected = null
+        onPeerCountChanged = null
+        onPeerLeft = null
+        onRemoteLiveStrokeUpdated = null
+        onRemoteUndoRedoOpReceived = null
+        onPeerCursorIconUpdated = null
+        onBrushDefinitionReceived = null
+        onMoveLayerReceived = null
+        onCamera3DSyncReceived = null
+        onObject3DTexSyncReceived = null
+        onScene3DAssetReceived = null
+    }
 
     private data class PendingClient(
         val reader: BufferedReader,
@@ -1875,6 +1943,19 @@ class MultiplayerStudioEngine(
                         }
                         broadcastToOtherPeers(connId, line, "ADD_LAYER")
                     }
+                    "INSERT_LAYER_AT" -> {
+                        val frameIndex = packet.optInt("frameIndex", 0)
+                        val insertAt = packet.optInt("insertAt", 0)
+                        val isLocalLayer = packet.optBoolean("isLocalLayer", false)
+                        val layerObj = packet.optJSONObject("layer")
+                        if (layerObj != null) {
+                            val layer = FileImportExportManager.jsonToLayer(layerObj, insertAt, "Balde")
+                            withContext(Dispatchers.Main) {
+                                onInsertLayerAtReceived?.invoke(frameIndex, insertAt, layer, isLocalLayer)
+                            }
+                            broadcastToOtherPeers(connId, line, "INSERT_LAYER_AT")
+                        }
+                    }
                     "MOVE_LAYER" -> {
                         val fromIndex = packet.optInt("fromIndex", -1)
                         val toIndex = packet.optInt("toIndex", -1)
@@ -1929,12 +2010,13 @@ class MultiplayerStudioEngine(
                             val isAlreadyCommitted = stroke != null && stroke.id in committedStrokeIds
                             if (!isOutOfOrder && !isAlreadyCommitted) {
                                 if (seq > 0L) lastPeerPreviewSeq[peerId] = seq
+                                val smoothedStroke = smoothRemotePreviewStrokeIfNeeded(peerId, seq, stroke)
                                 ensureIncomingCoalescerStarted()
                                 pendingIncomingLiveStrokes[peerId] = IncomingLiveStroke(
                                     peerId = peerId,
                                     frameIndex = frameIndex,
                                     layerIndex = layerIndex,
-                                    stroke = stroke,
+                                    stroke = smoothedStroke,
                                     isLocalLayer = isLocalLayer
                                 )
                                 incomingCoalesceSignal.trySend(Unit)
@@ -2444,6 +2526,18 @@ class MultiplayerStudioEngine(
                     onAddLayerReceived?.invoke(layerName)
                 }
             }
+            "INSERT_LAYER_AT" -> {
+                val frameIndex = packet.optInt("frameIndex", 0)
+                val insertAt = packet.optInt("insertAt", 0)
+                val isLocalLayer = packet.optBoolean("isLocalLayer", false)
+                val layerObj = packet.optJSONObject("layer")
+                if (layerObj != null) {
+                    val layer = FileImportExportManager.jsonToLayer(layerObj, insertAt, "Balde")
+                    withContext(Dispatchers.Main) {
+                        onInsertLayerAtReceived?.invoke(frameIndex, insertAt, layer, isLocalLayer)
+                    }
+                }
+            }
             "MOVE_LAYER" -> {
                 val fromIndex = packet.optInt("fromIndex", -1)
                 val toIndex = packet.optInt("toIndex", -1)
@@ -2495,12 +2589,13 @@ class MultiplayerStudioEngine(
                     val isAlreadyCommitted = stroke != null && stroke.id in committedStrokeIds
                     if (!isOutOfOrder && !isAlreadyCommitted) {
                         if (seq > 0L) lastPeerPreviewSeq[peerId] = seq
+                        val smoothedStroke = smoothRemotePreviewStrokeIfNeeded(peerId, seq, stroke)
                         ensureIncomingCoalescerStarted()
                         pendingIncomingLiveStrokes[peerId] = IncomingLiveStroke(
                             peerId = peerId,
                             frameIndex = frameIndex,
                             layerIndex = layerIndex,
-                            stroke = stroke,
+                            stroke = smoothedStroke,
                             isLocalLayer = isLocalLayer
                         )
                         incomingCoalesceSignal.trySend(Unit)
@@ -2682,7 +2777,7 @@ class MultiplayerStudioEngine(
         if (clientWriter == null && hostClientWriters.isEmpty()) return
         ensureSessionSenderStarted()
         if ((type == "CURSOR" || type == "STROKE_PREVIEW") && outboundQueueDepth.get() > 6) return
-        val wirePacket = if (type in setOf("STROKE", "STROKE_PREVIEW", "CURSOR", "UNDO_STROKE", "ADD_LAYER", "MOVE_LAYER")) {
+        val wirePacket = if (type in setOf("STROKE", "STROKE_PREVIEW", "CURSOR", "UNDO_STROKE", "ADD_LAYER", "INSERT_LAYER_AT", "MOVE_LAYER")) {
             encodeVectorDeltaWire(packet)
         } else {
             packet
@@ -2725,6 +2820,22 @@ class MultiplayerStudioEngine(
             put("layerName", layerName)
         }.toString()
         broadcastSessionPacket(packet, "ADD_LAYER")
+    }
+
+    fun sendInsertLayerAt(
+        frameIndex: Int,
+        insertAt: Int,
+        layer: Layer,
+        isLocalLayer: Boolean = false
+    ) {
+        val packet = JSONObject().apply {
+            put("type", "INSERT_LAYER_AT")
+            put("frameIndex", frameIndex)
+            put("insertAt", insertAt)
+            if (isLocalLayer) put("isLocalLayer", true)
+            put("layer", FileImportExportManager.layerToJson(layer))
+        }.toString()
+        broadcastSessionPacket(packet, "INSERT_LAYER_AT")
     }
 
     fun sendMoveLayer(fromIndex: Int, toIndex: Int) {
@@ -2993,6 +3104,39 @@ class MultiplayerStudioEngine(
         releaseWifiLocks(releaseHighPerfOnly = false)
     }
 
+    private fun smoothRemotePreviewStrokeIfNeeded(
+        peerId: String,
+        seq: Long,
+        stroke: DrawingStroke?
+    ): DrawingStroke? {
+        if (stroke == null || stroke.points.size < 3) return stroke
+        if (stroke.tool == ToolType.BUCKET || stroke.tool == ToolType.RECTANGLE || stroke.tool == ToolType.CIRCLE) {
+            return stroke
+        }
+        val flat = FloatArray(stroke.points.size * 3)
+        for (i in stroke.points.indices) {
+            val pt = stroke.points[i]
+            flat[i * 3] = pt.x
+            flat[i * 3 + 1] = pt.y
+            flat[i * 3 + 2] = pt.pressure
+        }
+        val smoothed = NativeRustBridge.pushCoopJitterAndSmooth(
+            peerId = peerId,
+            seqId = seq.toInt(),
+            strokeId = stroke.id,
+            pointsXyp = flat,
+            flush = false
+        )
+        if (smoothed.size < 6) return stroke
+        val newPts = ArrayList<StrokePoint>(smoothed.size / 3)
+        var i = 0
+        while (i + 2 < smoothed.size) {
+            newPts.add(StrokePoint(smoothed[i], smoothed[i + 1], smoothed[i + 2]))
+            i += 3
+        }
+        return stroke.copy(points = newPts)
+    }
+
     // --- Stroke JSON Serialization with Recomputed Bounds ---
 
     fun strokeToJson(stroke: DrawingStroke): JSONObject {
@@ -3010,6 +3154,41 @@ class MultiplayerStudioEngine(
                 put("customBrushParams", stroke.customBrushParams)
             }
             put("isFilled", stroke.isFilled)
+            if (stroke.bucketOpacity != 1.0f) {
+                put("bucketOpacity", stroke.bucketOpacity.toDouble())
+            }
+            if (stroke.bucketFillModeName != "SOLID") {
+                put("bucketFillModeName", stroke.bucketFillModeName)
+            }
+            if (stroke.bucketGradientTypeName != "LINEAR") {
+                put("bucketGradientTypeName", stroke.bucketGradientTypeName)
+            }
+            if (stroke.bucketGradientAngleDeg != 0f) {
+                put("bucketGradientAngleDeg", stroke.bucketGradientAngleDeg.toDouble())
+            }
+            if (!stroke.bucketGradientStopsJson.isNullOrBlank()) {
+                put("bucketGradientStopsJson", stroke.bucketGradientStopsJson)
+            }
+            if (!stroke.bucketTextureUri.isNullOrBlank()) {
+                put("bucketTextureUri", stroke.bucketTextureUri)
+            }
+            if (stroke.bucketTextureScale != 1.0f) {
+                put("bucketTextureScale", stroke.bucketTextureScale.toDouble())
+            }
+            if (stroke.bucketTextureRotationDeg != 0f) {
+                put("bucketTextureRotationDeg", stroke.bucketTextureRotationDeg.toDouble())
+            }
+            if (stroke.bucketMeshGridDensity != 0) {
+                put("bucketMeshGridDensity", stroke.bucketMeshGridDensity)
+            }
+            if (!stroke.bucketMeshControlPoints.isNullOrEmpty()) {
+                val meshArr = JSONArray()
+                stroke.bucketMeshControlPoints.forEach { mp ->
+                    meshArr.put(((mp.x * 1000f).roundToInt()) / 1000.0)
+                    meshArr.put(((mp.y * 1000f).roundToInt()) / 1000.0)
+                }
+                put("bucketMeshPts", meshArr)
+            }
             val flatPts = JSONArray()
             stroke.points.forEach { pt ->
                 flatPts.put(((pt.x * 1000f).roundToInt()) / 1000.0)
@@ -3091,6 +3270,22 @@ class MultiplayerStudioEngine(
             }
             polyList
         } else null
+        val meshCompact = obj.optJSONArray("bucketMeshPts")
+        val meshPts = if (meshCompact != null && meshCompact.length() >= 2) {
+            val mList = ArrayList<StrokePoint>(meshCompact.length() / 2)
+            var mi = 0
+            while (mi + 1 < meshCompact.length()) {
+                mList.add(StrokePoint(x = meshCompact.getDouble(mi).toFloat(), y = meshCompact.getDouble(mi + 1).toFloat()))
+                mi += 2
+            }
+            mList
+        } else null
+        val bucketStopsJson = if (obj.has("bucketGradientStopsJson") && !obj.isNull("bucketGradientStopsJson")) {
+            obj.optString("bucketGradientStopsJson", "").ifBlank { null }
+        } else null
+        val bucketTexUri = if (obj.has("bucketTextureUri") && !obj.isNull("bucketTextureUri")) {
+            obj.optString("bucketTextureUri", "").ifBlank { null }
+        } else null
         return DrawingStroke(
             id = obj.optString("id", UUID.randomUUID().toString()),
             authorId = obj.optString("authorId", ""),
@@ -3109,7 +3304,17 @@ class MultiplayerStudioEngine(
             minX = minX,
             minY = minY,
             maxX = maxX,
-            maxY = maxY
+            maxY = maxY,
+            bucketOpacity = obj.optDouble("bucketOpacity", 1.0).toFloat().coerceIn(0f, 1f),
+            bucketFillModeName = obj.optString("bucketFillModeName", "SOLID"),
+            bucketGradientTypeName = obj.optString("bucketGradientTypeName", "LINEAR"),
+            bucketGradientAngleDeg = obj.optDouble("bucketGradientAngleDeg", 0.0).toFloat(),
+            bucketGradientStopsJson = bucketStopsJson,
+            bucketTextureUri = bucketTexUri,
+            bucketTextureScale = obj.optDouble("bucketTextureScale", 1.0).toFloat(),
+            bucketTextureRotationDeg = obj.optDouble("bucketTextureRotationDeg", 0.0).toFloat(),
+            bucketMeshGridDensity = obj.optInt("bucketMeshGridDensity", 0),
+            bucketMeshControlPoints = meshPts
         )
     }
 }

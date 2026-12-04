@@ -45,6 +45,7 @@ object PreferencesStorageManager {
     private const val KEY_AUTO_SAVE_SEC = "pref_auto_save_sec"
     private const val KEY_SHOW_FPS = "pref_show_fps"
     private const val KEY_RUST_POWER_PROFILE = "pref_rust_power_profile"
+    private const val KEY_RUST_POWER_SUBMODE = "pref_rust_power_submode"
     private const val KEY_APP_LANGUAGE = "pref_app_language"
 
     // Tablet Keys
@@ -138,6 +139,17 @@ object PreferencesStorageManager {
             rustPowerProfile = com.example.model.RustPowerProfile.fromId(
                 sp.getString(KEY_RUST_POWER_PROFILE, com.example.model.RustPowerProfile.NORMAL.id)
             ),
+            rustPowerSubMode = run {
+                val prof = com.example.model.RustPowerProfile.fromId(
+                    sp.getString(KEY_RUST_POWER_PROFILE, com.example.model.RustPowerProfile.NORMAL.id)
+                )
+                val savedSub = sp.getString(KEY_RUST_POWER_SUBMODE, null)
+                if (savedSub.isNullOrBlank()) {
+                    com.example.model.RustPowerSubMode.defaultForProfile(prof)
+                } else {
+                    com.example.model.RustPowerSubMode.fromId(savedSub)
+                }
+            },
             appLanguage = sp.getString(KEY_APP_LANGUAGE, "") ?: "",
             autoCompressOnClose = autoCompress,
             customProjectsDirectory = projectsDir,
@@ -455,6 +467,7 @@ object PreferencesStorageManager {
             .putString(KEY_CAMERA_TEMPLATES_JSON, encodeCameraTemplates(preferences.savedCameraTemplates))
             .putString(KEY_UNIVERSAL_EXPORT_TREE_URI, preferences.universalExportTreeUri)
             .putString(KEY_RUST_POWER_PROFILE, preferences.rustPowerProfile.id)
+            .putString(KEY_RUST_POWER_SUBMODE, preferences.rustPowerSubMode.id)
             .putString(KEY_APP_LANGUAGE, preferences.appLanguage)
             .commit()
     }

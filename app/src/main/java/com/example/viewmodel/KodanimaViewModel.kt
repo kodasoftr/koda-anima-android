@@ -370,7 +370,7 @@ class KodanimaViewModel : ViewModel() {
     private val sentBrushFingerprints = mutableSetOf<String>()
     private val dismissedFriendBrushKeys = mutableSetOf<String>()
 
-    private val multiplayerEngine = MultiplayerStudioEngine(viewModelScope)
+    private val multiplayerEngine = com.example.engine.MultiplayerSessionHolder.getOrCreate()
     private var wifiDirectHelper: WifiDirectP2pHelper? = null
     private var bluetoothCoopManager: BluetoothCoopManager? = null
 
@@ -409,17 +409,22 @@ class KodanimaViewModel : ViewModel() {
 
     override fun onCleared() {
         super.onCleared()
-        LocalServerBridge.onStopCallback = null
         playbackJob?.cancel()
         debouncedHostSaveJob?.cancel()
         debouncedCamera3DSyncJob?.cancel()
         debouncedObjTexSyncJob?.cancel()
         presenceReaperJob?.cancel()
         MediaAssetManager.releaseAll()
-        wifiDirectHelper?.stop()
-        bluetoothCoopManager?.stopAll()
-        multiplayerEngine.stopAll()
-        appContext?.let { LocalServerForegroundService.stop(it) }
+        if (multiplayerEngine.isHostingSessionActive()) {
+            // Keep LAN server, Wi-Fi Direct group, and foreground notification running across UI/Activity teardown
+            multiplayerEngine.clearUiCallbacks()
+        } else {
+            LocalServerBridge.onStopCallback = null
+            wifiDirectHelper?.stop()
+            bluetoothCoopManager?.stopAll()
+            multiplayerEngine.stopAll()
+            appContext?.let { LocalServerForegroundService.stop(it) }
+        }
         perFrameUndoOps.clear()
         perFrameRedoOps.clear()
         perFrameLocalTarget.clear()
@@ -479,6 +484,9 @@ class KodanimaViewModel : ViewModel() {
         }
         multiplayerEngine.onAddLayerReceived = { layerName ->
             applyRemoteAddLayer(layerName)
+        }
+        multiplayerEngine.onInsertLayerAtReceived = { frameIndex, insertAt, layer, isLocalLayer ->
+            applyRemoteInsertLayerAt(frameIndex, insertAt, layer, isLocalLayer)
         }
         multiplayerEngine.onMoveLayerReceived = { fromIndex, toIndex ->
             applyRemoteMoveLayer(fromIndex, toIndex)
@@ -1022,6 +1030,8 @@ class KodanimaViewModel : ViewModel() {
         isContextInitialized = true
 
         NativeRustBridge.setPowerProfile(currentPrefs.rustPowerProfile.id)
+        NativeRustBridge.setPowerSubModeJson(currentPrefs.rustPowerSubMode.id)
+        multiplayerEngine.updateAdaptiveLanTickHz(currentPrefs.rustPowerSubMode.lanTickHz)
         NativeRustBridge.setRustModuleEnabled("lan_server", currentPrefs.isMultiplayerEnabled)
         NativeRustBridge.setActiveColor(_uiState.value.currentColor)
         val initialOrchestratorJson = NativeRustBridge.getOrchestratorStatusJson()
@@ -1038,8 +1048,12 @@ class KodanimaViewModel : ViewModel() {
         val effectiveNativePresets = BrushPreset.ALL_NATIVE_PRESETS.map { BrushPreset.applyOverride(it, overrides[it.id]) }
         val activePresetNow = effectiveNativePresets.firstOrNull { it.id == _uiState.value.activeBrushPreset.id }
             ?: _uiState.value.activeBrushPreset
+        val activeHostedRoom = multiplayerEngine.getActiveRoomSnapshot().takeIf { multiplayerEngine.isHostingSessionActive() }
+        val activeHostedProj = multiplayerEngine.getHostedProjectSnapshot().takeIf { activeHostedRoom != null }
+        val activePeers = if (activeHostedRoom != null) multiplayerEngine.getConnectedPeersSnapshot() else emptyList()
         _uiState.update {
             it.copy(
+                project = activeHostedProj ?: it.project,
                 savedProjects = projects,
                 savedProjectEntries = entries,
                 preferences = currentPrefs,
@@ -1051,7 +1065,12 @@ class KodanimaViewModel : ViewModel() {
                 activeBrushPreset = activePresetNow,
                 brushSize = activePresetNow.defaultSize,
                 brushOpacity = activePresetNow.defaultOpacity,
-                rustOrchestratorStatusJson = initialOrchestratorJson
+                rustOrchestratorStatusJson = initialOrchestratorJson,
+                multiplayerRole = if (activeHostedRoom != null) com.example.model.MultiplayerRole.HOST else it.multiplayerRole,
+                connectionStatus = if (activeHostedRoom != null) com.example.model.ConnectionStatus.CONNECTED else it.connectionStatus,
+                activeRoomInfo = activeHostedRoom ?: it.activeRoomInfo,
+                isLocalServerActive = activeHostedRoom != null,
+                connectedFriends = activePeers
             )
         }
 
@@ -1370,17 +1389,44 @@ class KodanimaViewModel : ViewModel() {
 
     fun setLowPowerMode(enabled: Boolean) {
         val nextProfile = if (enabled) RustPowerProfile.ECO else RustPowerProfile.NORMAL
+        val nextSub = com.example.model.RustPowerSubMode.defaultForProfile(nextProfile)
+        NativeRustBridge.setPowerSubModeJson(nextSub.id)
         val statusJson = NativeRustBridge.setPowerProfile(nextProfile.id)
-        updatePreferences { it.copy(lowPowerMode = enabled, rustPowerProfile = nextProfile) }
+        multiplayerEngine.updateAdaptiveLanTickHz(nextSub.lanTickHz)
+        updatePreferences {
+            it.copy(
+                lowPowerMode = enabled,
+                rustPowerProfile = nextProfile,
+                rustPowerSubMode = nextSub
+            )
+        }
         _uiState.update { it.copy(rustOrchestratorStatusJson = statusJson) }
     }
 
     fun setRustPowerProfile(profile: RustPowerProfile) {
+        val nextSub = com.example.model.RustPowerSubMode.defaultForProfile(profile)
+        NativeRustBridge.setPowerSubModeJson(nextSub.id)
         val statusJson = NativeRustBridge.setPowerProfile(profile.id)
+        multiplayerEngine.updateAdaptiveLanTickHz(nextSub.lanTickHz)
         updatePreferences {
             it.copy(
                 rustPowerProfile = profile,
+                rustPowerSubMode = nextSub,
                 lowPowerMode = (profile == RustPowerProfile.ECO)
+            )
+        }
+        _uiState.update { it.copy(rustOrchestratorStatusJson = statusJson) }
+    }
+
+    fun setRustPowerSubMode(subMode: com.example.model.RustPowerSubMode) {
+        NativeRustBridge.setPowerSubModeJson(subMode.id)
+        val statusJson = NativeRustBridge.setPowerProfile(subMode.parentProfile.id)
+        multiplayerEngine.updateAdaptiveLanTickHz(subMode.lanTickHz)
+        updatePreferences {
+            it.copy(
+                rustPowerProfile = subMode.parentProfile,
+                rustPowerSubMode = subMode,
+                lowPowerMode = (subMode.parentProfile == RustPowerProfile.ECO)
             )
         }
         _uiState.update { it.copy(rustOrchestratorStatusJson = statusJson) }
@@ -3165,12 +3211,16 @@ class KodanimaViewModel : ViewModel() {
                 idx <= activeIdx && locals[idx].isBucketLayer && locals[idx].isVisible && !locals[idx].isLocked
             } ?: locals.indexOfFirst { it.isBucketLayer && it.isVisible && !it.isLocked }.takeIf { it >= 0 }
 
+            var createdLocalLayer: Layer? = null
+            var createdInsertAt = 0
             val targetIdx = explicitIdx ?: existingBelowIdx ?: run {
                 val newLayer = Layer(
                     name = "Balde ${locals.count { it.isBucketLayer } + 1}",
                     isBucketLayer = true
                 )
                 val insertAt = activeIdx.coerceIn(0, locals.size)
+                createdLocalLayer = newLayer
+                createdInsertAt = insertAt
                 _uiState.update { st ->
                     val f = st.project.frames.getOrNull(frameIndex) ?: return@update st
                     val mutableLocals = f.localLayers.toMutableList()
@@ -3186,6 +3236,14 @@ class KodanimaViewModel : ViewModel() {
                 }
                 insertAt
             }
+            if (createdLocalLayer != null && _uiState.value.multiplayerRole != com.example.model.MultiplayerRole.NONE) {
+                multiplayerEngine.sendInsertLayerAt(
+                    frameIndex = frameIndex,
+                    insertAt = createdInsertAt,
+                    layer = createdLocalLayer!!,
+                    isLocalLayer = true
+                )
+            }
             addStrokeToSpecificLayer(stroke, frameIndex, targetIdx, isLocalLayer = true)
         } else {
             val layers = currFrame.layers
@@ -3197,14 +3255,16 @@ class KodanimaViewModel : ViewModel() {
                 idx <= activeIdx && layers[idx].isBucketLayer && layers[idx].isVisible && !layers[idx].isLocked
             } ?: layers.indexOfFirst { it.isBucketLayer && it.isVisible && !it.isLocked }.takeIf { it >= 0 }
 
+            var createdMainLayer: Layer? = null
+            var createdMainInsertAt = 0
             val targetIdx = explicitIdx ?: existingBelowIdx ?: run {
                 val newName = "Balde ${layers.count { it.isBucketLayer } + 1}"
                 val insertAt = activeIdx.coerceIn(0, layers.size)
-                var createdIdForCurrentFrame: String? = null
+                var createdLayerForCurrentFrame: Layer? = null
                 _uiState.update { st ->
                     val updatedFrames = st.project.frames.mapIndexed { fIdx, f ->
                         val created = Layer(name = newName, isBucketLayer = true)
-                        if (fIdx == frameIndex) createdIdForCurrentFrame = created.id
+                        if (fIdx == frameIndex) createdLayerForCurrentFrame = created
                         val list = f.layers.toMutableList()
                         val safeInsert = insertAt.coerceIn(0, list.size)
                         list.add(safeInsert, created)
@@ -3214,10 +3274,20 @@ class KodanimaViewModel : ViewModel() {
                     st.copy(
                         project = st.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis()),
                         activeLayerIndex = nextActiveLayer,
-                        bucketConfig = st.bucketConfig.copy(activeBucketTargetLayerId = createdIdForCurrentFrame)
+                        bucketConfig = st.bucketConfig.copy(activeBucketTargetLayerId = createdLayerForCurrentFrame?.id)
                     )
                 }
+                createdMainLayer = createdLayerForCurrentFrame
+                createdMainInsertAt = insertAt
                 insertAt
+            }
+            if (createdMainLayer != null && _uiState.value.multiplayerRole != com.example.model.MultiplayerRole.NONE) {
+                multiplayerEngine.sendInsertLayerAt(
+                    frameIndex = frameIndex,
+                    insertAt = createdMainInsertAt,
+                    layer = createdMainLayer!!,
+                    isLocalLayer = false
+                )
             }
             addStrokeToSpecificLayer(stroke, frameIndex, targetIdx, isLocalLayer = false)
         }
@@ -4425,6 +4495,54 @@ class KodanimaViewModel : ViewModel() {
             val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
             multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
             state.copy(project = updatedProj)
+        }
+    }
+
+    fun applyRemoteInsertLayerAt(
+        frameIndex: Int,
+        insertAt: Int,
+        layer: Layer,
+        isLocalLayer: Boolean
+    ) {
+        var hostProjectToSave: AnimationProject? = null
+        _uiState.update { state ->
+            if (isLocalLayer) {
+                val f = state.project.frames.getOrNull(frameIndex) ?: return@update state
+                if (f.localLayers.any { it.id == layer.id }) return@update state
+                val list = f.localLayers.toMutableList()
+                val safeInsert = insertAt.coerceIn(0, list.size)
+                list.add(safeInsert, layer.copy(strokes = emptyList()))
+                val updatedFrames = state.project.frames.toMutableList()
+                updatedFrames[frameIndex] = f.copy(localLayers = list)
+                val nextActiveLocal = if (state.currentFrameIndex == frameIndex && state.activeLocalLayerIndex >= safeInsert) {
+                    state.activeLocalLayerIndex + 1
+                } else state.activeLocalLayerIndex
+                val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
+                multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
+                if (state.multiplayerRole == com.example.model.MultiplayerRole.HOST) hostProjectToSave = updatedProj
+                state.copy(project = updatedProj, activeLocalLayerIndex = nextActiveLocal)
+            } else {
+                val targetFrame = state.project.frames.getOrNull(frameIndex)
+                if (targetFrame != null && targetFrame.layers.any { it.id == layer.id }) return@update state
+                val updatedFrames = state.project.frames.mapIndexed { fIdx, f ->
+                    val list = f.layers.toMutableList()
+                    val safeInsert = insertAt.coerceIn(0, list.size)
+                    val cloned = layer.copy(
+                        id = if (fIdx == frameIndex) layer.id else UUID.randomUUID().toString(),
+                        strokes = emptyList()
+                    )
+                    list.add(safeInsert, cloned)
+                    f.copy(layers = list)
+                }
+                val nextActiveLayer = if (state.activeLayerIndex >= insertAt) state.activeLayerIndex + 1 else state.activeLayerIndex
+                val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
+                multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
+                if (state.multiplayerRole == com.example.model.MultiplayerRole.HOST) hostProjectToSave = updatedProj
+                state.copy(project = updatedProj, activeLayerIndex = nextActiveLayer)
+            }
+        }
+        hostProjectToSave?.let { proj ->
+            appContext?.let { ctx -> scheduleDebouncedHostSave(ctx, proj) }
         }
     }
 

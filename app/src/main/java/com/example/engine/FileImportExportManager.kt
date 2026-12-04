@@ -508,6 +508,43 @@ object FileImportExportManager {
                 strokeObj.put("customBrushParams", stroke.customBrushParams)
             }
             strokeObj.put("isFilled", stroke.isFilled)
+            if (stroke.bucketOpacity != 1.0f) {
+                strokeObj.put("bucketOpacity", stroke.bucketOpacity.toDouble())
+            }
+            if (stroke.bucketFillModeName != "SOLID") {
+                strokeObj.put("bucketFillModeName", stroke.bucketFillModeName)
+            }
+            if (stroke.bucketGradientTypeName != "LINEAR") {
+                strokeObj.put("bucketGradientTypeName", stroke.bucketGradientTypeName)
+            }
+            if (stroke.bucketGradientAngleDeg != 0f) {
+                strokeObj.put("bucketGradientAngleDeg", stroke.bucketGradientAngleDeg.toDouble())
+            }
+            if (!stroke.bucketGradientStopsJson.isNullOrBlank()) {
+                strokeObj.put("bucketGradientStopsJson", stroke.bucketGradientStopsJson)
+            }
+            if (!stroke.bucketTextureUri.isNullOrBlank()) {
+                strokeObj.put("bucketTextureUri", stroke.bucketTextureUri)
+            }
+            if (stroke.bucketTextureScale != 1.0f) {
+                strokeObj.put("bucketTextureScale", stroke.bucketTextureScale.toDouble())
+            }
+            if (stroke.bucketTextureRotationDeg != 0f) {
+                strokeObj.put("bucketTextureRotationDeg", stroke.bucketTextureRotationDeg.toDouble())
+            }
+            if (stroke.bucketMeshGridDensity != 0) {
+                strokeObj.put("bucketMeshGridDensity", stroke.bucketMeshGridDensity)
+            }
+            if (!stroke.bucketMeshControlPoints.isNullOrEmpty()) {
+                val meshArr = JSONArray()
+                for (mp in stroke.bucketMeshControlPoints) {
+                    val mObj = JSONObject()
+                    mObj.put("x", mp.x.toDouble())
+                    mObj.put("y", mp.y.toDouble())
+                    meshArr.put(mObj)
+                }
+                strokeObj.put("bucketMeshControlPoints", meshArr)
+            }
 
             val pointsArray = JSONArray()
             for (p in stroke.points) {
@@ -616,6 +653,26 @@ object FileImportExportManager {
                     }
                     if (poly.size >= 3) poly else null
                 } else null
+                val meshArr = sObj.optJSONArray("bucketMeshControlPoints")
+                val meshCtrlPts = if (meshArr != null && meshArr.length() > 0) {
+                    val list = ArrayList<StrokePoint>(meshArr.length())
+                    for (mi in 0 until meshArr.length()) {
+                        val mo = meshArr.optJSONObject(mi) ?: continue
+                        list.add(
+                            StrokePoint(
+                                x = mo.optDouble("x", 0.0).toFloat(),
+                                y = mo.optDouble("y", 0.0).toFloat()
+                            )
+                        )
+                    }
+                    if (list.isNotEmpty()) list else null
+                } else null
+                val bucketStopsJson = if (sObj.has("bucketGradientStopsJson") && !sObj.isNull("bucketGradientStopsJson")) {
+                    sObj.optString("bucketGradientStopsJson", "").ifBlank { null }
+                } else null
+                val bucketTexUri = if (sObj.has("bucketTextureUri") && !sObj.isNull("bucketTextureUri")) {
+                    sObj.optString("bucketTextureUri", "").ifBlank { null }
+                } else null
                 strokesList.add(
                     DrawingStroke(
                         id = sId,
@@ -635,7 +692,17 @@ object FileImportExportManager {
                         minX = sMinX,
                         minY = sMinY,
                         maxX = sMaxX,
-                        maxY = sMaxY
+                        maxY = sMaxY,
+                        bucketOpacity = sObj.optDouble("bucketOpacity", 1.0).toFloat().coerceIn(0f, 1f),
+                        bucketFillModeName = sObj.optString("bucketFillModeName", "SOLID"),
+                        bucketGradientTypeName = sObj.optString("bucketGradientTypeName", "LINEAR"),
+                        bucketGradientAngleDeg = sObj.optDouble("bucketGradientAngleDeg", 0.0).toFloat(),
+                        bucketGradientStopsJson = bucketStopsJson,
+                        bucketTextureUri = bucketTexUri,
+                        bucketTextureScale = sObj.optDouble("bucketTextureScale", 1.0).toFloat(),
+                        bucketTextureRotationDeg = sObj.optDouble("bucketTextureRotationDeg", 0.0).toFloat(),
+                        bucketMeshGridDensity = sObj.optInt("bucketMeshGridDensity", 0),
+                        bucketMeshControlPoints = meshCtrlPts
                     )
                 )
             }

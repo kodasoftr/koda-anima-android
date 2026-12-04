@@ -1,4 +1,5 @@
 use crate::lan_network;
+use crate::power_perf::{self, PowerMode, ThermalGuardState};
 use serde::{Deserialize, Serialize};
 use std::sync::{Mutex, OnceLock};
 
@@ -24,6 +25,14 @@ impl PowerProfileMode {
             PowerProfileMode::Eco => "ECO",
             PowerProfileMode::Normal => "NORMAL",
             PowerProfileMode::Turbo => "TURBO",
+        }
+    }
+
+    pub fn to_power_mode(&self) -> PowerMode {
+        match self {
+            PowerProfileMode::Eco => PowerMode::Eco,
+            PowerProfileMode::Normal => PowerMode::Normal,
+            PowerProfileMode::Turbo => PowerMode::Turbo,
         }
     }
 
@@ -74,6 +83,14 @@ impl ThermalState {
             "THROTTLED" | "CRITICAL" | "SEVERE" => ThermalState::Throttled,
             "WARM" | "MODERATE" => ThermalState::Warm,
             _ => ThermalState::Cool,
+        }
+    }
+
+    pub fn to_guard_state(&self) -> ThermalGuardState {
+        match self {
+            ThermalState::Cool => ThermalGuardState::Cool,
+            ThermalState::Warm => ThermalGuardState::Warm,
+            ThermalState::Throttled => ThermalGuardState::Throttled,
         }
     }
 }
@@ -186,6 +203,9 @@ pub fn set_power_profile(mode: PowerProfileMode) -> OrchestratorSnapshot {
             st.audio_synth_on = false;
         }
     }
+    if let Ok(mut mgr) = power_perf::global_power_perf().lock() {
+        mgr.set_main_mode(mode.to_power_mode());
+    }
     get_snapshot()
 }
 
@@ -199,6 +219,9 @@ pub fn get_power_profile() -> PowerProfileMode {
 pub fn set_thermal_state(thermal: ThermalState) -> OrchestratorSnapshot {
     if let Ok(mut st) = orchestrator_lock().lock() {
         st.thermal = thermal;
+    }
+    if let Ok(mut mgr) = power_perf::global_power_perf().lock() {
+        mgr.set_thermal(thermal.to_guard_state());
     }
     get_snapshot()
 }

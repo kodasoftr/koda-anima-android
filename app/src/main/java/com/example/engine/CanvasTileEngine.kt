@@ -836,8 +836,19 @@ class CanvasTileEngine(
             aDistSq.compareTo(bDistSq)
         }
 
-        // Zoom In: aggressively cull out-of-frustum & stale coarse tiles when called outside DrawScope
-        if (isZoomIn && pruneOnZoomIn) {
+        // Inform Rust chunk planner + aggressively cull out-of-frustum / stale coarse chunks
+        NativeRustBridge.planViewportChunksJson(
+            sliceId = 0L,
+            generation = nowMs,
+            vpLeft = visibleFrustum.left,
+            vpTop = visibleFrustum.top,
+            vpRight = visibleFrustum.right,
+            vpBottom = visibleFrustum.bottom,
+            screenPxPerWorldPx = screenPxPerProjPx,
+            brushRadiusPx = 64f,
+            overscanWorld = tileProjSpan
+        )
+        if ((isZoomIn && pruneOnZoomIn) || tileCache.usedBytes() > (tileCache.maxBudgetBytes * 0.72f).toInt()) {
             tileCache.pruneForZoomIn(expandedFrustum, lodLevel, includeCoarseLodCull = pruneCoarseOnZoomIn)
         }
 
@@ -910,7 +921,7 @@ class CanvasTileEngine(
             val topProj = coord.tileY * plan.tileProjSpan
             val rightProj = leftProj + plan.tileProjSpan
             val bottomProj = topProj + plan.tileProjSpan
-            val strokePad = (96f / plan.lodScale.coerceAtLeast(0.1f)).coerceIn(48f, 360f)
+            val strokePad = (160f / plan.lodScale.coerceAtLeast(0.1f)).coerceIn(80f, 520f)
             val paddedBounds = RectF(
                 leftProj - strokePad,
                 topProj - strokePad,
@@ -936,6 +947,15 @@ class CanvasTileEngine(
                 }
                 val rendered = renderTile(spec, key, plan.lodScale, plan.tileSizePx, plan.tileProjSpan)
                 tileCache.put(rendered)
+                NativeRustBridge.stageChunkBackAndTrySwap(
+                    sliceId = spec.sliceTag.hashCode().toLong(),
+                    generation = spec.contentHash.toLong(),
+                    lodLevel = plan.lodLevel,
+                    cx = coord.tileX,
+                    cy = coord.tileY,
+                    chunkSpan = plan.tileProjSpan,
+                    trySwap = true
+                )
                 builtCount++
                 if (builtCount % 4 == 0) {
                     onBatchReady?.invoke()
@@ -1003,8 +1023,8 @@ class CanvasTileEngine(
         val bottomProj = topProj + tileProjSpan
         val projBounds = RectF(leftProj, topProj, rightProj, bottomProj)
 
-        // Pad culling bounds generously so thick strokes or particle dabs overlapping tile border never get culled
-        val strokePad = (96f / lodScale.coerceAtLeast(0.1f)).coerceIn(48f, 360f)
+        // Pad culling bounds generously so thick strokes, buckets, or particle dabs overlapping tile border never get culled
+        val strokePad = (160f / lodScale.coerceAtLeast(0.1f)).coerceIn(80f, 520f)
         val paddedBounds = RectF(
             leftProj - strokePad,
             topProj - strokePad,
@@ -1214,6 +1234,9 @@ class CanvasTileEngine(
         canvas.restore()
     }
 
+    private val tileDrawSrcRect = Rect()
+    private val tileDrawDstRectF = RectF()
+
     private fun drawSingleCachedTile(
         canvas: Canvas,
         tile: CachedTile,
@@ -1221,22 +1244,34 @@ class CanvasTileEngine(
         allowRenderNode: Boolean
     ) {
         if (tile.bitmap.isRecycled) return
+        val w = tile.bitmap.width.coerceAtLeast(1)
+        val h = tile.bitmap.height.coerceAtLeast(1)
+        val invLod = 1f / tile.lodScale
+        // 0.35px fractional overlap per tile eliminates 1px hardware bilinear hairline seams across LOD/rotation
+        val seamPx = 0.35f
+        val seamScaleX = (w + seamPx * 2f) / w.toFloat()
+        val seamScaleY = (h + seamPx * 2f) / h.toFloat()
         canvas.save()
         canvas.translate(tile.projBounds.left, tile.projBounds.top)
-        val invLod = 1f / tile.lodScale
         canvas.scale(invLod, invLod)
         var drawnWithNode = false
         if (allowRenderNode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val node = RenderNodeTileHelper.buildOrGet(tile.renderNode, tile.bitmap, tile.bitmap.width)
+            val node = RenderNodeTileHelper.buildOrGet(tile.renderNode, tile.bitmap, w)
             if (node != null && node !== tile.renderNode) {
                 tileCache.promoteRenderNode(tile.key, node)
             }
             if (node != null) {
+                canvas.save()
+                canvas.translate(-seamPx, -seamPx)
+                canvas.scale(seamScaleX, seamScaleY)
                 drawnWithNode = RenderNodeTileHelper.draw(canvas, node)
+                canvas.restore()
             }
         }
         if (!drawnWithNode) {
-            canvas.drawBitmap(tile.bitmap, 0f, 0f, paint)
+            tileDrawSrcRect.set(0, 0, w, h)
+            tileDrawDstRectF.set(-seamPx, -seamPx, w + seamPx, h + seamPx)
+            canvas.drawBitmap(tile.bitmap, tileDrawSrcRect, tileDrawDstRectF, paint)
         }
         canvas.restore()
     }
@@ -1374,6 +1409,15 @@ class CanvasTileEngine(
                         )
                     }
                     tileCache.put(tile)
+                    NativeRustBridge.stageChunkBackAndTrySwap(
+                        sliceId = sliceTag.hashCode().toLong(),
+                        generation = contentHash.toLong(),
+                        lodLevel = activePlan.lodLevel,
+                        cx = tx,
+                        cy = ty,
+                        chunkSpan = span,
+                        trySwap = true
+                    )
                     materialized++
                 }
             }

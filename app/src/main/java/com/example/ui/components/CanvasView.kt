@@ -1591,32 +1591,39 @@ fun CanvasView(
             }
         }
 
-        var prevOnionHash by remember { mutableIntStateOf(onionSlicesData.contentHash) }
+        val prevOnionHashes = remember { ArrayDeque<Int>(4) }
         var curSeenOnionHash by remember { mutableIntStateOf(onionSlicesData.contentHash) }
-        var prevBelowHash by remember { mutableIntStateOf(belowSpec.contentHash) }
+        val prevBelowHashes = remember { ArrayDeque<Int>(4) }
         var curSeenBelowHash by remember { mutableIntStateOf(belowSpec.contentHash) }
-        var prevClipBaseHash by remember { mutableIntStateOf(clipBaseSpec?.contentHash ?: 0) }
+        val prevClipBaseHashes = remember { ArrayDeque<Int>(4) }
         var curSeenClipBaseHash by remember { mutableIntStateOf(clipBaseSpec?.contentHash ?: 0) }
-        var prevAboveHash by remember { mutableIntStateOf(aboveSimpleSpec?.contentHash ?: 0) }
+        val prevAboveHashes = remember { ArrayDeque<Int>(4) }
         var curSeenAboveHash by remember { mutableIntStateOf(aboveSimpleSpec?.contentHash ?: 0) }
+
+        fun pushRecentHash(queue: ArrayDeque<Int>, oldHash: Int) {
+            if (oldHash == 0) return
+            queue.remove(oldHash)
+            queue.addFirst(oldHash)
+            while (queue.size > 4) queue.removeLast()
+        }
 
         SideEffect {
             if (onionSlicesData.contentHash != curSeenOnionHash) {
-                prevOnionHash = curSeenOnionHash
+                pushRecentHash(prevOnionHashes, curSeenOnionHash)
                 curSeenOnionHash = onionSlicesData.contentHash
             }
             if (belowSpec.contentHash != curSeenBelowHash) {
-                prevBelowHash = curSeenBelowHash
+                pushRecentHash(prevBelowHashes, curSeenBelowHash)
                 curSeenBelowHash = belowSpec.contentHash
             }
             val cbHash = clipBaseSpec?.contentHash ?: 0
             if (cbHash != curSeenClipBaseHash) {
-                prevClipBaseHash = curSeenClipBaseHash
+                pushRecentHash(prevClipBaseHashes, curSeenClipBaseHash)
                 curSeenClipBaseHash = cbHash
             }
             val abHash = aboveSimpleSpec?.contentHash ?: 0
             if (abHash != curSeenAboveHash) {
-                prevAboveHash = curSeenAboveHash
+                pushRecentHash(prevAboveHashes, curSeenAboveHash)
                 curSeenAboveHash = abHash
             }
             latestTileSlicesRef.set(allTileSlices)
@@ -3030,6 +3037,15 @@ fun CanvasView(
                                 activeStrokeId = UUID.randomUUID().toString()
                                 lockedPerspectiveTargetVpIdx = -1
                                 isDrawingActive = true
+                                NativeRustBridge.ingestStylusSampleDirect(
+                                    x = projPt.x,
+                                    y = projPt.y,
+                                    pressure = rawPressure,
+                                    tiltX = motionEvent.getAxisValue(MotionEvent.AXIS_TILT),
+                                    tiltY = motionEvent.getOrientation(),
+                                    timestampMs = motionEvent.eventTime,
+                                    brushRadiusPx = curEffToolSize * 0.5f
+                                )
                                 currentPoints.clear()
                                 currentPoints.add(StrokePoint(projPt.x, projPt.y, rawPressure))
                                 flushIncrementalRaster()
@@ -3360,6 +3376,15 @@ fun CanvasView(
                                         }
                                     }
                                     val snappedCur = applyPerspectiveSnapIfEnabled(projPt)
+                                    NativeRustBridge.ingestStylusSampleDirect(
+                                        x = snappedCur.x,
+                                        y = snappedCur.y,
+                                        pressure = rawPressure,
+                                        tiltX = motionEvent.getAxisValue(MotionEvent.AXIS_TILT),
+                                        tiltY = motionEvent.getOrientation(),
+                                        timestampMs = motionEvent.eventTime,
+                                        brushRadiusPx = curEffToolSize * 0.5f
+                                    )
                                     if (shouldAcceptStrokePoint(snappedCur.x, snappedCur.y, rawPressure)) {
                                         currentPoints.add(StrokePoint(snappedCur.x, snappedCur.y, rawPressure))
                                     }
@@ -3593,6 +3618,7 @@ fun CanvasView(
                                     currentPoints.clear()
                                     isDrawingActive = false
                                     lockedPerspectiveTargetVpIdx = -1
+                                    NativeRustBridge.resetStylusPredictionHistory()
                                     cacheHolder.endActiveSessions()
                                     activeStrokeVersion++
                                 }
@@ -3985,6 +4011,13 @@ fun CanvasView(
                             val playC = (cacheHolder.playBackCanvas ?: AndroidCanvas(backBmp)).also { it.setBitmap(backBmp) }
                             cacheHolder.playBackCanvas = playC
 
+                            val playProj = NativeRustBridge.computePlayProjection(cacheW, cacheH, projWidth, projHeight)
+                            val scX = playProj[0]
+                            val scY = playProj[1]
+                            val fullProjW = playProj[2].roundToInt().coerceAtLeast(1)
+                            val fullProjH = playProj[3].roundToInt().coerceAtLeast(1)
+                            val playScaleMat = AndroidMatrix().apply { setScale(scX, scY) }
+
                             if (onionSlicesData.settings.isEnabled) {
                                 val prevOnion = onionSlicesData.prevLayers
                                 val nextOnion = onionSlicesData.nextLayers
@@ -3997,24 +4030,23 @@ fun CanvasView(
                                     } else {
                                         oSet.prevIndividualOpacities.getOrNull(stepDist - 1)?.coerceIn(0.02f, 1f) ?: oSet.opacity
                                     }
-                                    playC.save()
-                                    if (shift != null) {
-                                        val scX = cacheW.toFloat() / projWidth.coerceAtLeast(1f)
-                                        val scY = cacheH.toFloat() / projHeight.coerceAtLeast(1f)
-                                        playC.translate(shift.offsetX * scX, shift.offsetY * scY)
+                                    val onionMat = AndroidMatrix(playScaleMat).apply {
+                                        if (shift != null) preTranslate(shift.offsetX, shift.offsetY)
                                     }
                                     val filter = android.graphics.PorterDuffColorFilter(oSet.prevColor.toInt(), PorterDuff.Mode.SRC_IN)
                                     KodanimaGraphicsEngine.drawLayersStackToCanvas(
                                         layers = prevOnion[i],
                                         canvas = playC,
-                                        targetWidth = cacheW,
-                                        targetHeight = cacheH,
+                                        targetWidth = fullProjW,
+                                        targetHeight = fullProjH,
                                         alphaMultiplier = alphaMul,
                                         colorFilterOverride = filter,
                                         densityMultiplier = densityMult,
-                                        allowOutOfBounds = false
+                                        allowOutOfBounds = true,
+                                        viewportMatrix = onionMat,
+                                        viewportWidth = cacheW,
+                                        viewportHeight = cacheH
                                     )
-                                    playC.restore()
                                 }
                                 for (i in nextOnion.indices) {
                                     val stepDist = i + 1
@@ -4024,42 +4056,47 @@ fun CanvasView(
                                     } else {
                                         oSet.nextIndividualOpacities.getOrNull(i)?.coerceIn(0.02f, 1f) ?: oSet.opacity
                                     }
-                                    playC.save()
-                                    if (shift != null) {
-                                        val scX = cacheW.toFloat() / projWidth.coerceAtLeast(1f)
-                                        val scY = cacheH.toFloat() / projHeight.coerceAtLeast(1f)
-                                        playC.translate(shift.offsetX * scX, shift.offsetY * scY)
+                                    val onionMat = AndroidMatrix(playScaleMat).apply {
+                                        if (shift != null) preTranslate(shift.offsetX, shift.offsetY)
                                     }
                                     val filter = android.graphics.PorterDuffColorFilter(oSet.nextColor.toInt(), PorterDuff.Mode.SRC_IN)
                                     KodanimaGraphicsEngine.drawLayersStackToCanvas(
                                         layers = nextOnion[i],
                                         canvas = playC,
-                                        targetWidth = cacheW,
-                                        targetHeight = cacheH,
+                                        targetWidth = fullProjW,
+                                        targetHeight = fullProjH,
                                         alphaMultiplier = alphaMul,
                                         colorFilterOverride = filter,
                                         densityMultiplier = densityMult,
-                                        allowOutOfBounds = false
+                                        allowOutOfBounds = true,
+                                        viewportMatrix = onionMat,
+                                        viewportWidth = cacheW,
+                                        viewportHeight = cacheH
                                     )
-                                    playC.restore()
                                 }
                             }
                             KodanimaGraphicsEngine.drawLayersStackToCanvas(
                                 layers = combinedLayers,
                                 canvas = playC,
-                                targetWidth = cacheW,
-                                targetHeight = cacheH,
+                                targetWidth = fullProjW,
+                                targetHeight = fullProjH,
                                 densityMultiplier = densityMult,
-                                allowOutOfBounds = false
+                                allowOutOfBounds = true,
+                                viewportMatrix = playScaleMat,
+                                viewportWidth = cacheW,
+                                viewportHeight = cacheH
                             )
                             if (project.symbolInstances.isNotEmpty()) {
                                 KodanimaGraphicsEngine.drawActiveSymbolsToCanvas(
                                     project = project,
                                     tickFloat = effectiveTickFloat,
                                     canvas = playC,
-                                    targetWidth = cacheW,
-                                    targetHeight = cacheH,
-                                    allowOutOfBounds = false,
+                                    targetWidth = fullProjW,
+                                    targetHeight = fullProjH,
+                                    allowOutOfBounds = true,
+                                    viewportMatrix = playScaleMat,
+                                    viewportWidth = cacheW,
+                                    viewportHeight = cacheH,
                                     movieClipElapsedTicks = movieClipElapsedTicks
                                 )
                             }
@@ -4088,7 +4125,7 @@ fun CanvasView(
                                 plan = livePlan,
                                 sliceTag = "onion",
                                 contentHash = onionSlicesData.contentHash,
-                                fallbackContentHash = prevOnionHash
+                                fallbackContentHashes = prevOnionHashes.toList()
                             )
                         }
                         if (belowSpec.layers.isNotEmpty()) {
@@ -4098,7 +4135,7 @@ fun CanvasView(
                                 plan = livePlan,
                                 sliceTag = "below",
                                 contentHash = belowSpec.contentHash,
-                                fallbackContentHash = prevBelowHash
+                                fallbackContentHashes = prevBelowHashes.toList()
                             )
                         }
                     }
@@ -4240,7 +4277,7 @@ fun CanvasView(
                                     plan = livePlan,
                                     sliceTag = "clipBase",
                                     contentHash = clipBaseSpec.contentHash,
-                                    fallbackContentHash = prevClipBaseHash,
+                                    fallbackContentHashes = prevClipBaseHashes.toList(),
                                     paintOverride = overlayScratch.clipDstInPaint
                                 )
                                 nativeCanvas.restoreToCount(sc)
@@ -4257,7 +4294,7 @@ fun CanvasView(
                                 plan = livePlan,
                                 sliceTag = "above",
                                 contentHash = aboveSimpleSpec.contentHash,
-                                fallbackContentHash = prevAboveHash
+                                fallbackContentHashes = prevAboveHashes.toList()
                             )
                         } else if (aboveNeedsAdvanced) {
                             var lastNonClippedSpec: TileSliceSpec.LayersSlice? = when {

@@ -208,7 +208,7 @@ impl Timeline {
         }
 
         let Some(&first_frame_idx) = frame_indices.first() else {
-            return Err(TimelineError::EmptySelection);
+            return Err(TimelineError::InvalidFrameSelection);
         };
         let start_tick = self.frame_start_tick(first_frame_idx);
         let cut_all_layers = layer_indices.len() >= max_layers;

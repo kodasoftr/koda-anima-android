@@ -1333,6 +1333,7 @@ fun AnimationEditorScreen(
                     onSelectBucketTargetLayer = { viewModel.setActiveBucketTargetLayer(it) },
                     onDismiss = { viewModel.closeBucketConfig() },
                     currentBrushColor = uiState.currentColor,
+                    recentColors = uiState.recentColors,
                     onPickTextureImage = {
                         bucketTexturePicker.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
