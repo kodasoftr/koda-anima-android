@@ -1345,6 +1345,29 @@ fun PcEditorScreen(
                 },
                 onRequestImportKrita = { kritaBrushPicker.launch(arrayOf("*/*")) },
                 onClose = { viewModel.closeBrushStudio() },
+                currentPrimaryColor = uiState.currentColor,
+                onChangePrimaryColor = { viewModel.setColor(it) },
+                troinhaPresets = uiState.troinhaPresets,
+                bobPresets = uiState.bobPresets,
+                onSaveTroinhaPreset = { name, sz, op, params, keyCode, ctrl, shift ->
+                    val saved = viewModel.saveTroinhaPreset(context, name, sz, op, params, keyCode, ctrl, shift)
+                    if (!saved) {
+                        Toast.makeText(context, "Limite de 10 presets Troinha atingido!", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onDeleteTroinhaPreset = { id -> viewModel.deleteTroinhaPreset(context, id) },
+                onSelectTroinhaPreset = { p -> viewModel.selectTroinhaPreset(p) },
+                onSaveBobPreset = { name, sz, op, params ->
+                    val saved = viewModel.saveBobPreset(context, name, sz, op, params)
+                    if (!saved) {
+                        Toast.makeText(context, "Limite de 10 presets Bob atingido!", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onDeleteBobPreset = { id -> viewModel.deleteBobPreset(context, id) },
+                onSelectBobPreset = { p -> viewModel.selectBobPreset(p) },
+                onRandomizeTroinha = { p -> viewModel.randomizeTroinhaMechanics(p) },
+                isMultiplayerActive = uiState.multiplayerRole != com.example.model.MultiplayerRole.NONE,
+                onShareBrushLan = { viewModel.forceShareActiveBrush() },
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .padding(start = 62.dp)

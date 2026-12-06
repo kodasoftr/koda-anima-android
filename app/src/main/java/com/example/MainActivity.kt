@@ -706,7 +706,12 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (event != null && viewModel.handlePhysicalKeyEvent(event, this)) {
+        val focused = currentFocus
+        val isTypingInTextField = focused is android.widget.EditText
+        val st = viewModel.uiState.value
+        val inCleanEditor = st.currentScreen == AppScreen.EDITOR &&
+            st.activeDialog == com.example.viewmodel.EditorDialog.NONE
+        if (!isTypingInTextField && inCleanEditor && event != null && viewModel.handlePhysicalKeyEvent(event, this)) {
             return true
         }
         return super.onKeyDown(keyCode, event)

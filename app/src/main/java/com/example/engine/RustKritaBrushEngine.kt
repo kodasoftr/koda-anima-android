@@ -142,6 +142,65 @@ object RustKritaBrushEngine {
         if (targetBitmap.isRecycled || stroke.points.isEmpty()) return
         if (NativeRustBridge.isNativeAvailable() &&
             stroke.tool != ToolType.ERASER &&
+            params.customBrushStyle.isNotBlank() &&
+            targetBitmap.config == Bitmap.Config.ARGB_8888
+        ) {
+            val w = targetBitmap.width
+            val h = targetBitmap.height
+            val byteCount = w * h * 4
+            if (byteCount > 0) {
+                val flat5f = FloatArray(stroke.points.size * 5)
+                stroke.points.forEachIndexed { i, pt ->
+                    flat5f[i * 5] = pt.x
+                    flat5f[i * 5 + 1] = pt.y
+                    flat5f[i * 5 + 2] = pt.pressure
+                    flat5f[i * 5 + 3] = pt.tiltX
+                    flat5f[i * 5 + 4] = pt.orientationRad
+                }
+                val directBuf = borrowDirectRgbaBuffer(byteCount)
+                directBuf.clear()
+                targetBitmap.copyPixelsToBuffer(directBuf)
+                directBuf.rewind()
+                val dirtyRect = IntArray(5)
+                val multiCols = params.multiColors.take(5).map { it.toInt() }.toIntArray()
+                val strokeOpacity = (params.opacityScale * stroke.opacity).coerceIn(0.02f, 1f)
+                val stampedCustom = NativeRustBridge.stampCustomBrushDirectBuffer(
+                    targetDirect = directBuf,
+                    width = w,
+                    height = h,
+                    styleCode = params.customBrushStyle,
+                    points5f = flat5f,
+                    primaryArgb = stroke.color.toInt(),
+                    secondaryArgb = params.secondaryColor.toInt(),
+                    multiColorsArgb = multiCols,
+                    multiMix = params.multiColorMix,
+                    brushSize = stroke.brushSize * params.sizeScale,
+                    opacity = strokeOpacity,
+                    hardness = params.hardness,
+                    spacing = params.spacing,
+                    biteSize = params.biteSize,
+                    wcColorShift = params.watercolorColorShift,
+                    wcBlurBleed = params.watercolorBlurBleed,
+                    wcAutoDots = params.watercolorAutoDots,
+                    wcShapeIdx = params.watercolorShapeIndex,
+                    wcSettled = params.watercolorSettled,
+                    troinhaSeed = params.troinhaDiceSeed,
+                    troinhaMechanics = params.troinhaMixedMechanics,
+                    sceneryShapeIdx = params.sceneryShapeIndex,
+                    sceneryBlur = params.sceneryBlur,
+                    sceneryParticles = params.sceneryParticles,
+                    isRgbaByteOrder = true,
+                    outDirtyRect = dirtyRect
+                )
+                if (stampedCustom) {
+                    directBuf.rewind()
+                    targetBitmap.copyPixelsFromBuffer(directBuf)
+                    return
+                }
+            }
+        }
+        if (NativeRustBridge.isNativeAvailable() &&
+            stroke.tool != ToolType.ERASER &&
             !params.dualShapeEnabled &&
             !params.dualColorEnabled &&
             !params.innerDotsEnabled
@@ -1142,8 +1201,12 @@ object RustKritaBrushEngine {
 
     fun brushFingerprint(p: BrushPreset): String {
         val d = p.dynamicParams
+        val customHash = if (d.customBrushStyle.isNotBlank() || d.dualColorEnabled || d.dualShapeEnabled || d.innerDotsEnabled) {
+            d.toCompactJson().hashCode()
+        } else 0
         return "${p.namePt.lowercase(Locale.ROOT)}|${p.engineKind.name}|${p.toolType.name}|" +
-            "${(d.spacing * 1000).toInt()}|${(d.hardness * 1000).toInt()}|${d.shapeKind}|${d.tipStampBase64?.hashCode() ?: 0}"
+            "${(d.spacing * 1000).toInt()}|${(d.hardness * 1000).toInt()}|${d.shapeKind}|" +
+            "${d.tipStampBase64?.hashCode() ?: 0}|${d.customBrushStyle}|$customHash"
     }
 
     // -------------------------------------------------------------------------

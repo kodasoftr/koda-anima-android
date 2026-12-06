@@ -2327,7 +2327,6 @@ fun CanvasView(
                             sumY += motionEvent.getY(pi)
                         }
                         val allCentroid = Offset(sumX / pointerCount, sumY / pointerCount)
-                        gestureLastCenter = allCentroid
 
                         val p0x = motionEvent.getX(0); val p0y = motionEvent.getY(0)
                         val p1x = motionEvent.getX(1); val p1y = motionEvent.getY(1)
@@ -2358,18 +2357,32 @@ fun CanvasView(
                                     didTransformMove = false
                                 } else {
                                     gestureMaxPointers = max(gestureMaxPointers, pointerCount)
-                                    // If user was placing 3rd/4th finger slightly staggered (< ~40dp pinch drift),
+                                    // If user was placing 3rd/4th finger slightly staggered (< ~48dp pinch drift),
                                     // do not let 2-finger pre-touch micro-slop cancel 3/4-finger tap or swipe gestures!
                                     if (prevMaxPointers < 3 && pointerCount >= 3 &&
-                                        abs(currentDist - gestureStartDist) < 42f * densityScale
+                                        abs(currentDist - gestureStartDist) < 48f * densityScale
                                     ) {
                                         didTransformMove = false
                                     }
-                                    gestureStartCenter = allCentroid
+                                    if (pointerCount >= gestureMaxPointers) {
+                                        gestureStartCenter = allCentroid
+                                        gestureLastCenter = allCentroid
+                                        gestureStartDist = currentDist
+                                        gestureStartAngle = currentAngle
+                                    }
                                 }
                             }
                             MotionEvent.ACTION_MOVE -> {
+                                val prevMax = gestureMaxPointers
                                 gestureMaxPointers = max(gestureMaxPointers, pointerCount)
+                                if (pointerCount > prevMax) {
+                                    gestureStartCenter = allCentroid
+                                    gestureLastCenter = allCentroid
+                                } else if (pointerCount == gestureMaxPointers) {
+                                    // Only update centroid while all peak fingers remain on screen
+                                    // so staggered finger lift-off never creates phantom downward swipe drift!
+                                    gestureLastCenter = allCentroid
+                                }
                                 if (pointerCount == 2 && (gestureMaxPointers == 2 || didTransformMove)) {
                                     var angleFromStart = currentAngle - gestureStartAngle
                                     while (angleFromStart > 180f) angleFromStart -= 360f
@@ -2510,26 +2523,13 @@ fun CanvasView(
                                     val elapsed = android.os.SystemClock.uptimeMillis() - gestureDownTimeMs
                                     val dx = gestureLastCenter.x - gestureStartCenter.x
                                     val dy = gestureLastCenter.y - gestureStartCenter.y
-                                    val disp = hypot(dx, dy)
-                                    val dScale = density.density.coerceAtLeast(1f)
-                                    val tapDisp = 22f * dScale
-                                    val swipeDisp = 28f * dScale
-                                    val detected = when {
-                                        gestureMaxPointers == 2 && elapsed <= 450L && disp <= tapDisp ->
-                                            MultiFingerGesture.TWO_FINGER_TAP
-                                        gestureMaxPointers == 3 && elapsed <= 500L && disp <= tapDisp ->
-                                            MultiFingerGesture.THREE_FINGER_TAP
-                                        gestureMaxPointers == 3 && disp >= swipeDisp -> when {
-                                            abs(dy) >= abs(dx) && dy < 0f -> MultiFingerGesture.THREE_FINGER_SWIPE_UP
-                                            abs(dy) >= abs(dx) && dy > 0f -> MultiFingerGesture.THREE_FINGER_SWIPE_DOWN
-                                            abs(dx) > abs(dy) && dx < 0f -> MultiFingerGesture.THREE_FINGER_SWIPE_LEFT
-                                            abs(dx) > abs(dy) && dx > 0f -> MultiFingerGesture.THREE_FINGER_SWIPE_RIGHT
-                                            else -> null
-                                        }
-                                        gestureMaxPointers >= 4 && elapsed <= 560L && disp <= (26f * dScale) ->
-                                            MultiFingerGesture.FOUR_FINGER_TAP
-                                        else -> null
-                                    }
+                                    val detected = MultiFingerGestureMath.classifyRelease(
+                                        maxPointers = gestureMaxPointers,
+                                        elapsedMs = elapsed,
+                                        peakCentroidDxPx = dx,
+                                        peakCentroidDyPx = dy,
+                                        density = density.density
+                                    )
                                     if (detected != null) {
                                         curOnMultiGesture!!.invoke(detected)
                                     }
@@ -3049,7 +3049,15 @@ fun CanvasView(
                                     brushRadiusPx = curEffToolSize * 0.5f
                                 )
                                 currentPoints.clear()
-                                currentPoints.add(StrokePoint(projPt.x, projPt.y, rawPressure))
+                                currentPoints.add(
+                                    StrokePoint(
+                                        x = projPt.x,
+                                        y = projPt.y,
+                                        pressure = rawPressure,
+                                        tiltX = motionEvent.getAxisValue(MotionEvent.AXIS_TILT),
+                                        orientationRad = motionEvent.orientation
+                                    )
+                                )
                                 flushIncrementalRaster()
                                 activeStrokeVersion++
                                 true
@@ -3373,22 +3381,42 @@ fun CanvasView(
                                         } else {
                                             mapPressureForEvent(motionEvent, motionEvent.getHistoricalPressure(h))
                                         }
+                                        val hTilt = motionEvent.getHistoricalAxisValue(MotionEvent.AXIS_TILT, h)
+                                        val hOrient = motionEvent.getHistoricalOrientation(h)
                                         if (shouldAcceptStrokePoint(hProj.x, hProj.y, hp)) {
-                                            currentPoints.add(StrokePoint(hProj.x, hProj.y, hp))
+                                            currentPoints.add(
+                                                StrokePoint(
+                                                    x = hProj.x,
+                                                    y = hProj.y,
+                                                    pressure = hp,
+                                                    tiltX = hTilt,
+                                                    orientationRad = hOrient
+                                                )
+                                            )
                                         }
                                     }
                                     val snappedCur = applyPerspectiveSnapIfEnabled(projPt)
+                                    val curTilt = motionEvent.getAxisValue(MotionEvent.AXIS_TILT)
+                                    val curOrient = motionEvent.orientation
                                     NativeRustBridge.ingestStylusSampleDirect(
                                         x = snappedCur.x,
                                         y = snappedCur.y,
                                         pressure = rawPressure,
-                                        tiltX = motionEvent.getAxisValue(MotionEvent.AXIS_TILT),
-                                        tiltY = motionEvent.getOrientation(),
+                                        tiltX = curTilt,
+                                        tiltY = curOrient,
                                         timestampMs = motionEvent.eventTime,
                                         brushRadiusPx = curEffToolSize * 0.5f
                                     )
                                     if (shouldAcceptStrokePoint(snappedCur.x, snappedCur.y, rawPressure)) {
-                                        currentPoints.add(StrokePoint(snappedCur.x, snappedCur.y, rawPressure))
+                                        currentPoints.add(
+                                            StrokePoint(
+                                                x = snappedCur.x,
+                                                y = snappedCur.y,
+                                                pressure = rawPressure,
+                                                tiltX = curTilt,
+                                                orientationRad = curOrient
+                                            )
+                                        )
                                     }
                                     flushIncrementalRaster()
                                     activeStrokeVersion++
@@ -3544,7 +3572,15 @@ fun CanvasView(
 
                                 if (isDrawingActive) {
                                     val finalPt = applyPerspectiveSnapIfEnabled(projPt)
-                                    currentPoints.add(StrokePoint(finalPt.x, finalPt.y, rawPressure))
+                                    currentPoints.add(
+                                        StrokePoint(
+                                            x = finalPt.x,
+                                            y = finalPt.y,
+                                            pressure = rawPressure,
+                                            tiltX = motionEvent.getAxisValue(MotionEvent.AXIS_TILT),
+                                            orientationRad = motionEvent.orientation
+                                        )
+                                    )
                                     curOnLivePreview?.invoke(null)
                                     if (curSelectedTool == ToolType.LASSO) {
                                         curOnLasso?.invoke(currentPoints.toList())

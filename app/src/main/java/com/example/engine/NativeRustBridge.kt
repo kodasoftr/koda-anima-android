@@ -428,6 +428,42 @@ object NativeRustBridge {
         outCounts: IntArray
     ): IntArray?
 
+    @JvmStatic
+    external fun nativeCompressLanVaultZip(jsonPayload: String): ByteArray?
+
+    @JvmStatic
+    external fun nativeDecompressLanVaultZip(zipBytes: ByteArray): String?
+
+    @JvmStatic
+    external fun nativeStampCustomBrushDirectBuffer(
+        targetDirect: ByteBuffer,
+        width: Int,
+        height: Int,
+        styleCode: String,
+        points5f: FloatArray,
+        primaryArgb: Int,
+        secondaryArgb: Int,
+        multiColorsArgb: IntArray?,
+        multiMix: Float,
+        brushSize: Float,
+        opacity: Float,
+        hardness: Float,
+        spacing: Float,
+        biteSize: Float,
+        wcColorShift: Float,
+        wcBlurBleed: Float,
+        wcAutoDots: Boolean,
+        wcShapeIdx: Int,
+        wcSettled: Boolean,
+        troinhaSeed: Long,
+        troinhaMechanics: String,
+        sceneryShapeIdx: Int,
+        sceneryBlur: Float,
+        sceneryParticles: Float,
+        isRgbaByteOrder: Boolean,
+        outDirtyRect: IntArray?
+    ): Boolean
+
     /**
      * Task 1: Sutherland-Hodgman 3D near-plane clipper (`camZ >= nearZ`) across Rust JNI or pure-Kotlin math.
      * Prevents perspective sign-flips, bow-tie homographies, and duplicate ghost layers when zooming close.
@@ -2308,5 +2344,101 @@ object NativeRustBridge {
             if (outIdxList.size / 3 >= maxTriangles) break
         }
         return DecimatedMeshData(outP, outN, outU, outIdxList.toIntArray())
+    }
+
+    /**
+     * Compresses the secret LAN recovery journal into a DEFLATE-9 ZIP payload using Rust (`lan_vault.rs`)
+     * with a pure-Kotlin `ZipOutputStream` fallback for JVM unit tests or environments without native libs.
+     */
+    fun compressLanVaultZip(jsonPayload: String): ByteArray {
+        if (jsonPayload.isEmpty()) return ByteArray(0)
+        if (isNativeAvailable()) {
+            try {
+                val res = nativeCompressLanVaultZip(jsonPayload)
+                if (res != null && res.isNotEmpty()) return res
+            } catch (_: Throwable) {}
+        }
+        val baos = java.io.ByteArrayOutputStream(jsonPayload.length / 2 + 128)
+        java.util.zip.ZipOutputStream(baos).use { zos ->
+            zos.setLevel(9)
+            zos.putNextEntry(java.util.zip.ZipEntry("journal.json"))
+            zos.write(jsonPayload.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+            zos.putNextEntry(java.util.zip.ZipEntry("meta.json"))
+            zos.write("""{"format":"kodanima-lan-vault","version":1,"payload_bytes":${jsonPayload.length}}""".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+        return baos.toByteArray()
+    }
+
+    /**
+     * Decompresses a ZIP recovery vault created by [compressLanVaultZip] back into its JSON journal string.
+     */
+    fun decompressLanVaultZip(zipBytes: ByteArray): String? {
+        if (zipBytes.size < 4) return null
+        if (isNativeAvailable()) {
+            try {
+                val res = nativeDecompressLanVaultZip(zipBytes)
+                if (!res.isNullOrBlank()) return res
+            } catch (_: Throwable) {}
+        }
+        return try {
+            java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(zipBytes)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    if (entry.name == "journal.json") {
+                        return zis.readBytes().toString(Charsets.UTF_8).ifBlank { null }
+                    }
+                    entry = zis.nextEntry
+                }
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun stampCustomBrushDirectBuffer(
+        targetDirect: ByteBuffer,
+        width: Int,
+        height: Int,
+        styleCode: String,
+        points5f: FloatArray,
+        primaryArgb: Int,
+        secondaryArgb: Int,
+        multiColorsArgb: IntArray?,
+        multiMix: Float,
+        brushSize: Float,
+        opacity: Float,
+        hardness: Float,
+        spacing: Float,
+        biteSize: Float,
+        wcColorShift: Float,
+        wcBlurBleed: Float,
+        wcAutoDots: Boolean,
+        wcShapeIdx: Int,
+        wcSettled: Boolean,
+        troinhaSeed: Long,
+        troinhaMechanics: String,
+        sceneryShapeIdx: Int,
+        sceneryBlur: Float,
+        sceneryParticles: Float,
+        isRgbaByteOrder: Boolean,
+        outDirtyRect: IntArray?
+    ): Boolean {
+        if (!targetDirect.isDirect || width <= 0 || height <= 0 || points5f.size < 5) return false
+        if (!isNativeAvailable()) return false
+        return try {
+            nativeStampCustomBrushDirectBuffer(
+                targetDirect, width, height, styleCode, points5f,
+                primaryArgb, secondaryArgb, multiColorsArgb, multiMix,
+                brushSize, opacity, hardness, spacing, biteSize,
+                wcColorShift, wcBlurBleed, wcAutoDots, wcShapeIdx, wcSettled,
+                troinhaSeed, troinhaMechanics, sceneryShapeIdx, sceneryBlur, sceneryParticles,
+                isRgbaByteOrder, outDirtyRect
+            )
+        } catch (_: Throwable) {
+            false
+        }
     }
 }

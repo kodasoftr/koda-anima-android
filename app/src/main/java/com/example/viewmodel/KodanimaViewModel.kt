@@ -297,7 +297,10 @@ data class EditorUiState(
     val isSymbolTransformMode: Boolean = false,
     val symbolTransformToolMode: SymbolTransformToolMode = SymbolTransformToolMode.MOVE,
     val activeSymbolTrackIndex: Int = 0,
-    val rustOrchestratorStatusJson: String = ""
+    val rustOrchestratorStatusJson: String = "",
+    val troinhaPresets: List<com.example.model.TroinhaCustomPreset> = emptyList(),
+    val bobPresets: List<com.example.model.BobCustomPreset> = emptyList(),
+    val pendingLanVaultCount: Int = 0
 ) {
     val hasTimelineMultiSelection: Boolean
         get() = selectedTimelineFrames.isNotEmpty() ||
@@ -372,6 +375,7 @@ class KodanimaViewModel : ViewModel() {
     private var autoJoinOnWifiDirectConnect = false
     private val sentBrushFingerprints = mutableSetOf<String>()
     private val dismissedFriendBrushKeys = mutableSetOf<String>()
+    private var lastActiveLanRoom: com.example.model.RemoteRoomInfo? = null
 
     private val multiplayerEngine = com.example.engine.MultiplayerSessionHolder.getOrCreate()
     private var wifiDirectHelper: WifiDirectP2pHelper? = null
@@ -683,25 +687,68 @@ class KodanimaViewModel : ViewModel() {
             perFrameUndoOps.clear()
             perFrameRedoOps.clear()
             perFrameLocalTarget.clear()
+
+            val ctx = appContext
+            val curState = _uiState.value
+            val roomId = curState.activeRoomInfo?.roomId ?: lastActiveLanRoom?.roomId
+            val myId = curState.userAccount.id
+            val pendingOps = if (ctx != null && !roomId.isNullOrBlank()) {
+                com.example.engine.LanRecoveryVaultManager.loadAndDrainVault(ctx, roomId, myId)
+            } else emptyList()
+
+            val (mergedProj, appliedOps) = if (pendingOps.isNotEmpty()) {
+                com.example.engine.LanRecoveryVaultManager.mergeRecoveredOpsIntoProject(syncedProj, pendingOps)
+            } else {
+                syncedProj to emptyList()
+            }
+
             _uiState.update {
                 it.copy(
-                    project = syncedProj,
+                    project = mergedProj,
                     currentFrameIndex = 0,
-                    activeLayerIndex = (syncedProj.frames.firstOrNull()?.layers?.size ?: 1) - 1,
+                    activeLayerIndex = (mergedProj.frames.firstOrNull()?.layers?.size ?: 1) - 1,
                     connectionStatus = com.example.model.ConnectionStatus.CONNECTED,
                     currentScreen = AppScreen.EDITOR,
                     canUndo = false,
                     canRedo = false,
                     remoteCursors = emptyMap(),
-                    remoteLiveStrokes = emptyMap()
+                    remoteLiveStrokes = emptyMap(),
+                    pendingLanVaultCount = 0,
+                    statusMessage = if (appliedOps.isNotEmpty()) {
+                        "${appliedOps.size} traço(s) salvos no cofre LAN foram restaurados!"
+                    } else {
+                        "Projeto sincronizado com a sala!"
+                    }
                 )
             }
+            if (appliedOps.isNotEmpty()) {
+                viewModelScope.launch(KodanimaDispatchers.networkIo) {
+                    appliedOps.forEach { op ->
+                        multiplayerEngine.sendStroke(
+                            frameIndex = op.frameIndex,
+                            layerIndex = op.layerIndex,
+                            stroke = op.stroke,
+                            isLocalLayer = op.isLocalLayer
+                        )
+                    }
+                }
+            }
+            forceShareActiveBrush()
         }
         multiplayerEngine.onConnected = {
             _uiState.update {
                 it.copy(
                     connectionStatus = com.example.model.ConnectionStatus.CONNECTED,
                     statusMessage = "Conectado à sala colaborativa!"
+                )
+            }
+            forceShareActiveBrush()
+        }
+        multiplayerEngine.onConnectionReconnecting = { _, _, msg ->
+            _uiState.update {
+                it.copy(
+                    connectionStatus = com.example.model.ConnectionStatus.RECONNECTING,
+                    statusMessage = msg
                 )
             }
         }
@@ -727,6 +774,7 @@ class KodanimaViewModel : ViewModel() {
                     statusMessage = "${friend.name} está conectado no Canvas!"
                 )
             }
+            forceShareActiveBrush()
         }
         multiplayerEngine.onConnectedPeersUpdated = { peers ->
             _uiState.update { state ->
@@ -832,6 +880,12 @@ class KodanimaViewModel : ViewModel() {
         multiplayerEngine.onDisconnected = { reason ->
             sentBrushFingerprints.clear()
             dismissedFriendBrushKeys.clear()
+            val ctx = appContext
+            val roomId = _uiState.value.activeRoomInfo?.roomId ?: lastActiveLanRoom?.roomId
+            val peerId = _uiState.value.userAccount.id
+            val vaultCount = if (ctx != null && !roomId.isNullOrBlank()) {
+                com.example.engine.LanRecoveryVaultManager.peekPendingCount(ctx, roomId, peerId)
+            } else 0
             _uiState.update {
                 it.copy(
                     connectionStatus = com.example.model.ConnectionStatus.DISCONNECTED,
@@ -842,8 +896,11 @@ class KodanimaViewModel : ViewModel() {
                     remoteCursors = emptyMap(),
                     remoteLiveStrokes = emptyMap(),
                     pendingFriendBrushOffer = null,
+                    pendingLanVaultCount = vaultCount,
                     currentPingMs = 0,
-                    statusMessage = reason
+                    statusMessage = if (vaultCount > 0) {
+                        "$reason • $vaultCount traço(s) protegidos no cofre LAN."
+                    } else reason
                 )
             }
         }
@@ -1047,6 +1104,8 @@ class KodanimaViewModel : ViewModel() {
         }
         val loadedRequests = PreferencesStorageManager.loadFriendRequests(ctx)
         val loadedKritaBrushes = RustKritaBrushEngine.loadImportedBrushes(ctx)
+        val loadedTroinhaPresets = PreferencesStorageManager.loadTroinhaPresets(ctx)
+        val loadedBobPresets = PreferencesStorageManager.loadBobPresets(ctx)
         val overrides = PreferencesStorageManager.loadBrushOverrides(ctx)
         val effectiveNativePresets = BrushPreset.ALL_NATIVE_PRESETS.map { BrushPreset.applyOverride(it, overrides[it.id]) }
         val activePresetNow = effectiveNativePresets.firstOrNull { it.id == _uiState.value.activeBrushPreset.id }
@@ -1065,6 +1124,8 @@ class KodanimaViewModel : ViewModel() {
                 friendRequests = loadedRequests,
                 importedKritaBrushes = loadedKritaBrushes,
                 nativeBrushPresets = effectiveNativePresets,
+                troinhaPresets = loadedTroinhaPresets,
+                bobPresets = loadedBobPresets,
                 activeBrushPreset = activePresetNow,
                 brushSize = activePresetNow.defaultSize,
                 brushOpacity = activePresetNow.defaultOpacity,
@@ -1299,6 +1360,8 @@ class KodanimaViewModel : ViewModel() {
             val fp = RustKritaBrushEngine.brushFingerprint(preset)
             val alreadyOwned = currState.importedKritaBrushes.any {
                 RustKritaBrushEngine.brushFingerprint(it) == fp
+            } || currState.nativeBrushPresets.any {
+                RustKritaBrushEngine.brushFingerprint(it) == fp
             }
             val dismissKey = "$senderId|$fp"
             if (!alreadyOwned && dismissKey !in dismissedFriendBrushKeys) {
@@ -1496,8 +1559,13 @@ class KodanimaViewModel : ViewModel() {
 
     private fun shareImportedBrushIfNeeded(preset: BrushPreset) {
         val state = _uiState.value
-        if (!preset.isImportedKrita) return
         if (state.multiplayerRole == com.example.model.MultiplayerRole.NONE) return
+        val factoryMatch = BrushPreset.getFactoryNativePresetById(preset.id)
+        val isModifiedOrCustom = preset.isImportedKrita ||
+            preset.dynamicParams.customBrushStyle.isNotBlank() ||
+            factoryMatch == null ||
+            RustKritaBrushEngine.brushFingerprint(factoryMatch) != RustKritaBrushEngine.brushFingerprint(preset)
+        if (!isModifiedOrCustom) return
         val fp = RustKritaBrushEngine.brushFingerprint(preset)
         if (sentBrushFingerprints.add(fp)) {
             multiplayerEngine.sendBrushDefinition(
@@ -1506,6 +1574,20 @@ class KodanimaViewModel : ViewModel() {
                 preset = preset
             )
         }
+    }
+
+    fun forceShareActiveBrush() {
+        val state = _uiState.value
+        if (state.multiplayerRole == com.example.model.MultiplayerRole.NONE) return
+        val preset = state.activeBrushPreset
+        val fp = RustKritaBrushEngine.brushFingerprint(preset)
+        sentBrushFingerprints.add(fp)
+        multiplayerEngine.sendBrushDefinition(
+            senderId = state.userAccount.id,
+            senderName = state.userAccount.name,
+            preset = preset
+        )
+        _uiState.update { it.copy(statusMessage = "Pincel '${preset.namePt}' enviado para os amigos na sala!") }
     }
 
     fun openBrushStudio() {
@@ -1607,6 +1689,155 @@ class KodanimaViewModel : ViewModel() {
             }
             return factoryPreset
         }
+    }
+
+    // --- Troinha & Bob Custom Brush Presets (Max 10 each + Dice Randomizer + Exclusive Shortcuts) ---
+
+    fun randomizeTroinhaMechanics(
+        currentParams: com.example.model.BrushDynamicParams,
+        nextSeed: Long = System.currentTimeMillis()
+    ): com.example.model.BrushDynamicParams {
+        val pool = listOf("lorico", "bristle", "chisel", "scatter", "dots")
+        val r = kotlin.random.Random(nextSeed)
+        val first = pool[r.nextInt(pool.size)]
+        val second = pool.filter { it != first }.let { it[r.nextInt(it.size)] }
+        return currentParams.copy(
+            customBrushStyle = "troinha",
+            troinhaDiceSeed = nextSeed,
+            troinhaMixedMechanics = "$first+$second",
+            spacing = (0.07f + r.nextFloat() * 0.16f).coerceIn(0.06f, 0.28f),
+            hardness = (0.45f + r.nextFloat() * 0.50f).coerceIn(0.4f, 0.98f)
+        )
+    }
+
+    fun saveTroinhaPreset(
+        context: Context,
+        name: String,
+        size: Float,
+        opacity: Float,
+        params: com.example.model.BrushDynamicParams,
+        shortcutKeyCode: Int = 0,
+        shortcutCtrl: Boolean = false,
+        shortcutShift: Boolean = false
+    ): Boolean {
+        val cleanName = name.trim().ifBlank { "Troinha Preset" }
+        val existing = _uiState.value.troinhaPresets.toMutableList()
+        val matchIdx = existing.indexOfFirst { it.name.equals(cleanName, ignoreCase = true) }
+        if (matchIdx < 0 && existing.size >= com.example.model.TroinhaCustomPreset.MAX_PRESETS) {
+            _uiState.update { it.copy(statusMessage = "Limite de 10 presets do Pincel Troinha atingido!") }
+            return false
+        }
+        val item = com.example.model.TroinhaCustomPreset(
+            id = if (matchIdx >= 0) existing[matchIdx].id else java.util.UUID.randomUUID().toString(),
+            name = cleanName,
+            shortcutKeyCode = shortcutKeyCode,
+            shortcutCtrl = shortcutCtrl,
+            shortcutShift = shortcutShift,
+            defaultSize = size.coerceIn(1f, 100f),
+            defaultOpacity = opacity.coerceIn(0.05f, 1f),
+            dynamicParams = params.copy(customBrushStyle = "troinha")
+        )
+        if (matchIdx >= 0) existing[matchIdx] = item else existing.add(item)
+        PreferencesStorageManager.saveTroinhaPresets(context, existing)
+        _uiState.update { it.copy(troinhaPresets = existing, statusMessage = "Preset Troinha '$cleanName' salvo!") }
+        return true
+    }
+
+    fun deleteTroinhaPreset(context: Context, id: String) {
+        val updated = _uiState.value.troinhaPresets.filterNot { it.id == id }
+        PreferencesStorageManager.saveTroinhaPresets(context, updated)
+        _uiState.update { it.copy(troinhaPresets = updated, statusMessage = "Preset Troinha removido.") }
+    }
+
+    fun selectTroinhaPreset(preset: com.example.model.TroinhaCustomPreset) {
+        val baseTroinha = _uiState.value.nativeBrushPresets.firstOrNull { it.id == 19 }
+            ?: BrushPreset.CUSTOM_STUDIO_6_PRESETS.first { it.id == 19 }
+        val resolved = baseTroinha.copy(
+            namePt = preset.name,
+            shortLabel = preset.name.take(12),
+            defaultSize = preset.defaultSize,
+            defaultOpacity = preset.defaultOpacity,
+            dynamicParams = preset.dynamicParams.copy(customBrushStyle = "troinha")
+        )
+        _uiState.update {
+            it.copy(
+                activeBrushPreset = resolved,
+                selectedTool = ToolType.BRUSH,
+                brushSize = resolved.defaultSize,
+                brushOpacity = resolved.defaultOpacity,
+                statusMessage = "Troinha: ${preset.name}"
+            )
+        }
+        shareImportedBrushIfNeeded(resolved)
+    }
+
+    fun assignTroinhaPresetShortcut(
+        context: Context,
+        id: String,
+        keyCode: Int,
+        ctrl: Boolean,
+        shift: Boolean
+    ) {
+        val updated = _uiState.value.troinhaPresets.map {
+            if (it.id == id) it.copy(shortcutKeyCode = keyCode, shortcutCtrl = ctrl, shortcutShift = shift) else it
+        }
+        PreferencesStorageManager.saveTroinhaPresets(context, updated)
+        _uiState.update { it.copy(troinhaPresets = updated, statusMessage = "Atalho exclusivo Troinha salvo!") }
+    }
+
+    fun saveBobPreset(
+        context: Context,
+        name: String,
+        size: Float,
+        opacity: Float,
+        params: com.example.model.BrushDynamicParams
+    ): Boolean {
+        val cleanName = name.trim().ifBlank { "Bob Cenário" }
+        val existing = _uiState.value.bobPresets.toMutableList()
+        val matchIdx = existing.indexOfFirst { it.name.equals(cleanName, ignoreCase = true) }
+        if (matchIdx < 0 && existing.size >= com.example.model.BobCustomPreset.MAX_PRESETS) {
+            _uiState.update { it.copy(statusMessage = "Limite de 10 presets do Pincel Bob atingido!") }
+            return false
+        }
+        val item = com.example.model.BobCustomPreset(
+            id = if (matchIdx >= 0) existing[matchIdx].id else java.util.UUID.randomUUID().toString(),
+            name = cleanName,
+            defaultSize = size.coerceIn(1f, 100f),
+            defaultOpacity = opacity.coerceIn(0.05f, 1f),
+            dynamicParams = params.copy(customBrushStyle = "bob")
+        )
+        if (matchIdx >= 0) existing[matchIdx] = item else existing.add(item)
+        PreferencesStorageManager.saveBobPresets(context, existing)
+        _uiState.update { it.copy(bobPresets = existing, statusMessage = "Preset Bob '$cleanName' salvo!") }
+        return true
+    }
+
+    fun deleteBobPreset(context: Context, id: String) {
+        val updated = _uiState.value.bobPresets.filterNot { it.id == id }
+        PreferencesStorageManager.saveBobPresets(context, updated)
+        _uiState.update { it.copy(bobPresets = updated, statusMessage = "Preset Bob excluído.") }
+    }
+
+    fun selectBobPreset(preset: com.example.model.BobCustomPreset) {
+        val baseBob = _uiState.value.nativeBrushPresets.firstOrNull { it.id == 20 }
+            ?: BrushPreset.CUSTOM_STUDIO_6_PRESETS.first { it.id == 20 }
+        val resolved = baseBob.copy(
+            namePt = preset.name,
+            shortLabel = preset.name.take(12),
+            defaultSize = preset.defaultSize,
+            defaultOpacity = preset.defaultOpacity,
+            dynamicParams = preset.dynamicParams.copy(customBrushStyle = "bob")
+        )
+        _uiState.update {
+            it.copy(
+                activeBrushPreset = resolved,
+                selectedTool = ToolType.BRUSH,
+                brushSize = resolved.defaultSize,
+                brushOpacity = resolved.defaultOpacity,
+                statusMessage = "Bob: ${preset.name}"
+            )
+        }
+        shareImportedBrushIfNeeded(resolved)
     }
 
     fun importKritaBrushesFromUri(context: Context, uri: Uri) {
@@ -1937,6 +2168,11 @@ class KodanimaViewModel : ViewModel() {
     ) {
         pausePlayback()
         val myId = _uiState.value.userAccount.id
+        val roomId = _uiState.value.activeRoomInfo?.roomId ?: lastActiveLanRoom?.roomId
+        if (context != null && !roomId.isNullOrBlank()) {
+            com.example.engine.LanRecoveryVaultManager.loadAndDrainVault(context, roomId, myId)
+        }
+        lastActiveLanRoom = null
         viewModelScope.launch(KodanimaDispatchers.networkIo) {
             multiplayerEngine.sendClientLeave(myId)
             withContext(Dispatchers.Main) {
@@ -1970,6 +2206,7 @@ class KodanimaViewModel : ViewModel() {
                 connectedFriends = emptyList(),
                 remoteCursors = emptyMap(),
                 remoteLiveStrokes = emptyMap(),
+                pendingLanVaultCount = 0,
                 currentPingMs = 0,
                 currentScreen = targetScreen,
                 statusMessage = "Você saiu da sala colaborativa."
@@ -1980,6 +2217,7 @@ class KodanimaViewModel : ViewModel() {
 
     private fun handleHostShutdownOnVisitor(message: String) {
         pausePlayback()
+        lastActiveLanRoom = null
         multiplayerEngine.stopSessionOnly()
         bluetoothCoopManager?.stopServerOnly()
         perFrameUndoOps.clear()
@@ -2387,6 +2625,8 @@ class KodanimaViewModel : ViewModel() {
     private fun executeShortcutAction(action: ShortcutAction, context: Context): Boolean {
         when (action) {
             ShortcutAction.TOOL_PEN -> selectTool(ToolType.PEN)
+            ShortcutAction.TOOL_BRUSH -> selectTool(ToolType.BRUSH)
+            ShortcutAction.OPEN_BRUSH_STUDIO -> toggleBrushStudio()
             ShortcutAction.TOOL_PENCIL -> selectTool(ToolType.PENCIL)
             ShortcutAction.TOOL_BEZIER_PEN -> selectTool(ToolType.BEZIER_PEN)
             ShortcutAction.TOOL_ERASER -> selectTool(ToolType.ERASER)
@@ -2579,6 +2819,18 @@ class KodanimaViewModel : ViewModel() {
         }
         if (isCtrl && !isShift && normKey == KeyEvent.KEYCODE_Y) {
             redo()
+            return true
+        }
+
+        // Check exclusive Troinha preset shortcuts before global tool/action bindings
+        val matchedTroinha = state.troinhaPresets.firstOrNull { preset ->
+            preset.shortcutKeyCode != 0 &&
+                normalizeShortcutKeyCode(preset.shortcutKeyCode) == normKey &&
+                preset.shortcutCtrl == isCtrl &&
+                preset.shortcutShift == isShift
+        }
+        if (matchedTroinha != null) {
+            selectTroinhaPreset(matchedTroinha)
             return true
         }
 
@@ -4215,9 +4467,13 @@ class KodanimaViewModel : ViewModel() {
         }
         updateUndoRedoAvailability()
 
-        // Broadcast committed stroke to multiplayer peers using exact validLayerIndex + local flag
+        // Broadcast committed stroke to multiplayer peers OR persist to zipped LAN recovery vault if disconnected/reconnecting
         val currentMultiState = _uiState.value
-        if (currentMultiState.multiplayerRole != com.example.model.MultiplayerRole.NONE) {
+        val activeRoomId = currentMultiState.activeRoomInfo?.roomId ?: lastActiveLanRoom?.roomId
+        val isOnlineConnected = currentMultiState.multiplayerRole != com.example.model.MultiplayerRole.NONE &&
+            currentMultiState.connectionStatus == com.example.model.ConnectionStatus.CONNECTED
+
+        if (isOnlineConnected) {
             shareImportedBrushIfNeeded(currentMultiState.activeBrushPreset)
             if (hasPendingSelTransform) {
                 if (oldSelStrokes.isNotEmpty()) {
@@ -4233,8 +4489,92 @@ class KodanimaViewModel : ViewModel() {
                 stroke = optimizedStroke,
                 isLocalLayer = useLocal
             )
+        } else if (!activeRoomId.isNullOrBlank() &&
+            (currentMultiState.multiplayerRole == com.example.model.MultiplayerRole.CLIENT || lastActiveLanRoom != null)
+        ) {
+            appContext?.let { ctx ->
+                com.example.engine.LanRecoveryVaultManager.recordOfflineStroke(
+                    context = ctx,
+                    roomId = activeRoomId,
+                    peerId = myId,
+                    frameIndex = frameIndex,
+                    layerIndex = validLayerIndex,
+                    isLocalLayer = useLocal,
+                    stroke = optimizedStroke
+                )
+                val count = com.example.engine.LanRecoveryVaultManager.peekPendingCount(ctx, activeRoomId, myId)
+                _uiState.update { it.copy(pendingLanVaultCount = count) }
+            }
+        }
+
+        // Araçá Temporal Watercolor: 3 seconds after stroke completion, bleed/blur & shift color smoothly
+        val aracaDyn = com.example.model.BrushDynamicParams.fromJsonOrNull(optimizedStroke.customBrushParams)
+        if (aracaDyn != null && aracaDyn.customBrushStyle == "araca" && !aracaDyn.watercolorSettled) {
+            scheduleWatercolorSettle(frameIndex, validLayerIndex, useLocal, optimizedStroke.id)
         }
         NativeRustBridge.notifyPenUp()
+    }
+
+    private fun scheduleWatercolorSettle(
+        frameIndex: Int,
+        layerIndex: Int,
+        isLocalLayer: Boolean,
+        strokeId: String
+    ) {
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(3_000L)
+            settleWatercolorStroke(frameIndex, layerIndex, isLocalLayer, strokeId)
+        }
+    }
+
+    private fun settleWatercolorStroke(
+        frameIndex: Int,
+        layerIndex: Int,
+        isLocalLayer: Boolean,
+        strokeId: String
+    ) {
+        _uiState.update { state ->
+            val f = state.project.frames.getOrNull(frameIndex) ?: return@update state
+            var modified = false
+            val updatedFrame = if (isLocalLayer && f.localLayers.isNotEmpty()) {
+                val safeIdx = layerIndex.coerceIn(0, f.localLayers.lastIndex)
+                val l = f.localLayers[safeIdx]
+                val nextStrokes = l.strokes.map { s ->
+                    if (s.id == strokeId) {
+                        val p = com.example.model.BrushDynamicParams.fromJsonOrNull(s.customBrushParams)
+                        if (p != null && p.customBrushStyle == "araca" && !p.watercolorSettled) {
+                            modified = true
+                            s.copy(customBrushParams = p.copy(watercolorSettled = true).toCompactJson())
+                        } else s
+                    } else s
+                }
+                if (!modified) return@update state
+                val nextLayers = f.localLayers.toMutableList()
+                nextLayers[safeIdx] = l.copy(strokes = nextStrokes)
+                f.copy(localLayers = nextLayers)
+            } else if (f.layers.isNotEmpty()) {
+                val safeIdx = layerIndex.coerceIn(0, f.layers.lastIndex)
+                val l = f.layers[safeIdx]
+                val nextStrokes = l.strokes.map { s ->
+                    if (s.id == strokeId) {
+                        val p = com.example.model.BrushDynamicParams.fromJsonOrNull(s.customBrushParams)
+                        if (p != null && p.customBrushStyle == "araca" && !p.watercolorSettled) {
+                            modified = true
+                            s.copy(customBrushParams = p.copy(watercolorSettled = true).toCompactJson())
+                        } else s
+                    } else s
+                }
+                if (!modified) return@update state
+                val nextLayers = f.layers.toMutableList()
+                nextLayers[safeIdx] = l.copy(strokes = nextStrokes)
+                f.copy(layers = nextLayers)
+            } else return@update state
+            val updatedFrames = state.project.frames.toMutableList()
+            updatedFrames[frameIndex] = updatedFrame
+            val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
+            multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
+            state.copy(project = updatedProj)
+        }
     }
 
     fun clearActiveLayer() {
@@ -4357,6 +4697,10 @@ class KodanimaViewModel : ViewModel() {
         }
         hostProjectToSave?.let { proj ->
             appContext?.let { ctx -> scheduleDebouncedHostSave(ctx, proj) }
+        }
+        val remoteAraca = com.example.model.BrushDynamicParams.fromJsonOrNull(stroke.customBrushParams)
+        if (remoteAraca != null && remoteAraca.customBrushStyle == "araca" && !remoteAraca.watercolorSettled) {
+            scheduleWatercolorSettle(frameIndex, layerIndex, isLocalLayer, stroke.id)
         }
     }
 
@@ -4660,6 +5004,7 @@ class KodanimaViewModel : ViewModel() {
         } else {
             multiplayerEngine.stopSessionOnly()
         }
+        lastActiveLanRoom = null
         bluetoothCoopManager?.stopServerOnly()
         appContext?.let { LocalServerForegroundService.stop(it) }
         sentBrushFingerprints.clear()
@@ -4676,6 +5021,7 @@ class KodanimaViewModel : ViewModel() {
                 remoteCursors = emptyMap(),
                 remoteLiveStrokes = emptyMap(),
                 pendingFriendBrushOffer = null,
+                pendingLanVaultCount = 0,
                 statusMessage = if (wasHost) "Servidor Local encerrado." else "Você saiu da sala colaborativa."
             )
         }
@@ -4756,12 +5102,21 @@ class KodanimaViewModel : ViewModel() {
 
     fun joinRoom(room: com.example.model.RemoteRoomInfo) {
         val account = _uiState.value.userAccount
+        lastActiveLanRoom = room
+        val vaultPending = appContext?.let { ctx ->
+            com.example.engine.LanRecoveryVaultManager.peekPendingCount(ctx, room.roomId, account.id)
+        } ?: 0
         _uiState.update {
             it.copy(
                 multiplayerRole = com.example.model.MultiplayerRole.CLIENT,
                 connectionStatus = com.example.model.ConnectionStatus.KNOCKING,
                 activeRoomInfo = room,
-                statusMessage = "Aguardando aprovação de ${room.hostName}..."
+                pendingLanVaultCount = vaultPending,
+                statusMessage = if (vaultPending > 0) {
+                    "Conectando a ${room.hostName} ($vaultPending alteração(ões) no cofre LAN)..."
+                } else {
+                    "Aguardando aprovação de ${room.hostName}..."
+                }
             )
         }
         multiplayerEngine.connectToRoom(room.hostIp, room.hostPort, account, room.roomId)

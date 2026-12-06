@@ -373,6 +373,7 @@ class MultiplayerStudioEngine(
     var onPeerInfoUpdated: ((FriendEntry) -> Unit)? = null
     var onRoomInviteReceived: ((RoomInviteNotification, targetUserId: String, targetName: String) -> Unit)? = null
     var onDisconnected: ((reason: String) -> Unit)? = null
+    var onConnectionReconnecting: ((attempt: Int, maxAttempts: Int, message: String) -> Unit)? = null
     var onPeerCountChanged: ((Int) -> Unit)? = null
     var onPeerLeft: ((peerId: String) -> Unit)? = null
     var onRemoteLiveStrokeUpdated: ((peerId: String, frameIndex: Int, layerIndex: Int, stroke: DrawingStroke?, isLocalLayer: Boolean) -> Unit)? = null
@@ -429,6 +430,7 @@ class MultiplayerStudioEngine(
         onPeerInfoUpdated = null
         onRoomInviteReceived = null
         onDisconnected = null
+        onConnectionReconnecting = null
         onPeerCountChanged = null
         onPeerLeft = null
         onRemoteLiveStrokeUpdated = null
@@ -1901,12 +1903,27 @@ class MultiplayerStudioEngine(
         writer: BufferedWriter,
         closeHandle: () -> Unit
     ) {
+        var consecutiveTimeouts = 0
         try {
             while (true) {
-                val rawLine = reader.readLine() ?: break
-                val line = decodeFrameLine(rawLine)
-                val packet = JSONObject(line)
-                when (packet.optString("type")) {
+                val rawLine = try {
+                    val read = reader.readLine()
+                    consecutiveTimeouts = 0
+                    read
+                } catch (_: java.net.SocketTimeoutException) {
+                    consecutiveTimeouts++
+                    if (consecutiveTimeouts >= 3) break
+                    val ping = JSONObject().apply {
+                        put("type", "PING")
+                        put("timestamp", System.currentTimeMillis())
+                    }.toString()
+                    runCatching { writeLineThreadSafe(writer, ping) }
+                    continue
+                } ?: break
+                try {
+                    val line = decodeFrameLine(rawLine)
+                    val packet = JSONObject(line)
+                    when (packet.optString("type")) {
                     "STROKE" -> {
                         val frameIndex = packet.getInt("frameIndex")
                         val layerIndex = packet.getInt("layerIndex")
@@ -2145,6 +2162,9 @@ class MultiplayerStudioEngine(
                         }
                     }
                 }
+                } catch (pktErr: Exception) {
+                    Log.w(TAG, "Ignored non-fatal packet error from $connId: ${pktErr.message}")
+                }
             }
         } catch (_: Exception) {
         } finally {
@@ -2245,14 +2265,17 @@ class MultiplayerStudioEngine(
         acquireWifiLocks(highPerf = true)
         clientListenerJob?.cancel()
         clientListenerJob = scope.launch(KodanimaDispatchers.networkIo) {
+            val maxRetries = 5
             var attempt = 0
             while (isActive) {
                 var socket: Socket? = null
+                var sessionEstablished = false
                 try {
                     socket = Socket()
                     tuneLowLatencySocket(socket)
+                    socket.keepAlive = true
                     socket.soTimeout = 30_000 // generous timeout during initial KNOCK + project state sync
-                    socket.connect(InetSocketAddress(hostIp, hostPort), 6000)
+                    socket.connect(InetSocketAddress(hostIp, hostPort), 6500)
                     clientSocket = socket
                     val closeAction: () -> Unit = { try { socket.close() } catch (_: Exception) {} }
                     clientCloseHandle = closeAction
@@ -2262,23 +2285,49 @@ class MultiplayerStudioEngine(
                         user = user,
                         roomId = roomId,
                         closeHandle = closeAction,
+                        deferEofDisconnect = true,
                         onHandshakeComplete = {
-                            try { socket.soTimeout = 20_000 } catch (_: Exception) {}
+                            sessionEstablished = true
+                            attempt = 0
+                            try { socket.soTimeout = 25_000 } catch (_: Exception) {}
                         }
                     )
-                    if (!shouldRetry || !isActive || attempt >= 2) break
-                    attempt++
-                    delay(800L * attempt)
-                } catch (e: Exception) {
-                    try { socket?.close() } catch (_: Exception) {}
-                    if (!isActive || attempt >= 2) {
-                        withContext(Dispatchers.Main) {
-                            onDisconnected?.invoke("Erro ao conectar: ${e.localizedMessage ?: "Tempo esgotado"}")
+                    if (!shouldRetry || !isActive || attempt >= maxRetries) {
+                        if (shouldRetry && isActive) {
+                            withContext(Dispatchers.Main) {
+                                onDisconnected?.invoke("Conexão perdida com a sala. Suas edições offline foram protegidas no cofre LAN.")
+                            }
                         }
                         break
                     }
                     attempt++
-                    delay(800L * attempt)
+                    val backoffMs = (800L * attempt).coerceAtMost(4000L)
+                    withContext(Dispatchers.Main) {
+                        onConnectionReconnecting?.invoke(
+                            attempt,
+                            maxRetries,
+                            "Reconectando à sala ($attempt/$maxRetries)... Seus traços estão seguros!"
+                        )
+                    }
+                    delay(backoffMs)
+                } catch (e: Exception) {
+                    try { socket?.close() } catch (_: Exception) {}
+                    if (!isActive || attempt >= maxRetries) {
+                        withContext(Dispatchers.Main) {
+                            onDisconnected?.invoke("Falha ao reconectar: ${e.localizedMessage ?: "Tempo esgotado"}. Edições salvas no cofre.")
+                        }
+                        break
+                    }
+                    attempt++
+                    val backoffMs = if (sessionEstablished) 800L else (800L * attempt).coerceAtMost(4000L)
+                    withContext(Dispatchers.Main) {
+                        onConnectionReconnecting?.invoke(
+                            attempt,
+                            maxRetries,
+                            "Sinal instável. Reconectando ($attempt/$maxRetries)..."
+                        )
+                    }
+                    delay(backoffMs)
                 }
             }
         }
@@ -2295,7 +2344,14 @@ class MultiplayerStudioEngine(
         clientListenerJob?.cancel()
         clientListenerJob = scope.launch(KodanimaDispatchers.networkIo) {
             clientCloseHandle = closeHandle
-            runClientSessionStreams(inputStream, outputStream, user, roomId, closeHandle)
+            runClientSessionStreams(
+                inputStream = inputStream,
+                outputStream = outputStream,
+                user = user,
+                roomId = roomId,
+                closeHandle = closeHandle,
+                deferEofDisconnect = false
+            )
         }
     }
 
@@ -2312,6 +2368,7 @@ class MultiplayerStudioEngine(
         user: UserAccount,
         roomId: String,
         closeHandle: () -> Unit,
+        deferEofDisconnect: Boolean = false,
         onHandshakeComplete: (() -> Unit)? = null
     ): Boolean {
         var writer: BufferedWriter? = null
@@ -2447,20 +2504,43 @@ class MultiplayerStudioEngine(
                 }
 
                 var shutdownHandled = false
+                var consecutiveTimeouts = 0
                 try {
                     while (true) {
-                        val rawLine = reader.readLine() ?: break
-                        val line = decodeFrameLine(rawLine)
-                        val packet = JSONObject(line)
-                        if (packet.optString("type") == "HOST_SHUTDOWN") {
-                            shutdownHandled = true
+                        val rawLine = try {
+                            val lineRead = reader.readLine()
+                            consecutiveTimeouts = 0
+                            lineRead
+                        } catch (_: java.net.SocketTimeoutException) {
+                            consecutiveTimeouts++
+                            if (consecutiveTimeouts >= 3) {
+                                shouldAttemptReconnect = true
+                                break
+                            }
+                            val pingPacket = JSONObject().apply {
+                                put("type", "PING")
+                                put("timestamp", System.currentTimeMillis())
+                            }.toString()
+                            runCatching { writeLineThreadSafe(writer, pingPacket) }
+                            continue
+                        } ?: break
+                        try {
+                            val line = decodeFrameLine(rawLine)
+                            val packet = JSONObject(line)
+                            if (packet.optString("type") == "HOST_SHUTDOWN") {
+                                shutdownHandled = true
+                            }
+                            if (dispatchClientSessionPacket(packet, writer)) break
+                        } catch (pktErr: Exception) {
+                            Log.w(TAG, "Ignored non-fatal client packet error: ${pktErr.message}")
                         }
-                        if (dispatchClientSessionPacket(packet, writer)) break
                     }
                     if (!shutdownHandled) {
                         shouldAttemptReconnect = true
-                        withContext(Dispatchers.Main) {
-                            onHostShutdown?.invoke("o dono da casa saiu :(")
+                        if (!deferEofDisconnect) {
+                            withContext(Dispatchers.Main) {
+                                onHostShutdown?.invoke("o dono da casa saiu :(")
+                            }
                         }
                     }
                 } finally {
@@ -2475,8 +2555,10 @@ class MultiplayerStudioEngine(
             }
         } catch (e: Exception) {
             shouldAttemptReconnect = true
-            withContext(Dispatchers.Main) {
-                onDisconnected?.invoke("Erro ao conectar: ${e.localizedMessage ?: "Tempo esgotado"}")
+            if (!deferEofDisconnect) {
+                withContext(Dispatchers.Main) {
+                    onDisconnected?.invoke("Erro ao conectar: ${e.localizedMessage ?: "Tempo esgotado"}")
+                }
             }
         } finally {
             clientWriter = null
@@ -3190,12 +3272,24 @@ class MultiplayerStudioEngine(
                 put("bucketMeshPts", meshArr)
             }
             val flatPts = JSONArray()
+            var hasStylusTilt = false
             stroke.points.forEach { pt ->
                 flatPts.put(((pt.x * 1000f).roundToInt()) / 1000.0)
                 flatPts.put(((pt.y * 1000f).roundToInt()) / 1000.0)
                 flatPts.put((((pt.pressure.coerceIn(0.05f, 2.0f)) * 1000f).roundToInt()) / 1000.0)
+                if (kotlin.math.abs(pt.tiltX) > 0.005f || kotlin.math.abs(pt.orientationRad) > 0.005f) {
+                    hasStylusTilt = true
+                }
             }
             put("pts", flatPts)
+            if (hasStylusTilt) {
+                val tiltArr = JSONArray()
+                stroke.points.forEach { pt ->
+                    tiltArr.put(((pt.tiltX * 1000f).roundToInt()) / 1000.0)
+                    tiltArr.put(((pt.orientationRad * 1000f).roundToInt()) / 1000.0)
+                }
+                put("ptsTilt", tiltArr)
+            }
             if (!stroke.clipPolygon.isNullOrEmpty() && stroke.clipPolygon.size >= 3) {
                 val clipArr = JSONArray()
                 stroke.clipPolygon.forEach { cp ->
@@ -3222,19 +3316,28 @@ class MultiplayerStudioEngine(
         var maxY = -Float.MAX_VALUE
 
         val compactArr = obj.optJSONArray("pts")
+        val tiltArr = obj.optJSONArray("ptsTilt")
         if (compactArr != null) {
             var i = 0
+            var ptIdx = 0
             val len = compactArr.length()
             while (i + 2 < len) {
                 val x = compactArr.getDouble(i).toFloat()
                 val y = compactArr.getDouble(i + 1).toFloat()
                 val p = compactArr.getDouble(i + 2).toFloat().coerceIn(0.05f, 2.0f)
+                val tx = if (tiltArr != null && ptIdx * 2 + 1 < tiltArr.length()) {
+                    tiltArr.optDouble(ptIdx * 2, 0.0).toFloat()
+                } else 0f
+                val orad = if (tiltArr != null && ptIdx * 2 + 1 < tiltArr.length()) {
+                    tiltArr.optDouble(ptIdx * 2 + 1, 0.0).toFloat()
+                } else 0f
                 if (x < minX) minX = x
                 if (x > maxX) maxX = x
                 if (y < minY) minY = y
                 if (y > maxY) maxY = y
-                points.add(StrokePoint(x = x, y = y, pressure = p))
+                points.add(StrokePoint(x = x, y = y, pressure = p, tiltX = tx, orientationRad = orad))
                 i += 3
+                ptIdx++
             }
         } else {
             val arr = obj.optJSONArray("points")
@@ -3251,7 +3354,9 @@ class MultiplayerStudioEngine(
                         StrokePoint(
                             x = x,
                             y = y,
-                            pressure = ptObj.optDouble("pressure", 1.0).toFloat().coerceIn(0.05f, 2.0f)
+                            pressure = ptObj.optDouble("pressure", 1.0).toFloat().coerceIn(0.05f, 2.0f),
+                            tiltX = ptObj.optDouble("tiltX", 0.0).toFloat(),
+                            orientationRad = ptObj.optDouble("orientationRad", 0.0).toFloat()
                         )
                     )
                 }

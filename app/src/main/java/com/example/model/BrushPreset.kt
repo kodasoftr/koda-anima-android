@@ -64,10 +64,30 @@ data class BrushDynamicParams(
     // Peaches painterly color jitter (per-dab HSV jitter + paper grain)
     val hueJitter: Float = 0.0f,               // 0.0..1.0
     val satJitter: Float = 0.0f,               // 0.0..1.0
-    val valJitter: Float = 0.0f                // 0.0..1.0
+    val valJitter: Float = 0.0f,               // 0.0..1.0
+    // 6 Custom Studio Brushes ("lorico", "tratico", "goiaba", "araca", "troinha", "bob")
+    val customBrushStyle: String = "",
+    // Goiaba cutout
+    val biteSize: Float = 0.42f,
+    // Araçá temporal watercolor (softens/bleeds & shifts color 3s after stroke completion)
+    val watercolorColorShift: Float = 0.35f,
+    val watercolorBlurBleed: Float = 0.55f,
+    val watercolorAutoDots: Boolean = true,
+    val watercolorShapeIndex: Int = 0,         // 0..7 (8 watercolor formats)
+    val watercolorSettled: Boolean = false,
+    // Troinha multi-color (2..5) + dice randomizer
+    val multiColors: List<Long> = listOf(0xFFFF3366L, 0xFF00E5FFL),
+    val multiColorMix: Float = 0.55f,
+    val troinhaDiceSeed: Long = 0L,
+    val troinhaMixedMechanics: String = "",
+    // Bob scenery (10 shapes)
+    val sceneryShapeIndex: Int = 0,            // 0..9 (10 scenery shapes)
+    val sceneryBlur: Float = 0.25f,
+    val sceneryParticles: Float = 0.45f
 ) {
     fun hasCustomKritaShapeOrTip(): Boolean {
-        return !tipStampBase64.isNullOrBlank() ||
+        return customBrushStyle.isNotBlank() ||
+            !tipStampBase64.isNullOrBlank() ||
             scatter > 0.02f ||
             aspectRatio < 0.94f ||
             kotlin.math.abs(angleDeg) > 1.0f ||
@@ -126,6 +146,24 @@ data class BrushDynamicParams(
         if (hueJitter > 0.005f) put("hj", hueJitter.toDouble())
         if (satJitter > 0.005f) put("sj", satJitter.toDouble())
         if (valJitter > 0.005f) put("vj", valJitter.toDouble())
+        if (customBrushStyle.isNotBlank()) {
+            put("cSty", customBrushStyle)
+            put("bite", biteSize.toDouble())
+            put("wcCs", watercolorColorShift.toDouble())
+            put("wcBb", watercolorBlurBleed.toDouble())
+            put("wcDots", watercolorAutoDots)
+            put("wcShp", watercolorShapeIndex)
+            if (watercolorSettled) put("wcSet", true)
+            val mcArr = org.json.JSONArray()
+            multiColors.take(5).forEach { mcArr.put(it) }
+            put("mc", mcArr)
+            put("mcMix", multiColorMix.toDouble())
+            if (troinhaDiceSeed != 0L) put("tSeed", troinhaDiceSeed)
+            if (troinhaMixedMechanics.isNotBlank()) put("tMech", troinhaMixedMechanics)
+            put("scShp", sceneryShapeIndex)
+            put("scBl", sceneryBlur.toDouble())
+            put("scPt", sceneryParticles.toDouble())
+        }
     }.toString()
 
     companion object {
@@ -138,6 +176,13 @@ data class BrushDynamicParams(
                     KritaBrushEngineKind.valueOf(engName)
                 } catch (_: Exception) {
                     KritaBrushEngineKind.PIXEL_ROUND_SIZE
+                }
+                val mcList = ArrayList<Long>()
+                val mcArr = obj.optJSONArray("mc")
+                if (mcArr != null) {
+                    for (i in 0 until mcArr.length().coerceAtMost(5)) {
+                        mcList.add(mcArr.optLong(i, 0xFFFF3366L))
+                    }
                 }
                 BrushDynamicParams(
                     engineKind = engine,
@@ -177,7 +222,21 @@ data class BrushDynamicParams(
                     dualShapeBlendMode = obj.optString("dsMod", "combine").ifBlank { "combine" },
                     hueJitter = obj.optDouble("hj", 0.0).toFloat().coerceIn(0f, 1f),
                     satJitter = obj.optDouble("sj", 0.0).toFloat().coerceIn(0f, 1f),
-                    valJitter = obj.optDouble("vj", 0.0).toFloat().coerceIn(0f, 1f)
+                    valJitter = obj.optDouble("vj", 0.0).toFloat().coerceIn(0f, 1f),
+                    customBrushStyle = obj.optString("cSty", ""),
+                    biteSize = obj.optDouble("bite", 0.42).toFloat().coerceIn(0.15f, 0.78f),
+                    watercolorColorShift = obj.optDouble("wcCs", 0.35).toFloat().coerceIn(0f, 1f),
+                    watercolorBlurBleed = obj.optDouble("wcBb", 0.55).toFloat().coerceIn(0f, 1f),
+                    watercolorAutoDots = obj.optBoolean("wcDots", true),
+                    watercolorShapeIndex = obj.optInt("wcShp", 0).coerceIn(0, 7),
+                    watercolorSettled = obj.optBoolean("wcSet", false),
+                    multiColors = if (mcList.size >= 2) mcList else listOf(0xFFFF3366L, 0xFF00E5FFL),
+                    multiColorMix = obj.optDouble("mcMix", 0.55).toFloat().coerceIn(0f, 1f),
+                    troinhaDiceSeed = obj.optLong("tSeed", 0L),
+                    troinhaMixedMechanics = obj.optString("tMech", ""),
+                    sceneryShapeIndex = obj.optInt("scShp", 0).coerceIn(0, 9),
+                    sceneryBlur = obj.optDouble("scBl", 0.25).toFloat().coerceIn(0f, 1f),
+                    sceneryParticles = obj.optDouble("scPt", 0.45).toFloat().coerceIn(0f, 1f)
                 )
             } catch (_: Exception) {
                 null
@@ -492,7 +551,154 @@ data class BrushPreset(
             )
         )
 
-        val ALL_NATIVE_PRESETS = ALL_12_PRESETS + PEACHES_PAINTERLY_PRESETS
+        val CUSTOM_STUDIO_6_PRESETS = listOf(
+            BrushPreset(
+                id = 15,
+                namePt = "k) Pincel Lorico",
+                shortLabel = "Lorico",
+                defaultSize = 18f,
+                defaultOpacity = 0.94f,
+                toolType = ToolType.BRUSH,
+                textureNamePt = "Retângulo Irregular + Pontilhado",
+                textureSymbol = "▥",
+                descriptionPt = "Pincel retangular com bordas orgânicas irregulares e textura pontilhada interna.",
+                engineKind = KritaBrushEngineKind.PIXEL_ROUND_SIZE,
+                dynamicParams = BrushDynamicParams(
+                    engineKind = KritaBrushEngineKind.PIXEL_ROUND_SIZE,
+                    hardness = 0.86f,
+                    spacing = 0.14f,
+                    flow = 0.94f,
+                    shapeKind = "rect",
+                    followStrokeAngle = true,
+                    innerDotsEnabled = true,
+                    innerDotsDensity = 0.55f,
+                    customBrushStyle = "lorico"
+                )
+            ),
+            BrushPreset(
+                id = 16,
+                namePt = "k) Pincel Trático",
+                shortLabel = "Trático",
+                defaultSize = 14f,
+                defaultOpacity = 1.0f,
+                toolType = ToolType.PEN,
+                textureNamePt = "Caneta Dinâmica (Pressão/Inclinação/Velocidade)",
+                textureSymbol = "✒",
+                descriptionPt = "Adapta espessura, achatamento e ângulo à pressão, inclinação (tilt) e velocidade do traço.",
+                engineKind = KritaBrushEngineKind.INK_GPEN,
+                dynamicParams = BrushDynamicParams(
+                    engineKind = KritaBrushEngineKind.INK_GPEN,
+                    hardness = 0.96f,
+                    spacing = 0.06f,
+                    flow = 1.0f,
+                    taperStrength = 0.72f,
+                    followStrokeAngle = true,
+                    customBrushStyle = "tratico"
+                )
+            ),
+            BrushPreset(
+                id = 17,
+                namePt = "k) Pincel Goiaba",
+                shortLabel = "Goiaba",
+                defaultSize = 26f,
+                defaultOpacity = 0.96f,
+                toolType = ToolType.BRUSH,
+                textureNamePt = "Redondo Mordido • 2 Camadas & 2 Cores",
+                textureSymbol = "◐",
+                descriptionPt = "Formato redondo com mordida circular em 2 camadas simultâneas (mordida maior em cima, menor embaixo) e 2 cores.",
+                engineKind = KritaBrushEngineKind.PIXEL_ROUND_SIZE,
+                dynamicParams = BrushDynamicParams(
+                    engineKind = KritaBrushEngineKind.PIXEL_ROUND_SIZE,
+                    hardness = 0.92f,
+                    spacing = 0.16f,
+                    flow = 0.96f,
+                    dualColorEnabled = true,
+                    secondaryColor = 0xFF00E676L,
+                    customBrushStyle = "goiaba",
+                    biteSize = 0.44f
+                )
+            ),
+            BrushPreset(
+                id = 18,
+                namePt = "k) Pincel Araçá",
+                shortLabel = "Araçá",
+                defaultSize = 28f,
+                defaultOpacity = 0.72f,
+                toolType = ToolType.BRUSH,
+                textureNamePt = "Aquarela Temporal (3s Pós-Traço) • 8 Formatos",
+                textureSymbol = "💧",
+                descriptionPt = "Após 3s de pintar, o pigmento borra, expande e transiciona de cor como aquarela real. Inclui 8 pontas e pontinhos.",
+                engineKind = KritaBrushEngineKind.BLENDER_WET_SOFT,
+                dynamicParams = BrushDynamicParams(
+                    engineKind = KritaBrushEngineKind.BLENDER_WET_SOFT,
+                    hardness = 0.45f,
+                    spacing = 0.10f,
+                    flow = 0.75f,
+                    customBrushStyle = "araca",
+                    watercolorColorShift = 0.42f,
+                    watercolorBlurBleed = 0.62f,
+                    watercolorAutoDots = true,
+                    watercolorShapeIndex = 0
+                )
+            ),
+            BrushPreset(
+                id = 19,
+                namePt = "k) Pincel Troinha",
+                shortLabel = "Troinha",
+                defaultSize = 22f,
+                defaultOpacity = 0.92f,
+                toolType = ToolType.BRUSH,
+                textureNamePt = "Multicor (2-5 Cores) + Dado Aleatório",
+                textureSymbol = "🎲",
+                descriptionPt = "Pintura com 2 a 5 cores simultâneas na roda, mistura ajustável, botão Dado que combina mecânicas e até 10 presets.",
+                engineKind = KritaBrushEngineKind.PIXEL_ROUND_SIZE,
+                dynamicParams = BrushDynamicParams(
+                    engineKind = KritaBrushEngineKind.PIXEL_ROUND_SIZE,
+                    hardness = 0.80f,
+                    spacing = 0.12f,
+                    flow = 0.92f,
+                    customBrushStyle = "troinha",
+                    multiColors = listOf(0xFFFF3366L, 0xFFFFD700L, 0xFF00E5FFL),
+                    multiColorMix = 0.58f
+                )
+            ),
+            BrushPreset(
+                id = 20,
+                namePt = "k) Pincel Bob",
+                shortLabel = "Bob",
+                defaultSize = 34f,
+                defaultOpacity = 0.90f,
+                toolType = ToolType.BRUSH,
+                textureNamePt = "Cenários & Ambientes • 10 Formas",
+                textureSymbol = "🌲",
+                descriptionPt = "10 formatos de cenários (folhagem, pinheiro, nuvem, rocha, grama, onda, brilho) com dureza, mistura, blur e partículas.",
+                engineKind = KritaBrushEngineKind.CHALK_GRAINY,
+                dynamicParams = BrushDynamicParams(
+                    engineKind = KritaBrushEngineKind.CHALK_GRAINY,
+                    hardness = 0.72f,
+                    spacing = 0.24f,
+                    flow = 0.90f,
+                    secondaryColor = 0xFF2E7D32L,
+                    customBrushStyle = "bob",
+                    sceneryShapeIndex = 0,
+                    multiColorMix = 0.48f,
+                    sceneryBlur = 0.22f,
+                    sceneryParticles = 0.45f
+                )
+            )
+        )
+
+        val ALL_NATIVE_PRESETS = ALL_12_PRESETS + PEACHES_PAINTERLY_PRESETS + CUSTOM_STUDIO_6_PRESETS
+
+        val ARACA_WATERCOLOR_SHAPES = listOf(
+            "Mop Redondo", "Lavagem Chata", "Língua de Gato", "Leque",
+            "Rigger Fino", "Esponja Natural", "Pena Larga", "Ponta Dupla"
+        )
+
+        val BOB_SCENERY_SHAPES = listOf(
+            "Folhagem", "Pinheiro", "Nuvem", "Arbusto", "Montanha",
+            "Grama", "Pedra", "Onda Água", "Brilho/Estrela", "Galhos"
+        )
 
         fun findById(id: Int, importedBrushes: List<BrushPreset> = emptyList()): BrushPreset {
             return importedBrushes.firstOrNull { it.id == id }
@@ -512,6 +718,84 @@ data class BrushPreset(
 
         fun getFactoryNativePresetById(id: Int): BrushPreset? {
             return ALL_NATIVE_PRESETS.firstOrNull { it.id == id }
+        }
+    }
+}
+
+data class TroinhaCustomPreset(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val name: String,
+    val shortcutKeyCode: Int = 0,
+    val shortcutCtrl: Boolean = false,
+    val shortcutShift: Boolean = false,
+    val defaultSize: Float = 22f,
+    val defaultOpacity: Float = 0.92f,
+    val dynamicParams: BrushDynamicParams = BrushDynamicParams(customBrushStyle = "troinha")
+) {
+    fun formatShortcut(): String =
+        if (shortcutKeyCode == 0) "Sem atalho" else ShortcutRegistry.formatBinding(shortcutKeyCode, shortcutCtrl, shortcutShift)
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("name", name)
+        put("keyCode", shortcutKeyCode)
+        put("ctrl", shortcutCtrl)
+        put("shift", shortcutShift)
+        put("size", defaultSize.toDouble())
+        put("opacity", defaultOpacity.toDouble())
+        put("dyn", dynamicParams.toCompactJson())
+    }
+
+    companion object {
+        const val MAX_PRESETS = 10
+
+        fun fromJsonOrNull(obj: JSONObject): TroinhaCustomPreset? = try {
+            TroinhaCustomPreset(
+                id = obj.optString("id", java.util.UUID.randomUUID().toString()),
+                name = obj.optString("name", "Troinha"),
+                shortcutKeyCode = obj.optInt("keyCode", 0),
+                shortcutCtrl = obj.optBoolean("ctrl", false),
+                shortcutShift = obj.optBoolean("shift", false),
+                defaultSize = obj.optDouble("size", 22.0).toFloat().coerceIn(1f, 100f),
+                defaultOpacity = obj.optDouble("opacity", 0.92).toFloat().coerceIn(0.05f, 1f),
+                dynamicParams = BrushDynamicParams.fromJsonOrNull(obj.optString("dyn", ""))
+                    ?: BrushDynamicParams(customBrushStyle = "troinha")
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+}
+
+data class BobCustomPreset(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val name: String,
+    val defaultSize: Float = 34f,
+    val defaultOpacity: Float = 0.90f,
+    val dynamicParams: BrushDynamicParams = BrushDynamicParams(customBrushStyle = "bob")
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("name", name)
+        put("size", defaultSize.toDouble())
+        put("opacity", defaultOpacity.toDouble())
+        put("dyn", dynamicParams.toCompactJson())
+    }
+
+    companion object {
+        const val MAX_PRESETS = 10
+
+        fun fromJsonOrNull(obj: JSONObject): BobCustomPreset? = try {
+            BobCustomPreset(
+                id = obj.optString("id", java.util.UUID.randomUUID().toString()),
+                name = obj.optString("name", "Bob Cenário"),
+                defaultSize = obj.optDouble("size", 34.0).toFloat().coerceIn(1f, 100f),
+                defaultOpacity = obj.optDouble("opacity", 0.90).toFloat().coerceIn(0.05f, 1f),
+                dynamicParams = BrushDynamicParams.fromJsonOrNull(obj.optString("dyn", ""))
+                    ?: BrushDynamicParams(customBrushStyle = "bob")
+            )
+        } catch (_: Exception) {
+            null
         }
     }
 }

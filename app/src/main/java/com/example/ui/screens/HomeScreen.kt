@@ -9,8 +9,10 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -212,14 +215,17 @@ fun HomeScreen(
 
                     // Mode chip, 🌐 Language Globe, Network & Settings buttons
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        // Current mode indicator
+                        // Current mode indicator (min 48dp touch/D-Pad target)
                         Box(
                             modifier = Modifier
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(MaterialTheme.colorScheme.surfaceVariant)
                                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
+                                .focusable()
                                 .clickable { viewModel.navigateTo(AppScreen.SETTINGS) }
-                                .padding(horizontal = 8.dp, vertical = 7.dp)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
@@ -307,12 +313,20 @@ fun HomeScreen(
             }
         }
     ) { innerPadding ->
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(horizontal = 16.dp)
+                .navigationBarsPadding(),
+            contentAlignment = Alignment.TopCenter
         ) {
+            val isWideTvOrTablet = maxWidth >= 720.dp
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 1280.dp)
+                    .padding(horizontal = if (isWideTvOrTablet) 28.dp else 16.dp)
+            ) {
             Spacer(modifier = Modifier.height(16.dp))
 
             // Action Banner: Primary buttons (Criar Projeto / Importar / Demo)
@@ -619,6 +633,7 @@ fun HomeScreen(
                     }
                 }
             }
+            }
         }
     }
 
@@ -699,7 +714,11 @@ fun HomeScreen(
                 Toast.makeText(context, "Atalhos redefinidos para padrão de fábrica!", Toast.LENGTH_SHORT).show()
                 restored
             },
-            onDismiss = { showShortcutsDialog = false }
+            onDismiss = { showShortcutsDialog = false },
+            troinhaPresets = uiState.troinhaPresets,
+            onUpdateTroinhaShortcut = { id, keyCode, ctrl, shift ->
+                viewModel.assignTroinhaPresetShortcut(context, id, keyCode, ctrl, shift)
+            }
         )
     }
 
@@ -1024,25 +1043,25 @@ private fun ProjectCard(
             ) {
                 IconButton(
                     onClick = onDuplicate,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         Icons.Default.ContentCopy,
                         contentDescription = "Duplicar",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
 
                 IconButton(
                     onClick = onDelete,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         Icons.Default.Delete,
                         contentDescription = "Excluir",
                         tint = OrangeAccent,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }

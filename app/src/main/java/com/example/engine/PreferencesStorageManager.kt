@@ -658,4 +658,51 @@ object PreferencesStorageManager {
             sp.edit().putString(KEY_BRUSH_OVERRIDES_JSON, arr.toString()).commit()
         } catch (_: Exception) {}
     }
+
+    private const val KEY_TROINHA_PRESETS_JSON = "pref_troinha_presets_json"
+    private const val KEY_BOB_PRESETS_JSON = "pref_bob_presets_json"
+
+    fun loadTroinhaPresets(context: Context): List<com.example.model.TroinhaCustomPreset> {
+        val sp = getPrefs(context)
+        val raw = sp.getString(KEY_TROINHA_PRESETS_JSON, null) ?: return emptyList()
+        return try {
+            val arr = org.json.JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                arr.optJSONObject(i)?.let { com.example.model.TroinhaCustomPreset.fromJsonOrNull(it) }
+            }.take(com.example.model.TroinhaCustomPreset.MAX_PRESETS)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveTroinhaPresets(context: Context, presets: List<com.example.model.TroinhaCustomPreset>) {
+        val sp = getPrefs(context)
+        try {
+            val arr = org.json.JSONArray()
+            presets.take(com.example.model.TroinhaCustomPreset.MAX_PRESETS).forEach { arr.put(it.toJson()) }
+            sp.edit().putString(KEY_TROINHA_PRESETS_JSON, arr.toString()).commit()
+        } catch (_: Exception) {}
+    }
+
+    fun loadBobPresets(context: Context): List<com.example.model.BobCustomPreset> {
+        val sp = getPrefs(context)
+        val raw = sp.getString(KEY_BOB_PRESETS_JSON, null) ?: return emptyList()
+        return try {
+            val arr = org.json.JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                arr.optJSONObject(i)?.let { com.example.model.BobCustomPreset.fromJsonOrNull(it) }
+            }.take(com.example.model.BobCustomPreset.MAX_PRESETS)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveBobPresets(context: Context, presets: List<com.example.model.BobCustomPreset>) {
+        val sp = getPrefs(context)
+        try {
+            val arr = org.json.JSONArray()
+            presets.take(com.example.model.BobCustomPreset.MAX_PRESETS).forEach { arr.put(it.toJson()) }
+            sp.edit().putString(KEY_BOB_PRESETS_JSON, arr.toString()).commit()
+        } catch (_: Exception) {}
+    }
 }

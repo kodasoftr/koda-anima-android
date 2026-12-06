@@ -1157,7 +1157,9 @@ fun AnimationEditorScreen(
                     },
                     selectedTool = uiState.selectedTool,
                     onSelectTool = { viewModel.selectTool(it) },
-                    nativeBrushes = uiState.nativeBrushPresets
+                    nativeBrushes = uiState.nativeBrushPresets,
+                    isMultiplayerActive = uiState.multiplayerRole != com.example.model.MultiplayerRole.NONE,
+                    onShareActiveBrushLan = { viewModel.forceShareActiveBrush() }
                 )
             }
 
@@ -1246,6 +1248,29 @@ fun AnimationEditorScreen(
                 },
                 onRequestImportKrita = { kritaBrushPicker.launch(arrayOf("*/*")) },
                 onClose = { viewModel.closeBrushStudio() },
+                currentPrimaryColor = uiState.currentColor,
+                onChangePrimaryColor = { viewModel.setColor(it) },
+                troinhaPresets = uiState.troinhaPresets,
+                bobPresets = uiState.bobPresets,
+                onSaveTroinhaPreset = { name, sz, op, params, keyCode, ctrl, shift ->
+                    val saved = viewModel.saveTroinhaPreset(context, name, sz, op, params, keyCode, ctrl, shift)
+                    if (!saved) {
+                        android.widget.Toast.makeText(context, "Limite de 10 presets Troinha atingido!", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onDeleteTroinhaPreset = { id -> viewModel.deleteTroinhaPreset(context, id) },
+                onSelectTroinhaPreset = { p -> viewModel.selectTroinhaPreset(p) },
+                onSaveBobPreset = { name, sz, op, params ->
+                    val saved = viewModel.saveBobPreset(context, name, sz, op, params)
+                    if (!saved) {
+                        android.widget.Toast.makeText(context, "Limite de 10 presets Bob atingido!", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onDeleteBobPreset = { id -> viewModel.deleteBobPreset(context, id) },
+                onSelectBobPreset = { p -> viewModel.selectBobPreset(p) },
+                onRandomizeTroinha = { p -> viewModel.randomizeTroinhaMechanics(p) },
+                isMultiplayerActive = uiState.multiplayerRole != com.example.model.MultiplayerRole.NONE,
+                onShareBrushLan = { viewModel.forceShareActiveBrush() },
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .padding(start = 58.dp)

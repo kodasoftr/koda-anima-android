@@ -1,13 +1,15 @@
 use crate::chunk_engine::{self, WorldBounds};
 use crate::coop_lan;
+use crate::custom_brushes::{self, CustomBrushSpec};
 use crate::hardware_backend;
+use crate::lan_vault;
 use crate::mesh_parser;
 use crate::module3_symbols::{self, SymbolInstanceInput};
 use crate::module_orchestrator;
 use crate::power_perf;
 use crate::render_engine::{self, StylusSample};
 use crate::studio3d_paint::{self, MeshBvh};
-use jni::objects::{JByteBuffer, JClass, JFloatArray, JIntArray, JString};
+use jni::objects::{JByteArray, JByteBuffer, JClass, JFloatArray, JIntArray, JString};
 use jni::sys::{jboolean, jfloat, jint, jlong, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
@@ -654,3 +656,161 @@ pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeDecimateMe
         out
     })
 }
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeCompressLanVaultZip<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    json_payload: JString<'local>,
+) -> JByteArray<'local> {
+    jni_catch(JByteArray::default(), || {
+        let json: String = env
+            .get_string(&json_payload)
+            .map(|s| s.into())
+            .unwrap_or_default();
+        if json.is_empty() {
+            return JByteArray::default();
+        }
+        match lan_vault::compress_lan_vault_zip(&json) {
+            Ok(bytes) => env.byte_array_from_slice(&bytes).unwrap_or_default(),
+            Err(_) => JByteArray::default(),
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeDecompressLanVaultZip<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    zip_bytes: JByteArray<'local>,
+) -> JString<'local> {
+    jni_catch(JString::default(), || {
+        let Ok(bytes) = env.convert_byte_array(&zip_bytes) else {
+            return JString::default();
+        };
+        match lan_vault::decompress_lan_vault_zip(&bytes) {
+            Ok(json) => env.new_string(json).unwrap_or_default(),
+            Err(_) => JString::default(),
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeStampCustomBrushDirectBuffer<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    target_direct: JByteBuffer<'local>,
+    width: jint,
+    height: jint,
+    style_code: JString<'local>,
+    points_5f: JFloatArray<'local>,
+    primary_argb: jint,
+    secondary_argb: jint,
+    multi_colors_argb: JIntArray<'local>,
+    multi_mix: jfloat,
+    brush_size: jfloat,
+    opacity: jfloat,
+    hardness: jfloat,
+    spacing: jfloat,
+    bite_size: jfloat,
+    wc_color_shift: jfloat,
+    wc_blur_bleed: jfloat,
+    wc_auto_dots: jboolean,
+    wc_shape_idx: jint,
+    wc_settled: jboolean,
+    troinha_seed: jlong,
+    troinha_mechanics: JString<'local>,
+    scenery_shape_idx: jint,
+    scenery_blur: jfloat,
+    scenery_particles: jfloat,
+    is_rgba_byte_order: jboolean,
+    out_dirty_rect: JIntArray<'local>,
+) -> jboolean {
+    jni_catch(JNI_FALSE, || {
+        let w = width.max(0) as usize;
+        let h = height.max(0) as usize;
+        let Some(pixel_count) = w.checked_mul(h) else {
+            return JNI_FALSE;
+        };
+        let Some(req_bytes) = pixel_count.checked_mul(4) else {
+            return JNI_FALSE;
+        };
+        if pixel_count == 0 || target_direct.is_null() {
+            return JNI_FALSE;
+        }
+        let Ok(ptr) = env.get_direct_buffer_address(&target_direct) else {
+            return JNI_FALSE;
+        };
+        let Ok(cap) = env.get_direct_buffer_capacity(&target_direct) else {
+            return JNI_FALSE;
+        };
+        if ptr.is_null() || cap < req_bytes || (ptr as usize) % std::mem::align_of::<u32>() != 0 {
+            return JNI_FALSE;
+        }
+
+        let style_str: String = env.get_string(&style_code).map(|s| s.into()).unwrap_or_default();
+        let mechs_str: String = env
+            .get_string(&troinha_mechanics)
+            .map(|s| s.into())
+            .unwrap_or_default();
+
+        let p_len = env.get_array_length(&points_5f).unwrap_or(0).max(0) as usize;
+        if p_len < 5 {
+            return JNI_FALSE;
+        }
+        let mut pts = vec![0.0f32; p_len];
+        if env.get_float_array_region(&points_5f, 0, &mut pts).is_err() {
+            return JNI_FALSE;
+        }
+
+        let swizzle = |raw: u32| -> u32 {
+            if is_rgba_byte_order == JNI_TRUE {
+                (raw & 0xFF00_FF00) | ((raw & 0x00FF_0000) >> 16) | ((raw & 0x0000_00FF) << 16)
+            } else {
+                raw
+            }
+        };
+
+        let mc_len = if !multi_colors_argb.is_null() {
+            env.get_array_length(&multi_colors_argb).unwrap_or(0).max(0) as usize
+        } else {
+            0
+        };
+        let mut mc_i32 = vec![0i32; mc_len.min(8)];
+        if !mc_i32.is_empty() {
+            let _ = env.get_int_array_region(&multi_colors_argb, 0, &mut mc_i32);
+        }
+        let mc_u32: Vec<u32> = mc_i32.into_iter().map(|c| swizzle(c as u32)).collect();
+
+        // SAFETY: `ptr` non-null, 4-byte aligned, `cap >= pixel_count * 4` verified above.
+        let target_slice = unsafe { std::slice::from_raw_parts_mut(ptr as *mut u32, pixel_count) };
+        let spec = CustomBrushSpec {
+            style: &style_str,
+            primary_argb: swizzle(primary_argb as u32),
+            secondary_argb: swizzle(secondary_argb as u32),
+            multi_colors: &mc_u32,
+            multi_mix,
+            brush_size,
+            opacity,
+            hardness,
+            spacing,
+            bite_size,
+            wc_color_shift,
+            wc_blur_bleed,
+            wc_auto_dots: wc_auto_dots == JNI_TRUE,
+            wc_shape_idx,
+            wc_settled: wc_settled == JNI_TRUE,
+            troinha_seed: troinha_seed.max(0) as u64,
+            troinha_mechanics: &mechs_str,
+            scenery_shape_idx,
+            scenery_blur,
+            scenery_particles,
+        };
+        let dirty = custom_brushes::stamp_custom_brush_argb(target_slice, w, h, &pts, &spec);
+        if !out_dirty_rect.is_null() {
+            let _ = env.set_int_array_region(&out_dirty_rect, 0, &dirty);
+        }
+        if dirty[4] == 1 { JNI_TRUE } else { JNI_FALSE }
+    })
+}
+

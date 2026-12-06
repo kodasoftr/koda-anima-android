@@ -1,23 +1,39 @@
 package com.example
 
+import android.view.KeyEvent
+import com.example.engine.LanRecoveryVaultManager
 import com.example.engine.MultiplayerSessionHolder
 import com.example.engine.NativeRustBridge
+import com.example.engine.RustKritaBrushEngine
+import com.example.model.AnimationProject
+import com.example.model.BobCustomPreset
+import com.example.model.BrushDynamicParams
+import com.example.model.BrushPreset
 import com.example.model.BucketFillConfig
 import com.example.model.BucketFillMode
 import com.example.model.BucketGradientType
 import com.example.model.DrawingStroke
+import com.example.model.Frame
 import com.example.model.GradientColorStop
+import com.example.model.Layer
+import com.example.model.MultiFingerGesture
 import com.example.model.RustPowerProfile
 import com.example.model.RustPowerSubMode
+import com.example.model.ShortcutAction
+import com.example.model.ShortcutRegistry
 import com.example.model.StrokePoint
 import com.example.model.ToolType
+import com.example.model.TroinhaCustomPreset
+import com.example.ui.components.MultiFingerGestureMath
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.nio.file.Files
 
 class CoreUpgradesJvmTest {
 
@@ -290,5 +306,164 @@ class CoreUpgradesJvmTest {
         val gridIdx = IntArray(162 * 3) { i -> (i % 99) }
         val decimated = NativeRustBridge.decimateMeshForTier(gridVerts, gridNrm, gridUv, gridIdx, maxTriangles = 40)
         assertTrue("Decimated triangle count should respect budget", decimated.indices.size / 3 <= 40)
+    }
+
+    @Test
+    fun threeFingerGestureMath_preventsAccidentalSwipeDownOnQuickTap() {
+        val density = 3.0f
+        // Slight 18px downward tremor during a fast 3-finger tap must classify as TAP, NOT SWIPE_DOWN
+        val tapResult = MultiFingerGestureMath.classifyRelease(
+            maxPointers = 3,
+            elapsedMs = 190L,
+            peakCentroidDxPx = 4f,
+            peakCentroidDyPx = 22f,
+            density = density
+        )
+        assertEquals(MultiFingerGesture.THREE_FINGER_TAP, tapResult)
+
+        // Deliberate 3-finger swipe down (90dp * 3 = 270px over 240ms) classifies as SWIPE_DOWN
+        val swipeResult = MultiFingerGestureMath.classifyRelease(
+            maxPointers = 3,
+            elapsedMs = 240L,
+            peakCentroidDxPx = 8f,
+            peakCentroidDyPx = 270f,
+            density = density
+        )
+        assertEquals(MultiFingerGesture.THREE_FINGER_SWIPE_DOWN, swipeResult)
+
+        // 2-finger tap
+        val twoTap = MultiFingerGestureMath.classifyRelease(
+            maxPointers = 2,
+            elapsedMs = 150L,
+            peakCentroidDxPx = 6f,
+            peakCentroidDyPx = -9f,
+            density = density
+        )
+        assertEquals(MultiFingerGesture.TWO_FINGER_TAP, twoTap)
+    }
+
+    @Test
+    fun lanRecoveryVaultZip_compressesRoundtripAndDeduplicatesMergedStrokes() {
+        val rawPayload = """{"hello":"kodanima","count":2}"""
+        val zipped = NativeRustBridge.compressLanVaultZip(rawPayload)
+        assertTrue("Zipped vault bytes should be non-empty", zipped.isNotEmpty())
+        val unzipped = NativeRustBridge.decompressLanVaultZip(zipped)
+        assertEquals(rawPayload, unzipped)
+
+        val dupStroke = DrawingStroke(
+            id = "stroke_dup",
+            authorId = "peer_9",
+            tool = ToolType.BRUSH,
+            color = 0xFFFF3366L,
+            brushSize = 14f,
+            opacity = 0.9f,
+            brushPresetId = 17,
+            points = listOf(StrokePoint(10f, 12f, 0.7f, tiltX = 0.15f, orientationRad = 0.5f))
+        )
+        val newStroke = DrawingStroke(
+            id = "stroke_new",
+            authorId = "peer_9",
+            tool = ToolType.BRUSH,
+            color = 0xFF00E5FFL,
+            brushSize = 20f,
+            opacity = 0.85f,
+            brushPresetId = 18,
+            points = listOf(StrokePoint(30f, 40f, 0.9f))
+        )
+
+        val pendingOps = listOf(
+            LanRecoveryVaultManager.PendingLanStrokeOp(frameIndex = 0, layerIndex = 0, isLocalLayer = false, stroke = dupStroke),
+            LanRecoveryVaultManager.PendingLanStrokeOp(frameIndex = 0, layerIndex = 0, isLocalLayer = false, stroke = newStroke)
+        )
+        val hostProject = AnimationProject(
+            name = "Coop Sync",
+            frames = listOf(
+                Frame(layers = listOf(Layer(strokes = listOf(dupStroke))))
+            )
+        )
+        val (merged, applied) = LanRecoveryVaultManager.mergeRecoveredOpsIntoProject(hostProject, pendingOps)
+        assertEquals(1, applied.size)
+        assertEquals("stroke_new", applied[0].stroke.id)
+        assertEquals(2, merged.frames[0].layers[0].strokes.size)
+    }
+
+    @Test
+    fun customSixBrushes_andTroinhaBobModelsValidateCleanly() {
+        assertEquals(20, BrushPreset.ALL_NATIVE_PRESETS.size)
+        assertEquals(6, BrushPreset.CUSTOM_STUDIO_6_PRESETS.size)
+        assertEquals(
+            listOf("lorico", "tratico", "goiaba", "araca", "troinha", "bob"),
+            BrushPreset.CUSTOM_STUDIO_6_PRESETS.map { it.dynamicParams.customBrushStyle }
+        )
+        assertEquals(8, BrushPreset.ARACA_WATERCOLOR_SHAPES.size)
+        assertEquals(10, BrushPreset.BOB_SCENERY_SHAPES.size)
+
+        val lorico = BrushPreset.findById(15)
+        val tratico = BrushPreset.findById(16)
+        val goiaba = BrushPreset.findById(17)
+        val araca = BrushPreset.findById(18)
+        val troinhaBase = BrushPreset.findById(19)
+        val bobBase = BrushPreset.findById(20)
+        assertEquals("lorico", lorico.dynamicParams.customBrushStyle)
+        assertEquals("tratico", tratico.dynamicParams.customBrushStyle)
+        assertEquals("goiaba", goiaba.dynamicParams.customBrushStyle)
+        assertTrue(goiaba.dynamicParams.dualColorEnabled)
+        assertEquals("araca", araca.dynamicParams.customBrushStyle)
+        assertTrue(araca.dynamicParams.watercolorAutoDots)
+        assertEquals("troinha", troinhaBase.dynamicParams.customBrushStyle)
+        assertEquals("bob", bobBase.dynamicParams.customBrushStyle)
+
+        val troinha = TroinhaCustomPreset(
+            id = "t1",
+            name = "Mix Arco-Íris",
+            shortcutKeyCode = KeyEvent.KEYCODE_F9,
+            shortcutCtrl = false,
+            shortcutShift = true,
+            dynamicParams = BrushDynamicParams(
+                customBrushStyle = "troinha",
+                multiColors = listOf(0xFFFF3366L, 0xFFFFD700L, 0xFF00E5FFL, 0xFF00E676L),
+                multiColorMix = 0.72f,
+                troinhaDiceSeed = 123456L,
+                troinhaMixedMechanics = "lorico+dots"
+            )
+        )
+        assertEquals(10, TroinhaCustomPreset.MAX_PRESETS)
+        assertEquals("Shift+F9", troinha.formatShortcut())
+        assertEquals(4, troinha.dynamicParams.multiColors.size)
+        assertEquals("lorico+dots", troinha.dynamicParams.troinhaMixedMechanics)
+
+        val bob = BobCustomPreset(
+            id = "b1",
+            name = "Pinheiro Neblina",
+            dynamicParams = BrushDynamicParams(
+                customBrushStyle = "bob",
+                sceneryShapeIndex = 1,
+                sceneryBlur = 0.4f,
+                sceneryParticles = 0.7f
+            )
+        )
+        assertEquals(10, BobCustomPreset.MAX_PRESETS)
+        assertEquals(1, bob.dynamicParams.sceneryShapeIndex)
+
+        val basic5 = BrushPreset.findById(1)
+        val gPen = BrushPreset.findById(3)
+        assertNotEquals(
+            RustKritaBrushEngine.brushFingerprint(basic5),
+            RustKritaBrushEngine.brushFingerprint(gPen)
+        )
+    }
+
+    @Test
+    fun shortcutRegistry_includesNewBrushStudioAndFunctionKeys() {
+        val defaults = ShortcutRegistry.defaultMap()
+        assertTrue(defaults.containsKey(ShortcutAction.TOOL_BRUSH))
+        assertTrue(defaults.containsKey(ShortcutAction.OPEN_BRUSH_STUDIO))
+        assertEquals(KeyEvent.KEYCODE_F4, defaults[ShortcutAction.OPEN_BRUSH_STUDIO]!!.keyCode)
+        val codes = ShortcutRegistry.selectableQuickKeys.map { it.first }.toSet()
+        assertTrue(codes.contains(KeyEvent.KEYCODE_F1))
+        assertTrue(codes.contains(KeyEvent.KEYCODE_F4))
+        assertTrue(codes.contains(KeyEvent.KEYCODE_F11))
+        assertTrue(codes.contains(KeyEvent.KEYCODE_J))
+        assertTrue(codes.contains(KeyEvent.KEYCODE_9))
     }
 }

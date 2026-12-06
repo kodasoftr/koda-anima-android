@@ -152,6 +152,7 @@ enum class ConnectionStatus(val labelPt: String) {
     DISCOVERING("Buscando Salas na Rede..."),
     CONNECTING("Conectando ao Servidor..."),
     KNOCKING("Aguardando Amigo Permitir Entrada..."),
+    RECONNECTING("Reconectando Automaticamente..."),
     CONNECTED("Conectado em Tempo Real"),
     REJECTED("Entrada Não Permitida pelo Anfitrião"),
     ERROR("Falha de Conexão")

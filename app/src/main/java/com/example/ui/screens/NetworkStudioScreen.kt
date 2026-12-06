@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -164,7 +166,10 @@ fun NetworkStudioScreen(
                 ) {
                     IconButton(
                         onClick = { viewModel.navigateTo(AppScreen.HOME) },
-                        modifier = Modifier.testTag("network_back_button")
+                        modifier = Modifier
+                            .size(48.dp)
+                            .focusable()
+                            .testTag("network_back_button")
                     ) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
@@ -289,13 +294,50 @@ private fun AccountAndServerTab(
         viewModel.setNetworkTransportMode(NetworkTransportMode.BLUETOOTH)
     }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(rememberScrollState()),
+        contentAlignment = Alignment.TopCenter
+    ) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .widthIn(max = 1040.dp)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        if (uiState.pendingLanVaultCount > 0) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("lan_vault_pending_banner"),
+                shape = RoundedCornerShape(12.dp),
+                color = successAccent.copy(alpha = 0.14f),
+                border = androidx.compose.foundation.BorderStroke(1.dp, successAccent.copy(alpha = 0.55f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Default.Check, contentDescription = null, tint = successAccent, modifier = Modifier.size(18.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Cofre Zipado LAN (.kzv): ${uiState.pendingLanVaultCount} traço(s) protegido(s)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = successAccent
+                        )
+                        Text(
+                            text = "Alterações feitas durante queda de Wi-Fi serão restauradas automaticamente ao reconectar na sala.",
+                            fontSize = 10.sp,
+                            color = colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
         // 1. User Profile Card
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -724,6 +766,7 @@ private fun AccountAndServerTab(
 
         Spacer(modifier = Modifier.navigationBarsPadding())
     }
+    }
 }
 
 /**
@@ -789,8 +832,8 @@ private fun DiscoveredRoomsTab(
             }
         }
 
-        // Status banner if knocking
-        if (uiState.connectionStatus == ConnectionStatus.KNOCKING) {
+        // Status banner if knocking or reconnecting
+        if (uiState.connectionStatus == ConnectionStatus.KNOCKING || uiState.connectionStatus == ConnectionStatus.RECONNECTING) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(10.dp),
@@ -804,7 +847,10 @@ private fun DiscoveredRoomsTab(
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), color = warningAccent, strokeWidth = 2.dp)
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = "Aguardando seu amigo permitir sua entrada no Canvas...",
+                        text = if (uiState.connectionStatus == ConnectionStatus.RECONNECTING)
+                            "Reconectando ao servidor LAN... Seus traços continuam protegidos no cofre zipado!"
+                        else
+                            "Aguardando seu amigo permitir sua entrada no Canvas...",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         color = warningAccent

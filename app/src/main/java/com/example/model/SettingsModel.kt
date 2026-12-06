@@ -118,6 +118,7 @@ enum class ShortcutAction(
     val defaultShift: Boolean = false
 ) {
     TOOL_PEN("Caneta / Contorno", "Ferramentas", KeyEvent.KEYCODE_B),
+    TOOL_BRUSH("Pincel Artístico", "Ferramentas", KeyEvent.KEYCODE_B, defaultShift = true),
     TOOL_PENCIL("Lápis", "Ferramentas", KeyEvent.KEYCODE_P),
     TOOL_BEZIER_PEN("Caneta Vetorial Bézier", "Ferramentas", KeyEvent.KEYCODE_V),
     TOOL_ERASER("Borracha", "Ferramentas", KeyEvent.KEYCODE_E),
@@ -129,6 +130,7 @@ enum class ShortcutAction(
     TOOL_RECTANGLE("Retângulo", "Ferramentas", KeyEvent.KEYCODE_U),
     TOOL_CIRCLE("Círculo", "Ferramentas", KeyEvent.KEYCODE_C),
 
+    OPEN_BRUSH_STUDIO("Abrir Estúdio de Pincéis", "Vetorial & Pincel", KeyEvent.KEYCODE_F4),
     CONFIRM_BEZIER("Confirmar Curva Bézier", "Vetorial & Pincel", KeyEvent.KEYCODE_ENTER),
     BRUSH_SIZE_DOWN("Diminuir Tamanho do Pincel", "Vetorial & Pincel", KeyEvent.KEYCODE_LEFT_BRACKET),
     BRUSH_SIZE_UP("Aumentar Tamanho do Pincel", "Vetorial & Pincel", KeyEvent.KEYCODE_RIGHT_BRACKET),
@@ -207,10 +209,17 @@ object ShortcutRegistry {
         KeyEvent.KEYCODE_DPAD_RIGHT to "Seta Dir.",
         KeyEvent.KEYCODE_LEFT_BRACKET to "[",
         KeyEvent.KEYCODE_RIGHT_BRACKET to "]",
+        KeyEvent.KEYCODE_F1 to "F1",
+        KeyEvent.KEYCODE_F2 to "F2",
+        KeyEvent.KEYCODE_F3 to "F3",
+        KeyEvent.KEYCODE_F4 to "F4",
         KeyEvent.KEYCODE_F5 to "F5",
         KeyEvent.KEYCODE_F6 to "F6",
         KeyEvent.KEYCODE_F7 to "F7",
         KeyEvent.KEYCODE_F8 to "F8",
+        KeyEvent.KEYCODE_F9 to "F9",
+        KeyEvent.KEYCODE_F10 to "F10",
+        KeyEvent.KEYCODE_F11 to "F11",
         KeyEvent.KEYCODE_F12 to "F12",
         KeyEvent.KEYCODE_A to "A",
         KeyEvent.KEYCODE_B to "B",
@@ -221,6 +230,7 @@ object ShortcutRegistry {
         KeyEvent.KEYCODE_G to "G",
         KeyEvent.KEYCODE_H to "H",
         KeyEvent.KEYCODE_I to "I",
+        KeyEvent.KEYCODE_J to "J",
         KeyEvent.KEYCODE_K to "K",
         KeyEvent.KEYCODE_L to "L",
         KeyEvent.KEYCODE_M to "M",
@@ -243,7 +253,14 @@ object ShortcutRegistry {
         KeyEvent.KEYCODE_PERIOD to ".",
         KeyEvent.KEYCODE_0 to "0",
         KeyEvent.KEYCODE_1 to "1",
-        KeyEvent.KEYCODE_2 to "2"
+        KeyEvent.KEYCODE_2 to "2",
+        KeyEvent.KEYCODE_3 to "3",
+        KeyEvent.KEYCODE_4 to "4",
+        KeyEvent.KEYCODE_5 to "5",
+        KeyEvent.KEYCODE_6 to "6",
+        KeyEvent.KEYCODE_7 to "7",
+        KeyEvent.KEYCODE_8 to "8",
+        KeyEvent.KEYCODE_9 to "9"
     )
 
     fun keyCodeDisplayName(keyCode: Int): String {

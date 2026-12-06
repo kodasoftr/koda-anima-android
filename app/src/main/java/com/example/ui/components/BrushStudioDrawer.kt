@@ -1,19 +1,23 @@
 package com.example.ui.components
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -33,8 +37,12 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -49,6 +57,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -63,10 +72,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.model.BobCustomPreset
 import com.example.model.BrushDynamicParams
 import com.example.model.BrushPreset
 import com.example.model.KodanimaTheme
 import com.example.model.LocalAppStrings
+import com.example.model.ShortcutRegistry
+import com.example.model.TroinhaCustomPreset
 import com.example.ui.theme.NeonPink
 import kotlin.math.roundToInt
 
@@ -76,6 +88,7 @@ import kotlin.math.roundToInt
  * with the search loupe, tweaking full stroke/engine parameters, saving persistently,
  * or resetting any preset back to factory defaults.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BrushStudioDrawer(
     visible: Boolean,
@@ -88,8 +101,24 @@ fun BrushStudioDrawer(
     onResetBrushCustomization: (BrushPreset) -> BrushPreset,
     onRequestImportKrita: () -> Unit,
     onClose: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    currentPrimaryColor: Long = 0xFF00D2FFL,
+    onChangePrimaryColor: ((Long) -> Unit)? = null,
+    troinhaPresets: List<TroinhaCustomPreset> = emptyList(),
+    bobPresets: List<BobCustomPreset> = emptyList(),
+    onSaveTroinhaPreset: ((String, Float, Float, BrushDynamicParams, Int, Boolean, Boolean) -> Unit)? = null,
+    onDeleteTroinhaPreset: ((String) -> Unit)? = null,
+    onSelectTroinhaPreset: ((TroinhaCustomPreset) -> Unit)? = null,
+    onSaveBobPreset: ((String, Float, Float, BrushDynamicParams) -> Unit)? = null,
+    onDeleteBobPreset: ((String) -> Unit)? = null,
+    onSelectBobPreset: ((BobCustomPreset) -> Unit)? = null,
+    onRandomizeTroinha: ((BrushDynamicParams) -> BrushDynamicParams)? = null,
+    isMultiplayerActive: Boolean = false,
+    onShareBrushLan: (() -> Unit)? = null
 ) {
+    if (visible) {
+        BackHandler { onClose() }
+    }
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn() + slideInHorizontally(initialOffsetX = { -it / 2 }),
@@ -124,7 +153,7 @@ fun BrushStudioDrawer(
         var editSatJitter by remember(activePreset.id) { mutableFloatStateOf(activePreset.dynamicParams.satJitter) }
         var editValJitter by remember(activePreset.id) { mutableFloatStateOf(activePreset.dynamicParams.valJitter) }
         var editDualColorEnabled by remember(activePreset.id) { mutableStateOf(activePreset.dynamicParams.dualColorEnabled) }
-        var editSecondaryColor by remember(activePreset.id) { mutableStateOf(activePreset.dynamicParams.secondaryColor) }
+        var editSecondaryColor by remember(activePreset.id) { mutableLongStateOf(activePreset.dynamicParams.secondaryColor) }
         var editSecondaryColorMix by remember(activePreset.id) { mutableFloatStateOf(activePreset.dynamicParams.secondaryColorMix) }
         var editDualColorMode by remember(activePreset.id) { mutableStateOf(activePreset.dynamicParams.dualColorMode) }
         var editInnerDotsEnabled by remember(activePreset.id) { mutableStateOf(activePreset.dynamicParams.innerDotsEnabled) }
@@ -135,6 +164,27 @@ fun BrushStudioDrawer(
         var editSecondaryShapeKind by remember(activePreset.id) { mutableStateOf(activePreset.dynamicParams.secondaryShapeKind) }
         var editDualShapeScale by remember(activePreset.id) { mutableFloatStateOf(activePreset.dynamicParams.dualShapeScale) }
         var editDualShapeBlendMode by remember(activePreset.id) { mutableStateOf(activePreset.dynamicParams.dualShapeBlendMode) }
+
+        // 6 Custom Studio Brushes fields
+        var editCustomStyle by remember(activePreset.id) { mutableStateOf(activePreset.dynamicParams.customBrushStyle) }
+        var editBiteSize by remember(activePreset.id) { mutableFloatStateOf(activePreset.dynamicParams.biteSize) }
+        var editWcColorShift by remember(activePreset.id) { mutableFloatStateOf(activePreset.dynamicParams.watercolorColorShift) }
+        var editWcBlurBleed by remember(activePreset.id) { mutableFloatStateOf(activePreset.dynamicParams.watercolorBlurBleed) }
+        var editWcAutoDots by remember(activePreset.id) { mutableStateOf(activePreset.dynamicParams.watercolorAutoDots) }
+        var editWcShapeIndex by remember(activePreset.id) { mutableIntStateOf(activePreset.dynamicParams.watercolorShapeIndex) }
+        var editMultiColors by remember(activePreset.id) { mutableStateOf(activePreset.dynamicParams.multiColors) }
+        var editMultiColorMix by remember(activePreset.id) { mutableFloatStateOf(activePreset.dynamicParams.multiColorMix) }
+        var editTroinhaSeed by remember(activePreset.id) { mutableLongStateOf(activePreset.dynamicParams.troinhaDiceSeed) }
+        var editTroinhaMechs by remember(activePreset.id) { mutableStateOf(activePreset.dynamicParams.troinhaMixedMechanics) }
+        var editSceneryShapeIndex by remember(activePreset.id) { mutableIntStateOf(activePreset.dynamicParams.sceneryShapeIndex) }
+        var editSceneryBlur by remember(activePreset.id) { mutableFloatStateOf(activePreset.dynamicParams.sceneryBlur) }
+        var editSceneryParticles by remember(activePreset.id) { mutableFloatStateOf(activePreset.dynamicParams.sceneryParticles) }
+
+        // Preset naming & color wheel dialog target
+        var troinhaPresetName by remember(activePreset.id) { mutableStateOf("Meu Troinha ${troinhaPresets.size + 1}") }
+        var troinhaShortcutCode by remember(activePreset.id) { mutableIntStateOf(0) }
+        var bobPresetName by remember(activePreset.id) { mutableStateOf("Meu Cenário ${bobPresets.size + 1}") }
+        var activeColorWheelTarget by remember { mutableStateOf<String?>(null) }
 
         LaunchedEffect(activePreset) {
             editingPreset = activePreset
@@ -162,6 +212,19 @@ fun BrushStudioDrawer(
             editSecondaryShapeKind = activePreset.dynamicParams.secondaryShapeKind
             editDualShapeScale = activePreset.dynamicParams.dualShapeScale
             editDualShapeBlendMode = activePreset.dynamicParams.dualShapeBlendMode
+            editCustomStyle = activePreset.dynamicParams.customBrushStyle
+            editBiteSize = activePreset.dynamicParams.biteSize
+            editWcColorShift = activePreset.dynamicParams.watercolorColorShift
+            editWcBlurBleed = activePreset.dynamicParams.watercolorBlurBleed
+            editWcAutoDots = activePreset.dynamicParams.watercolorAutoDots
+            editWcShapeIndex = activePreset.dynamicParams.watercolorShapeIndex
+            editMultiColors = activePreset.dynamicParams.multiColors
+            editMultiColorMix = activePreset.dynamicParams.multiColorMix
+            editTroinhaSeed = activePreset.dynamicParams.troinhaDiceSeed
+            editTroinhaMechs = activePreset.dynamicParams.troinhaMixedMechanics
+            editSceneryShapeIndex = activePreset.dynamicParams.sceneryShapeIndex
+            editSceneryBlur = activePreset.dynamicParams.sceneryBlur
+            editSceneryParticles = activePreset.dynamicParams.sceneryParticles
         }
 
         val panelColor = Color(theme.panel)
@@ -198,7 +261,10 @@ fun BrushStudioDrawer(
             editHueJitter, editSatJitter, editValJitter,
             editDualColorEnabled, editSecondaryColor, editSecondaryColorMix, editDualColorMode,
             editInnerDotsEnabled, editInnerDotsDensity, editInnerDotsSize, editInnerDotsUseSecondary,
-            editDualShapeEnabled, editSecondaryShapeKind, editDualShapeScale, editDualShapeBlendMode
+            editDualShapeEnabled, editSecondaryShapeKind, editDualShapeScale, editDualShapeBlendMode,
+            editCustomStyle, editBiteSize, editWcColorShift, editWcBlurBleed, editWcAutoDots,
+            editWcShapeIndex, editMultiColors, editMultiColorMix, editTroinhaSeed, editTroinhaMechs,
+            editSceneryShapeIndex, editSceneryBlur, editSceneryParticles
         ) {
             editingPreset.copy(
                 defaultSize = editSize,
@@ -225,7 +291,20 @@ fun BrushStudioDrawer(
                     dualShapeEnabled = editDualShapeEnabled,
                     secondaryShapeKind = editSecondaryShapeKind,
                     dualShapeScale = editDualShapeScale,
-                    dualShapeBlendMode = editDualShapeBlendMode
+                    dualShapeBlendMode = editDualShapeBlendMode,
+                    customBrushStyle = editCustomStyle,
+                    biteSize = editBiteSize,
+                    watercolorColorShift = editWcColorShift,
+                    watercolorBlurBleed = editWcBlurBleed,
+                    watercolorAutoDots = editWcAutoDots,
+                    watercolorShapeIndex = editWcShapeIndex,
+                    multiColors = editMultiColors,
+                    multiColorMix = editMultiColorMix,
+                    troinhaDiceSeed = editTroinhaSeed,
+                    troinhaMixedMechanics = editTroinhaMechs,
+                    sceneryShapeIndex = editSceneryShapeIndex,
+                    sceneryBlur = editSceneryBlur,
+                    sceneryParticles = editSceneryParticles
                 )
             )
         }
@@ -268,18 +347,35 @@ fun BrushStudioDrawer(
                             color = textColor
                         )
                     }
-                    IconButton(
-                        onClick = onClose,
-                        modifier = Modifier
-                            .size(30.dp)
-                            .testTag("brush_studio_close_button")
-                    ) {
-                        Icon(
-                            Icons.Default.Close,
-                            contentDescription = "Fechar Estúdio de Pincéis",
-                            tint = textColor.copy(alpha = 0.85f),
-                            modifier = Modifier.size(16.dp)
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        if (isMultiplayerActive && onShareBrushLan != null) {
+                            IconButton(
+                                onClick = onShareBrushLan,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .testTag("brush_studio_share_lan_btn")
+                            ) {
+                                Icon(
+                                    Icons.Default.Share,
+                                    contentDescription = "Enviar Pincel no LAN",
+                                    tint = secondaryAccent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onClose,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .testTag("brush_studio_close_button")
+                        ) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Fechar Estúdio de Pincéis",
+                                tint = textColor.copy(alpha = 0.85f),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
 
@@ -512,6 +608,399 @@ fun BrushStudioDrawer(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+
+                    // --- Dedicated Custom Brush Studio Controls (Goiaba, Araçá, Troinha, Bob, Lorico, Trático) ---
+                    when (editCustomStyle) {
+                        "goiaba" -> {
+                            Surface(
+                                color = accentColor.copy(alpha = 0.10f),
+                                border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                            ) {
+                                Column(modifier = Modifier.padding(7.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Text("Goiaba • 2 Camadas & 2 Cores Independentes", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = accentColor)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 38.dp)
+                                                .clip(RoundedCornerShape(7.dp))
+                                                .background(bgColor.copy(alpha = 0.7f))
+                                                .border(0.8.dp, textColor.copy(alpha = 0.25f), RoundedCornerShape(7.dp))
+                                                .clickable { activeColorWheelTarget = "goiaba_primary" }
+                                                .padding(horizontal = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(16.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color(currentPrimaryColor))
+                                                    .border(1.dp, Color.White, CircleShape)
+                                            )
+                                            Text("Cima (Maior)", fontSize = 9.sp, color = textColor, maxLines = 1)
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 38.dp)
+                                                .clip(RoundedCornerShape(7.dp))
+                                                .background(bgColor.copy(alpha = 0.7f))
+                                                .border(0.8.dp, textColor.copy(alpha = 0.25f), RoundedCornerShape(7.dp))
+                                                .clickable { activeColorWheelTarget = "goiaba_secondary" }
+                                                .padding(horizontal = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(16.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color(editSecondaryColor))
+                                                    .border(1.dp, Color.White, CircleShape)
+                                            )
+                                            Text("Baixo (Menor)", fontSize = 9.sp, color = textColor, maxLines = 1)
+                                        }
+                                    }
+                                    BrushParamSlider("Tamanho da Mordida", "${(editBiteSize * 100).roundToInt()}%", editBiteSize, 0.18f..0.78f, accentColor, textColor) {
+                                        editBiteSize = it
+                                    }
+                                }
+                            }
+                        }
+                        "araca" -> {
+                            Surface(
+                                color = secondaryAccent.copy(alpha = 0.10f),
+                                border = BorderStroke(1.dp, secondaryAccent.copy(alpha = 0.45f)),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                            ) {
+                                Column(modifier = Modifier.padding(7.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("Araçá • Aquarela Temporal (3s pós-traço)", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = secondaryAccent)
+                                    BrushParamSlider("Transição de Cor (3s)", "${(editWcColorShift * 100).roundToInt()}%", editWcColorShift, 0f..1f, secondaryAccent, textColor) {
+                                        editWcColorShift = it
+                                    }
+                                    BrushParamSlider("Intensidade Borramento (Blur)", "${(editWcBlurBleed * 100).roundToInt()}%", editWcBlurBleed, 0f..1f, secondaryAccent, textColor) {
+                                        editWcBlurBleed = it
+                                    }
+                                    BrushFeatureToggleRow(
+                                        title = "Borramento automático com pontinhos",
+                                        enabled = editWcAutoDots,
+                                        accentColor = secondaryAccent,
+                                        textColor = textColor,
+                                        testTag = "araca_auto_dots_toggle"
+                                    ) { editWcAutoDots = !editWcAutoDots }
+                                    Text("8 Formatos de Aquarela Real:", fontSize = 9.sp, fontWeight = FontWeight.SemiBold, color = textColor.copy(alpha = 0.85f))
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        BrushPreset.ARACA_WATERCOLOR_SHAPES.forEachIndexed { idx, label ->
+                                            val sel = editWcShapeIndex == idx
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(if (sel) secondaryAccent.copy(alpha = 0.26f) else bgColor.copy(alpha = 0.7f))
+                                                    .border(0.8.dp, if (sel) secondaryAccent else textColor.copy(alpha = 0.22f), RoundedCornerShape(6.dp))
+                                                    .clickable { editWcShapeIndex = idx }
+                                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                                            ) {
+                                                Text(label, fontSize = 8.5.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium, color = if (sel) secondaryAccent else textColor)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        "troinha" -> {
+                            Surface(
+                                color = NeonPink.copy(alpha = 0.09f),
+                                border = BorderStroke(1.dp, NeonPink.copy(alpha = 0.45f)),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                            ) {
+                                Column(modifier = Modifier.padding(7.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Text("Troinha • 2 a 5 Cores + Dado + Até 10 Presets", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = NeonPink)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text("Cores:", fontSize = 9.sp, color = textColor.copy(alpha = 0.85f))
+                                        listOf(2, 3, 4, 5).forEach { count ->
+                                            val sel = editMultiColors.size == count
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(if (sel) NeonPink.copy(alpha = 0.28f) else bgColor.copy(alpha = 0.65f))
+                                                    .border(0.8.dp, if (sel) NeonPink else textColor.copy(alpha = 0.22f), RoundedCornerShape(6.dp))
+                                                    .clickable {
+                                                        val defaults = listOf(0xFFFF3366L, 0xFFFFD700L, 0xFF00E5FFL, 0xFF00E676L, 0xFF7C4DFFL)
+                                                        editMultiColors = List(count) { idx ->
+                                                            editMultiColors.getOrElse(idx) { defaults[idx % defaults.size] }
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                                            ) {
+                                                Text("$count", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = if (sel) NeonPink else textColor)
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("Roda:", fontSize = 9.sp, color = textColor.copy(alpha = 0.8f))
+                                        editMultiColors.forEachIndexed { idx, colLong ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(22.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color(colLong))
+                                                    .border(1.4.dp, Color.White.copy(alpha = 0.85f), CircleShape)
+                                                    .clickable { activeColorWheelTarget = "troinha_$idx" }
+                                            )
+                                        }
+                                    }
+                                    BrushParamSlider("Nível de Mistura", "${(editMultiColorMix * 100).roundToInt()}%", editMultiColorMix, 0f..1f, NeonPink, textColor) {
+                                        editMultiColorMix = it
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                val randomized = onRandomizeTroinha?.invoke(previewPreset.dynamicParams)
+                                                    ?: run {
+                                                        val seed = System.currentTimeMillis()
+                                                        val pool = listOf("lorico", "bristle", "chisel", "scatter", "dots")
+                                                        val a = pool[(seed % pool.size).toInt()]
+                                                        val b = pool[((seed / 7 + 1) % pool.size).toInt()]
+                                                        previewPreset.dynamicParams.copy(troinhaDiceSeed = seed, troinhaMixedMechanics = "$a+$b")
+                                                    }
+                                                editTroinhaSeed = randomized.troinhaDiceSeed
+                                                editTroinhaMechs = randomized.troinhaMixedMechanics
+                                                editSpacing = randomized.spacing
+                                                editHardness = randomized.hardness
+                                            },
+                                            modifier = Modifier.heightIn(min = 36.dp).testTag("troinha_dice_btn"),
+                                            border = BorderStroke(1.dp, NeonPink),
+                                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                        ) {
+                                            Icon(Icons.Default.Shuffle, contentDescription = null, tint = NeonPink, modifier = Modifier.size(14.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Dado Aleatório", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = NeonPink)
+                                        }
+                                        if (editTroinhaMechs.isNotBlank()) {
+                                            Text(
+                                                text = editTroinhaMechs.replace("+", " + "),
+                                                fontSize = 8.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = accentColor,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    }
+                                    // Save custom preset (max 10) + exclusive shortcut
+                                    if (onSaveTroinhaPreset != null) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            BasicTextField(
+                                                value = troinhaPresetName,
+                                                onValueChange = { troinhaPresetName = it },
+                                                singleLine = true,
+                                                textStyle = TextStyle(color = textColor, fontSize = 10.sp),
+                                                cursorBrush = SolidColor(NeonPink),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(bgColor.copy(alpha = 0.8f))
+                                                    .border(0.8.dp, textColor.copy(alpha = 0.25f), RoundedCornerShape(6.dp))
+                                                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                                            )
+                                            val quickKeys = listOf(0, android.view.KeyEvent.KEYCODE_F9, android.view.KeyEvent.KEYCODE_F10, android.view.KeyEvent.KEYCODE_F11, android.view.KeyEvent.KEYCODE_7, android.view.KeyEvent.KEYCODE_8, android.view.KeyEvent.KEYCODE_9)
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(bgColor.copy(alpha = 0.8f))
+                                                    .border(0.8.dp, accentColor.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                                                    .clickable {
+                                                        val curIdx = quickKeys.indexOf(troinhaShortcutCode)
+                                                        troinhaShortcutCode = quickKeys[(curIdx + 1) % quickKeys.size]
+                                                    }
+                                                    .padding(horizontal = 6.dp, vertical = 5.dp)
+                                            ) {
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                    Icon(Icons.Default.Keyboard, contentDescription = "Atalho", tint = accentColor, modifier = Modifier.size(11.dp))
+                                                    Text(
+                                                        if (troinhaShortcutCode == 0) "Tecla" else ShortcutRegistry.keyCodeDisplayName(troinhaShortcutCode),
+                                                        fontSize = 8.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = accentColor
+                                                    )
+                                                }
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(NeonPink.copy(alpha = 0.25f))
+                                                    .border(0.8.dp, NeonPink, RoundedCornerShape(6.dp))
+                                                    .clickable {
+                                                        onSaveTroinhaPreset(troinhaPresetName, editSize, editOpacity, previewPreset.dynamicParams, troinhaShortcutCode, false, false)
+                                                    }
+                                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                                            ) {
+                                                Text("Salvar (${troinhaPresets.size}/10)", fontSize = 8.5.sp, fontWeight = FontWeight.Bold, color = NeonPink)
+                                            }
+                                        }
+                                        troinhaPresets.forEach { tp ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(bgColor.copy(alpha = 0.65f))
+                                                    .border(0.6.dp, textColor.copy(alpha = 0.16f), RoundedCornerShape(6.dp))
+                                                    .clickable { onSelectTroinhaPreset?.invoke(tp) }
+                                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(tp.name, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, color = textColor, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(tp.formatShortcut(), fontSize = 8.sp, color = accentColor, modifier = Modifier.padding(horizontal = 4.dp))
+                                                if (onDeleteTroinhaPreset != null) {
+                                                    Icon(
+                                                        Icons.Default.DeleteOutline,
+                                                        contentDescription = "Remover Troinha",
+                                                        tint = NeonPink,
+                                                        modifier = Modifier.size(16.dp).clickable { onDeleteTroinhaPreset(tp.id) }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        "bob" -> {
+                            Surface(
+                                color = accentColor.copy(alpha = 0.10f),
+                                border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                            ) {
+                                Column(modifier = Modifier.padding(7.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("Bob • 10 Formatos de Cenário (Até 10 Presets)", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = accentColor)
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        BrushPreset.BOB_SCENERY_SHAPES.forEachIndexed { idx, label ->
+                                            val sel = editSceneryShapeIndex == idx
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(if (sel) accentColor.copy(alpha = 0.26f) else bgColor.copy(alpha = 0.7f))
+                                                    .border(0.8.dp, if (sel) accentColor else textColor.copy(alpha = 0.22f), RoundedCornerShape(6.dp))
+                                                    .clickable { editSceneryShapeIndex = idx }
+                                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                                            ) {
+                                                Text(label, fontSize = 8.5.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium, color = if (sel) accentColor else textColor)
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().clickable { activeColorWheelTarget = "bob_secondary" }.padding(vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.size(18.dp).clip(CircleShape).background(Color(editSecondaryColor)).border(1.dp, Color.White, CircleShape)
+                                        )
+                                        Text("Cor Secundária de Cenário / Partículas", fontSize = 9.sp, color = textColor)
+                                    }
+                                    BrushParamSlider("Mistura (Mix)", "${(editMultiColorMix * 100).roundToInt()}%", editMultiColorMix, 0f..1f, accentColor, textColor) {
+                                        editMultiColorMix = it
+                                    }
+                                    BrushParamSlider("Desfoque (Blur)", "${(editSceneryBlur * 100).roundToInt()}%", editSceneryBlur, 0f..1f, accentColor, textColor) {
+                                        editSceneryBlur = it
+                                    }
+                                    BrushParamSlider("Partículas Granulares", "${(editSceneryParticles * 100).roundToInt()}%", editSceneryParticles, 0f..1f, accentColor, textColor) {
+                                        editSceneryParticles = it
+                                    }
+                                    if (onSaveBobPreset != null) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            BasicTextField(
+                                                value = bobPresetName,
+                                                onValueChange = { bobPresetName = it },
+                                                singleLine = true,
+                                                textStyle = TextStyle(color = textColor, fontSize = 10.sp),
+                                                cursorBrush = SolidColor(accentColor),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(bgColor.copy(alpha = 0.8f))
+                                                    .border(0.8.dp, textColor.copy(alpha = 0.25f), RoundedCornerShape(6.dp))
+                                                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(accentColor.copy(alpha = 0.25f))
+                                                    .border(0.8.dp, accentColor, RoundedCornerShape(6.dp))
+                                                    .clickable { onSaveBobPreset(bobPresetName, editSize, editOpacity, previewPreset.dynamicParams) }
+                                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                                            ) {
+                                                Text("Salvar (${bobPresets.size}/10)", fontSize = 8.5.sp, fontWeight = FontWeight.Bold, color = accentColor)
+                                            }
+                                        }
+                                        bobPresets.forEach { bp ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(bgColor.copy(alpha = 0.65f))
+                                                    .border(0.6.dp, textColor.copy(alpha = 0.16f), RoundedCornerShape(6.dp))
+                                                    .clickable { onSelectBobPreset?.invoke(bp) }
+                                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(bp.name, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, color = textColor, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                if (onDeleteBobPreset != null) {
+                                                    Icon(
+                                                        Icons.Default.DeleteOutline,
+                                                        contentDescription = "Lixeira Excluir Bob",
+                                                        tint = NeonPink,
+                                                        modifier = Modifier.size(17.dp).clickable { onDeleteBobPreset(bp.id) }.testTag("bob_delete_${bp.id}")
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     BrushParamSlider("Tamanho", "${editSize.roundToInt()} px", editSize, 1f..80f, accentColor, textColor) {
                         editSize = it
                     }
@@ -752,10 +1241,23 @@ fun BrushStudioDrawer(
                             editSecondaryShapeKind = restored.dynamicParams.secondaryShapeKind
                             editDualShapeScale = restored.dynamicParams.dualShapeScale
                             editDualShapeBlendMode = restored.dynamicParams.dualShapeBlendMode
+                            editCustomStyle = restored.dynamicParams.customBrushStyle
+                            editBiteSize = restored.dynamicParams.biteSize
+                            editWcColorShift = restored.dynamicParams.watercolorColorShift
+                            editWcBlurBleed = restored.dynamicParams.watercolorBlurBleed
+                            editWcAutoDots = restored.dynamicParams.watercolorAutoDots
+                            editWcShapeIndex = restored.dynamicParams.watercolorShapeIndex
+                            editMultiColors = restored.dynamicParams.multiColors
+                            editMultiColorMix = restored.dynamicParams.multiColorMix
+                            editTroinhaSeed = restored.dynamicParams.troinhaDiceSeed
+                            editTroinhaMechs = restored.dynamicParams.troinhaMixedMechanics
+                            editSceneryShapeIndex = restored.dynamicParams.sceneryShapeIndex
+                            editSceneryBlur = restored.dynamicParams.sceneryBlur
+                            editSceneryParticles = restored.dynamicParams.sceneryParticles
                         },
                         modifier = Modifier
                             .weight(1f)
-                            .height(38.dp)
+                            .heightIn(min = 42.dp)
                             .testTag("brush_studio_reset_button"),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = NeonPink),
                         border = androidx.compose.foundation.BorderStroke(1.dp, NeonPink.copy(alpha = 0.7f)),
@@ -790,13 +1292,26 @@ fun BrushStudioDrawer(
                                 dualShapeEnabled = editDualShapeEnabled,
                                 secondaryShapeKind = editSecondaryShapeKind,
                                 dualShapeScale = editDualShapeScale,
-                                dualShapeBlendMode = editDualShapeBlendMode
+                                dualShapeBlendMode = editDualShapeBlendMode,
+                                customBrushStyle = editCustomStyle,
+                                biteSize = editBiteSize,
+                                watercolorColorShift = editWcColorShift,
+                                watercolorBlurBleed = editWcBlurBleed,
+                                watercolorAutoDots = editWcAutoDots,
+                                watercolorShapeIndex = editWcShapeIndex,
+                                multiColors = editMultiColors,
+                                multiColorMix = editMultiColorMix,
+                                troinhaDiceSeed = editTroinhaSeed,
+                                troinhaMixedMechanics = editTroinhaMechs,
+                                sceneryShapeIndex = editSceneryShapeIndex,
+                                sceneryBlur = editSceneryBlur,
+                                sceneryParticles = editSceneryParticles
                             )
                             onSaveBrushCustomization(editingPreset, editSize, editOpacity, savedParams)
                         },
                         modifier = Modifier
                             .weight(1f)
-                            .height(38.dp)
+                            .heightIn(min = 42.dp)
                             .testTag("brush_studio_save_button"),
                         colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = onAccentColor),
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)
@@ -807,6 +1322,36 @@ fun BrushStudioDrawer(
                     }
                 }
             }
+        }
+
+        // Color Wheel picker modal for Goiaba / Troinha / Bob colors
+        val wheelTarget = activeColorWheelTarget
+        if (wheelTarget != null) {
+            val initCol = when {
+                wheelTarget == "goiaba_primary" -> currentPrimaryColor
+                wheelTarget == "goiaba_secondary" || wheelTarget == "bob_secondary" -> editSecondaryColor
+                wheelTarget.startsWith("troinha_") -> {
+                    val idx = wheelTarget.removePrefix("troinha_").toIntOrNull() ?: 0
+                    editMultiColors.getOrElse(idx) { 0xFFFF3366L }
+                }
+                else -> editSecondaryColor
+            }
+            ColorPickerDialog(
+                initialColor = initCol,
+                recentColors = editMultiColors,
+                onColorSelected = { chosen ->
+                    when {
+                        wheelTarget == "goiaba_primary" -> onChangePrimaryColor?.invoke(chosen)
+                        wheelTarget == "goiaba_secondary" || wheelTarget == "bob_secondary" -> editSecondaryColor = chosen
+                        wheelTarget.startsWith("troinha_") -> {
+                            val idx = wheelTarget.removePrefix("troinha_").toIntOrNull() ?: 0
+                            editMultiColors = editMultiColors.mapIndexed { i, c -> if (i == idx) chosen else c }
+                        }
+                    }
+                    activeColorWheelTarget = null
+                },
+                onDismiss = { activeColorWheelTarget = null }
+            )
         }
     }
 }

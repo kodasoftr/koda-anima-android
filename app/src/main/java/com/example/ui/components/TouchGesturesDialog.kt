@@ -149,14 +149,17 @@ fun TouchGesturesDialog(
                                 color = colorScheme.onSurface
                             )
                             Text(
-                                text = "Funciona no Modo Mobile e Modo PC • 2, 3 e 4 dedos",
+                                text = "Modo Mobile & PC • Zona morta calibrada (76dp para arraste, 42dp para toque)",
                                 fontSize = 11.sp,
                                 color = colorScheme.onSurfaceVariant
                             )
                         }
                     }
 
-                    IconButton(onClick = onDismiss) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(48.dp)
+                    ) {
                         Icon(Icons.Default.Close, contentDescription = "Fechar", tint = colorScheme.onSurface)
                     }
                 }

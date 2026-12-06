@@ -3,6 +3,7 @@ package com.example.ui.components
 import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.LruCache
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -11,6 +12,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,10 +25,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -38,6 +40,7 @@ import androidx.compose.material.icons.filled.CropSquare
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.HorizontalRule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
@@ -62,6 +66,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
@@ -125,10 +130,86 @@ fun KritaBrushStrokeWaveformPreview(
             val midY = h * 0.52f
             val amp = h * 0.28f
 
+            val customStyle = preset.dynamicParams.customBrushStyle.trim().lowercase()
             val engine = preset.engineKind
             val steps = 28
 
-            when (engine) {
+            when (customStyle) {
+                "lorico" -> {
+                    for (i in 0..14 step 2) {
+                        val t = i.toFloat() / 14f
+                        val x = padX + spanW * t
+                        val y = midY - sin(t * Math.PI * 2.0).toFloat() * amp
+                        rotate(degrees = (i * 11 - 22).toFloat(), pivot = Offset(x, y)) {
+                            drawRect(
+                                color = strokeColor.copy(alpha = 0.78f),
+                                topLeft = Offset(x - 4.2f, y - 2.6f),
+                                size = Size(8.4f, 5.2f)
+                            )
+                        }
+                        drawCircle(Color.White.copy(alpha = 0.65f), radius = 1.1f, center = Offset(x + 1.5f, y - 1.2f))
+                    }
+                }
+                "tratico" -> {
+                    var prev = Offset(padX, midY)
+                    for (i in 1..steps) {
+                        val t = i.toFloat() / steps
+                        val x = padX + spanW * t
+                        val y = midY - sin(t * Math.PI * 2.0).toFloat() * amp
+                        val taper = sin(t * Math.PI).toFloat().coerceIn(0.15f, 1.0f)
+                        val cur = Offset(x, y)
+                        drawLine(strokeColor, prev, cur, strokeWidth = 6.4f * taper * taper, cap = StrokeCap.Round)
+                        prev = cur
+                    }
+                }
+                "goiaba" -> {
+                    val secCol = Color(preset.dynamicParams.secondaryColor)
+                    for (i in 0..10 step 2) {
+                        val t = i.toFloat() / 10f
+                        val x = padX + spanW * t
+                        val y = midY - sin(t * Math.PI * 2.0).toFloat() * amp
+                        drawCircle(secCol.copy(alpha = 0.85f), radius = 4.6f, center = Offset(x, y + 1.8f))
+                        drawCircle(strokeColor.copy(alpha = 0.92f), radius = 4.6f, center = Offset(x, y - 1.6f))
+                        drawCircle(Color.Black.copy(alpha = 0.25f), radius = 1.9f, center = Offset(x + 2.4f, y - 2.6f))
+                    }
+                }
+                "araca" -> {
+                    for (i in 0..16 step 2) {
+                        val t = i.toFloat() / 16f
+                        val x = padX + spanW * t
+                        val y = midY - sin(t * Math.PI * 2.0).toFloat() * amp
+                        drawCircle(strokeColor.copy(alpha = 0.16f), radius = h * 0.36f, center = Offset(x, y))
+                        drawCircle(strokeColor.copy(alpha = 0.34f), radius = h * 0.20f, center = Offset(x, y))
+                        if (preset.dynamicParams.watercolorAutoDots && i % 4 == 0) {
+                            drawCircle(strokeColor.copy(alpha = 0.72f), radius = 1.3f, center = Offset(x + 3.2f, y + 4.0f))
+                        }
+                    }
+                }
+                "troinha" -> {
+                    val palette = preset.dynamicParams.multiColors.ifEmpty { listOf(0xFFFF3366L, 0xFFFFD700L, 0xFF00E5FFL) }
+                    var prev = Offset(padX, midY)
+                    for (i in 1..steps) {
+                        val t = i.toFloat() / steps
+                        val x = padX + spanW * t
+                        val y = midY - sin(t * Math.PI * 2.0).toFloat() * amp
+                        val cur = Offset(x, y)
+                        val c = Color(palette[(i * palette.size / steps).coerceIn(0, palette.lastIndex)])
+                        drawLine(c, prev, cur, strokeWidth = 4.8f, cap = StrokeCap.Round)
+                        prev = cur
+                    }
+                }
+                "bob" -> {
+                    val secCol = Color(preset.dynamicParams.secondaryColor)
+                    for (i in 0..12 step 2) {
+                        val t = i.toFloat() / 12f
+                        val x = padX + spanW * t
+                        val y = midY - sin(t * Math.PI * 2.0).toFloat() * amp
+                        drawCircle(secCol.copy(alpha = 0.72f), radius = 4.4f, center = Offset(x - 1.5f, y + 1.2f))
+                        drawCircle(strokeColor.copy(alpha = 0.88f), radius = 3.6f, center = Offset(x + 1.5f, y - 1.4f))
+                        drawCircle(Color.White.copy(alpha = 0.65f), radius = 1.1f, center = Offset(x + 3.8f, y - 3.6f))
+                    }
+                }
+                else -> when (engine) {
                 KritaBrushEngineKind.AIRBRUSH_SOFT -> {
                     for (i in 0..steps) {
                         val t = i.toFloat() / steps
@@ -215,6 +296,7 @@ fun KritaBrushStrokeWaveformPreview(
                     )
                 }
             }
+            }
         }
     }
 }
@@ -242,10 +324,15 @@ fun ProcreateBrushPickerSheet(
     selectedTool: ToolType = ToolType.BRUSH,
     onSelectTool: ((ToolType) -> Unit)? = null,
     nativeBrushes: List<BrushPreset> = BrushPreset.ALL_NATIVE_PRESETS,
+    isMultiplayerActive: Boolean = false,
+    onShareActiveBrushLan: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    if (visible) {
+        BackHandler { onDismiss() }
+    }
     val strings = LocalAppStrings.current
-    // 0 = Native (14), 1 = Imported (.kpp), 2 = Bundles (.bundle)
+    // 0 = Native (20), 1 = Imported (.kpp), 2 = Bundles (.bundle)
     var activeTab by remember { mutableIntStateOf(0) }
     var isSearchActive by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -292,8 +379,9 @@ fun ProcreateBrushPickerSheet(
 
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .heightIn(max = 500.dp)
+                .fillMaxWidth(0.94f)
+                .widthIn(max = 580.dp)
+                .heightIn(max = 520.dp)
                 .border(1.5.dp, accentColor.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
                 .testTag("procreate_brush_picker"),
             color = panelColor.copy(alpha = 0.97f),
@@ -332,7 +420,8 @@ fun ProcreateBrushPickerSheet(
                             if (!isSearchActive) searchQuery = ""
                         },
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(48.dp)
+                            .focusable()
                             .testTag("mobile_brush_search_toggle")
                     ) {
                         Icon(
@@ -342,7 +431,7 @@ fun ProcreateBrushPickerSheet(
                             modifier = Modifier.size(18.dp)
                         )
                     }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(34.dp)) {
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp).focusable()) {
                         Icon(Icons.Default.Close, contentDescription = "Fechar Pincéis", tint = textColor.copy(alpha = 0.7f), modifier = Modifier.size(18.dp))
                     }
                 }
@@ -500,10 +589,10 @@ fun ProcreateBrushPickerSheet(
                         }
                     }
 
-                    // 3-Wheels quick cycle between Native (14), .kpp, and .bundle
+                    // 3-Wheels quick cycle between Native (20), .kpp, and .bundle
                     Surface(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(48.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .border(
                                 1.2.dp,
@@ -511,6 +600,7 @@ fun ProcreateBrushPickerSheet(
                                 RoundedCornerShape(10.dp)
                             )
                             .clickable { activeTab = (activeTab + 1) % 3 }
+                            .focusable()
                             .testTag("mobile_three_wheels_brush_switch"),
                         color = if (activeTab != 0) NeonPink.copy(alpha = 0.22f) else bgColor.copy(alpha = 0.7f)
                     ) {
@@ -520,6 +610,28 @@ fun ProcreateBrushPickerSheet(
                                 accentColor = if (activeTab != 0) NeonPink else accentColor,
                                 size = 18.dp
                             )
+                        }
+                    }
+
+                    if (isMultiplayerActive && onShareActiveBrushLan != null) {
+                        Surface(
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(1.dp, secondaryAccent.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                                .clickable { onShareActiveBrushLan() }
+                                .focusable()
+                                .testTag("mobile_share_brush_lan_btn"),
+                            color = secondaryAccent.copy(alpha = 0.14f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Default.Share, contentDescription = "Enviar Pincel LAN", tint = secondaryAccent, modifier = Modifier.size(14.dp))
+                                Text("Enviar LAN", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = secondaryAccent)
+                            }
                         }
                     }
                 }
@@ -690,13 +802,13 @@ fun ProcreateBrushPickerSheet(
                                 if (preset.isImportedKrita) {
                                     IconButton(
                                         onClick = { onDeleteImportedBrush(preset.id) },
-                                        modifier = Modifier.size(30.dp)
+                                        modifier = Modifier.size(48.dp)
                                     ) {
                                         Icon(
                                             Icons.Default.DeleteOutline,
                                             contentDescription = "Remover Brush",
                                             tint = NeonPink,
-                                            modifier = Modifier.size(16.dp)
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 }

@@ -2423,6 +2423,546 @@ object KodanimaGraphicsEngine {
         return (nr shl 16) or (ng shl 8) or nb
     }
 
+    private fun computeShiftedWatercolorRgb(baseRgb: Int, progress: Float, shiftStrength: Float, dabIdx: Int): Int {
+        if (shiftStrength <= 0.005f) return baseRgb
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(0xFF000000.toInt() or baseRgb, hsv)
+        val wave = sin(progress * Math.PI * 2.0 + dabIdx * 0.35).toFloat()
+        hsv[0] = (hsv[0] + shiftStrength * 44f * (0.5f + 0.5f * wave) + 360f) % 360f
+        hsv[1] = (hsv[1] + shiftStrength * 0.14f * wave).coerceIn(0.08f, 1.0f)
+        hsv[2] = (hsv[2] - shiftStrength * 0.08f * (1f - wave) * 0.5f).coerceIn(0.12f, 1.0f)
+        return android.graphics.Color.HSVToColor(hsv) and 0x00FFFFFF
+    }
+
+    private fun interpolateMultiColorRgb(colors: List<Long>, primaryRgb: Int, t: Float, mixStrength: Float): Int {
+        if (colors.isEmpty()) return primaryRgb
+        if (colors.size == 1) return lerpRgb(primaryRgb, colors[0].toInt() and 0x00FFFFFF, mixStrength)
+        val clampedT = t.coerceIn(0f, 0.9999f)
+        val scaled = clampedT * (colors.size - 1)
+        val idx0 = scaled.toInt().coerceIn(0, colors.lastIndex)
+        val idx1 = (idx0 + 1).coerceIn(0, colors.lastIndex)
+        val frac = (scaled - idx0).coerceIn(0f, 1f)
+        val blended = lerpRgb(colors[idx0].toInt() and 0x00FFFFFF, colors[idx1].toInt() and 0x00FFFFFF, frac)
+        return lerpRgb(primaryRgb, blended, mixStrength.coerceIn(0.15f, 1.0f))
+    }
+
+    private fun drawCustomStudioBrushStroke(
+        canvas: Canvas,
+        points: List<StrokePoint>,
+        baseWidth: Float,
+        strokeColor: Int,
+        params: BrushDynamicParams,
+        colorFilterOverride: ColorFilter?,
+        scratch: StrokeScratch,
+        densityMultiplier: Float
+    ) {
+        val rawStrokeAlpha = (strokeColor ushr 24) and 0xFF
+        if (rawStrokeAlpha <= 0 || params.flow <= 0.002f) return
+        val effectiveOrigAlpha = (rawStrokeAlpha * params.flow).roundToInt().coerceIn(1, 255)
+        val primaryRgb = strokeColor and 0x00FFFFFF
+        val secRgb = params.secondaryColor.toInt() and 0x00FFFFFF
+        val style = params.customBrushStyle.lowercase(java.util.Locale.ROOT)
+        val spacingRatio = params.spacing.coerceIn(0.04f, 0.85f)
+        val minStep = max(1.1f, baseWidth * spacingRatio * 0.45f)
+
+        fun emitDab(
+            cx: Float,
+            cy: Float,
+            pressure: Float,
+            tiltX: Float,
+            orientRad: Float,
+            segDirDeg: Float,
+            velocityNorm: Float,
+            progress: Float,
+            dabIdx: Int
+        ) {
+            val baseDia = max(1.6f, baseWidth * pressure.coerceIn(0.15f, 1.25f))
+            val halfR = baseDia * 0.5f
+            when (style) {
+                "lorico" -> {
+                    val rw = halfR * 1.18f
+                    val rh = max(1.2f, halfR * 0.72f)
+                    canvas.save()
+                    canvas.translate(cx, cy)
+                    canvas.rotate(segDirDeg + params.angleDeg)
+                    try {
+                        val p = scratch.path
+                        p.reset()
+                        val sides = 8
+                        for (s in 0 until sides) {
+                            val edgeNoise = 0.84f + 0.30f * fastHashNoise(cx, cy, dabIdx * 13 + s)
+                            val (vx, vy) = when (s) {
+                                0 -> -rw * edgeNoise to -rh
+                                1 -> 0f to -rh * (0.86f + 0.28f * fastHashNoise(cy, cx, dabIdx * 7 + 1))
+                                2 -> rw * edgeNoise to -rh
+                                3 -> rw * (0.86f + 0.28f * fastHashNoise(cx, cy, dabIdx * 11 + 3)) to 0f
+                                4 -> rw * edgeNoise to rh
+                                5 -> 0f to rh * (0.86f + 0.28f * fastHashNoise(cy, cx, dabIdx * 17 + 5))
+                                6 -> -rw * edgeNoise to rh
+                                else -> -rw * (0.86f + 0.28f * fastHashNoise(cx, cy, dabIdx * 19 + 7)) to 0f
+                            }
+                            if (s == 0) p.moveTo(vx, vy) else p.lineTo(vx, vy)
+                        }
+                        p.close()
+                        val fillPaint = scratch.fillPaint.apply {
+                            color = (effectiveOrigAlpha shl 24) or primaryRgb
+                            colorFilter = colorFilterOverride
+                            xfermode = null
+                        }
+                        canvas.drawPath(p, fillPaint)
+                        // Stipple dots inside & around irregular edges
+                        val dotRgb = computeContrastDotRgb(primaryRgb)
+                        val dotCount = (6 * densityMultiplier).toInt().coerceIn(3, 10)
+                        val dotPaint = scratch.fillPaint.apply {
+                            color = ((effectiveOrigAlpha * 0.85f).toInt().coerceIn(10, 255) shl 24) or dotRgb
+                            colorFilter = colorFilterOverride
+                        }
+                        val dotRad = max(0.8f, halfR * 0.12f)
+                        for (d in 0 until dotCount) {
+                            val dx = (fastHashNoise(cx, cy, dabIdx * 23 + d * 3) - 0.5f) * rw * 1.9f
+                            val dy = (fastHashNoise(cy, cx, dabIdx * 31 + d * 5) - 0.5f) * rh * 1.9f
+                            canvas.drawCircle(dx, dy, dotRad, dotPaint)
+                        }
+                    } finally {
+                        canvas.restore()
+                    }
+                }
+                "tratico" -> {
+                    val tiltMag = abs(tiltX).coerceIn(0f, 1.0f)
+                    val speedThin = (1.0f - 0.36f * velocityNorm.coerceIn(0f, 1f)).coerceIn(0.55f, 1.15f)
+                    val taper = (1.0f - params.taperStrength * 0.45f * abs(progress * 2f - 1f)).coerceIn(0.32f, 1.0f)
+                    val rx = max(1.0f, halfR * speedThin * taper * (1f + tiltMag * 0.45f))
+                    val ry = max(0.75f, rx * (0.82f - 0.48f * tiltMag).coerceIn(0.24f, 0.92f))
+                    val orientDeg = if (abs(orientRad) > 0.02f) {
+                        Math.toDegrees(orientRad.toDouble()).toFloat()
+                    } else segDirDeg
+                    canvas.save()
+                    canvas.translate(cx, cy)
+                    canvas.rotate(orientDeg + params.angleDeg)
+                    try {
+                        val fillPaint = scratch.fillPaint.apply {
+                            color = (effectiveOrigAlpha shl 24) or primaryRgb
+                            colorFilter = colorFilterOverride
+                            xfermode = null
+                        }
+                        scratch.rectF.set(-rx, -ry, rx, ry)
+                        canvas.drawOval(scratch.rectF, fillPaint)
+                    } finally {
+                        canvas.restore()
+                    }
+                }
+                "goiaba" -> {
+                    // 2 simultaneous round layers: bottom = smaller bite + secondary color, top = larger bite + primary color
+                    val biteNorm = params.biteSize.coerceIn(0.18f, 0.78f)
+                    canvas.save()
+                    canvas.translate(cx, cy)
+                    canvas.rotate(segDirDeg + params.angleDeg)
+                    try {
+                        // Layer Bottom (smaller bite, secondary color)
+                        val botR = halfR * 1.08f
+                        val botSave = canvas.saveLayer(-botR * 1.2f, -botR * 1.2f, botR * 1.2f, botR * 1.2f, null)
+                        try {
+                            val botPaint = scratch.fillPaint.apply {
+                                color = ((effectiveOrigAlpha * 0.92f).toInt().coerceIn(8, 255) shl 24) or secRgb
+                                colorFilter = colorFilterOverride
+                                xfermode = null
+                            }
+                            canvas.drawCircle(0f, 0f, botR, botPaint)
+                            val cutPaint = scratch.fillPaint.apply {
+                                color = 0xFF000000.toInt()
+                                colorFilter = null
+                                xfermode = CLEAR_XFERMODE
+                            }
+                            canvas.drawCircle(-botR * 0.62f, botR * 0.35f, botR * biteNorm * 0.56f, cutPaint)
+                            cutPaint.xfermode = null
+                        } finally {
+                            canvas.restoreToCount(botSave)
+                        }
+
+                        // Layer Top (larger bite, primary color)
+                        val topR = halfR * 0.94f
+                        val topSave = canvas.saveLayer(-topR * 1.2f, -topR * 1.2f, topR * 1.2f, topR * 1.2f, null)
+                        try {
+                            val topPaint = scratch.fillPaint.apply {
+                                color = (effectiveOrigAlpha shl 24) or primaryRgb
+                                colorFilter = colorFilterOverride
+                                xfermode = null
+                            }
+                            canvas.drawCircle(0f, 0f, topR, topPaint)
+                            val cutPaint = scratch.fillPaint.apply {
+                                color = 0xFF000000.toInt()
+                                colorFilter = null
+                                xfermode = CLEAR_XFERMODE
+                            }
+                            canvas.drawCircle(topR * 0.54f, -topR * 0.28f, topR * biteNorm * 0.92f, cutPaint)
+                            cutPaint.xfermode = null
+                        } finally {
+                            canvas.restoreToCount(topSave)
+                        }
+                    } finally {
+                        canvas.restore()
+                    }
+                }
+                "araca" -> {
+                    val wcShape = params.watercolorShapeIndex.coerceIn(0, 7)
+                    val settled = params.watercolorSettled
+                    val activeRgb = if (settled) {
+                        computeShiftedWatercolorRgb(primaryRgb, progress, params.watercolorColorShift, dabIdx)
+                    } else primaryRgb
+                    val bleedExpand = if (settled) (1f + params.watercolorBlurBleed * 0.58f) else 1.0f
+                    val drawAlpha = if (settled) {
+                        (effectiveOrigAlpha * (0.72f - params.watercolorBlurBleed * 0.22f)).toInt().coerceIn(8, 255)
+                    } else effectiveOrigAlpha
+
+                    canvas.save()
+                    canvas.translate(cx, cy)
+                    canvas.rotate(segDirDeg + params.angleDeg)
+                    try {
+                        if (settled) {
+                            val haloMask = resolveSoftMaskBitmap(0.18f)
+                            val haloPaint = scratch.layerAlphaPaint
+                            haloPaint.alpha = (drawAlpha * 0.45f).toInt().coerceIn(6, 200)
+                            haloPaint.colorFilter = colorFilterOverride ?: resolveTintFilter(activeRgb)
+                            haloPaint.xfermode = null
+                            val hr = halfR * bleedExpand * 1.25f
+                            scratch.rectF.set(-hr, -hr, hr, hr)
+                            canvas.drawBitmap(haloMask, null, scratch.rectF, haloPaint)
+                            haloPaint.colorFilter = null
+                        }
+                        val tipMask = resolveSoftMaskBitmap(if (settled) 0.22f else 0.46f)
+                        val tipPaint = scratch.layerAlphaPaint
+                        tipPaint.alpha = drawAlpha
+                        tipPaint.colorFilter = colorFilterOverride ?: resolveTintFilter(activeRgb)
+                        tipPaint.xfermode = null
+                        when (wcShape) {
+                            0 -> { // Mop Redondo
+                                val r = halfR * bleedExpand
+                                scratch.rectF.set(-r, -r, r, r)
+                                canvas.drawBitmap(tipMask, null, scratch.rectF, tipPaint)
+                            }
+                            1 -> { // Lavagem Chata
+                                val rw = halfR * 1.28f * bleedExpand
+                                val rh = halfR * 0.48f * bleedExpand
+                                scratch.rectF.set(-rw, -rh, rw, rh)
+                                canvas.drawBitmap(tipMask, null, scratch.rectF, tipPaint)
+                            }
+                            2 -> { // Língua de Gato
+                                val rw = halfR * 1.15f * bleedExpand
+                                val rh = halfR * 0.68f * bleedExpand
+                                scratch.rectF.set(-rw, -rh, rw, rh)
+                                canvas.drawBitmap(tipMask, null, scratch.rectF, tipPaint)
+                            }
+                            3 -> { // Leque (Fan)
+                                for (f in -2..2) {
+                                    val ang = f * 18f
+                                    canvas.save()
+                                    canvas.rotate(ang)
+                                    val r = halfR * 0.62f * bleedExpand
+                                    scratch.rectF.set(-r * 0.45f, -r * 1.25f, r * 0.45f, 0f)
+                                    canvas.drawBitmap(tipMask, null, scratch.rectF, tipPaint)
+                                    canvas.restore()
+                                }
+                            }
+                            4 -> { // Rigger Fino
+                                val r = halfR * 0.36f * bleedExpand
+                                scratch.rectF.set(-r, -r, r, r)
+                                canvas.drawBitmap(tipMask, null, scratch.rectF, tipPaint)
+                            }
+                            5 -> { // Esponja Natural
+                                for (s in 0..4) {
+                                    val ox = (fastHashNoise(cx, cy, dabIdx * 7 + s) - 0.5f) * halfR * 1.3f
+                                    val oy = (fastHashNoise(cy, cx, dabIdx * 11 + s) - 0.5f) * halfR * 1.3f
+                                    val sr = halfR * 0.42f * bleedExpand
+                                    scratch.rectF.set(ox - sr, oy - sr, ox + sr, oy + sr)
+                                    canvas.drawBitmap(tipMask, null, scratch.rectF, tipPaint)
+                                }
+                            }
+                            6 -> { // Pena Larga
+                                val rw = halfR * 1.35f * bleedExpand
+                                val rh = halfR * 0.38f * bleedExpand
+                                canvas.rotate(24f)
+                                scratch.rectF.set(-rw, -rh, rw, rh)
+                                canvas.drawBitmap(tipMask, null, scratch.rectF, tipPaint)
+                            }
+                            else -> { // 7: Ponta Dupla
+                                val subR = halfR * 0.58f * bleedExpand
+                                scratch.rectF.set(-subR, -halfR * 0.85f, subR, -halfR * 0.85f + subR * 2f)
+                                canvas.drawBitmap(tipMask, null, scratch.rectF, tipPaint)
+                                scratch.rectF.set(-subR, halfR * 0.85f - subR * 2f, subR, halfR * 0.85f)
+                                canvas.drawBitmap(tipMask, null, scratch.rectF, tipPaint)
+                            }
+                        }
+                        tipPaint.colorFilter = null
+
+                        if (settled && params.watercolorAutoDots) {
+                            val dotRgb = computeShiftedWatercolorRgb(activeRgb, 1f - progress, params.watercolorColorShift * 1.25f, dabIdx + 9)
+                            val dotCount = (5 * densityMultiplier).toInt().coerceIn(3, 9)
+                            val dotPaint = scratch.fillPaint.apply {
+                                color = ((drawAlpha * 0.9f).toInt().coerceIn(12, 240) shl 24) or dotRgb
+                                colorFilter = colorFilterOverride
+                                xfermode = null
+                            }
+                            val dr = max(0.8f, halfR * 0.11f)
+                            for (d in 0 until dotCount) {
+                                val lutIdx = (fastHashNoise(cx, cy, dabIdx * 17 + d * 19) * LUT_SIZE).toInt() and LUT_MASK
+                                val radPos = (0.35f + 0.78f * fastHashNoise(cy, cx, dabIdx * 29 + d)) * halfR * bleedExpand
+                                canvas.drawCircle(COS_LUT[lutIdx] * radPos, SIN_LUT[lutIdx] * radPos, dr, dotPaint)
+                            }
+                        }
+                    } finally {
+                        canvas.restore()
+                    }
+                }
+                "troinha" -> {
+                    val palette = params.multiColors.ifEmpty { listOf(0xFFFF3366L, 0xFF00E5FFL) }
+                    val waveT = (sin(progress * Math.PI * 2.0 + dabIdx * 0.28).toFloat() * 0.5f + 0.5f)
+                    val dabRgb = interpolateMultiColorRgb(palette, primaryRgb, waveT, params.multiColorMix)
+                    val mechs = params.troinhaMixedMechanics.lowercase(java.util.Locale.ROOT)
+                    var jx = cx
+                    var jy = cy
+                    if (mechs.contains("scatter")) {
+                        val lut = (fastHashNoise(cx, cy, dabIdx * 11 + 5) * LUT_SIZE).toInt() and LUT_MASK
+                        val sr = halfR * 0.85f * fastHashNoise(cy, cx, dabIdx * 13 + 2)
+                        jx += COS_LUT[lut] * sr
+                        jy += SIN_LUT[lut] * sr
+                    }
+                    canvas.save()
+                    canvas.translate(jx, jy)
+                    canvas.rotate(segDirDeg + params.angleDeg)
+                    try {
+                        val fillPaint = scratch.fillPaint.apply {
+                            color = (effectiveOrigAlpha shl 24) or dabRgb
+                            colorFilter = colorFilterOverride
+                            xfermode = null
+                        }
+                        when {
+                            mechs.contains("lorico") -> {
+                                canvas.drawRect(-halfR * 1.1f, -halfR * 0.65f, halfR * 1.1f, halfR * 0.65f, fillPaint)
+                            }
+                            mechs.contains("bristle") -> {
+                                for (b in -2..2) {
+                                    canvas.drawCircle(0f, b * halfR * 0.34f, max(0.9f, halfR * 0.28f), fillPaint)
+                                }
+                            }
+                            mechs.contains("chisel") -> {
+                                canvas.rotate(35f)
+                                scratch.rectF.set(-halfR * 1.25f, -halfR * 0.42f, halfR * 1.25f, halfR * 0.42f)
+                                canvas.drawRoundRect(scratch.rectF, halfR * 0.18f, halfR * 0.18f, fillPaint)
+                            }
+                            else -> {
+                                canvas.drawCircle(0f, 0f, halfR, fillPaint)
+                            }
+                        }
+                        if (mechs.contains("dots")) {
+                            val altCol = palette[(dabIdx + 1) % palette.size].toInt() and 0x00FFFFFF
+                            val dotP = scratch.fillPaint.apply {
+                                color = ((effectiveOrigAlpha * 0.9f).toInt().coerceIn(10, 255) shl 24) or altCol
+                                colorFilter = colorFilterOverride
+                            }
+                            for (d in 0..3) {
+                                val ox = (fastHashNoise(jx, jy, dabIdx * 19 + d * 7) - 0.5f) * halfR * 1.5f
+                                val oy = (fastHashNoise(jy, jx, dabIdx * 23 + d * 9) - 0.5f) * halfR * 1.5f
+                                canvas.drawCircle(ox, oy, max(0.8f, halfR * 0.14f), dotP)
+                            }
+                        }
+                    } finally {
+                        canvas.restore()
+                    }
+                }
+                "bob" -> {
+                    val shapeIdx = params.sceneryShapeIndex.coerceIn(0, 9)
+                    val mixT = fastHashNoise(cx, cy, dabIdx * 11 + 3) * params.multiColorMix
+                    val sceneryRgb = lerpRgb(primaryRgb, secRgb, mixT)
+                    val dabAlpha = (effectiveOrigAlpha * (0.65f + 0.35f * params.hardness)).toInt().coerceIn(8, 255)
+                    val blurFrac = params.sceneryBlur.coerceIn(0f, 1f)
+                    canvas.save()
+                    canvas.translate(cx, cy)
+                    canvas.rotate((fastHashNoise(cy, cx, dabIdx * 5 + 1) - 0.5f) * 28f + params.angleDeg)
+                    try {
+                        if (blurFrac > 0.08f) {
+                            val softMask = resolveSoftMaskBitmap((1f - blurFrac).coerceIn(0.15f, 0.85f))
+                            val bp = scratch.layerAlphaPaint
+                            bp.alpha = (dabAlpha * 0.35f * blurFrac).toInt().coerceIn(4, 160)
+                            bp.colorFilter = colorFilterOverride ?: resolveTintFilter(sceneryRgb)
+                            bp.xfermode = null
+                            val br = halfR * (1.1f + blurFrac * 0.45f)
+                            scratch.rectF.set(-br, -br, br, br)
+                            canvas.drawBitmap(softMask, null, scratch.rectF, bp)
+                            bp.colorFilter = null
+                        }
+                        val fillPaint = scratch.fillPaint.apply {
+                            color = (dabAlpha shl 24) or sceneryRgb
+                            colorFilter = colorFilterOverride
+                            xfermode = null
+                        }
+                        val p = scratch.path
+                        p.reset()
+                        when (shapeIdx) {
+                            0 -> { // Folhagem (clustered leaves)
+                                for (k in 0..4) {
+                                    val ang = (k / 5.0) * Math.PI * 2.0
+                                    val lx = cos(ang).toFloat() * halfR * 0.46f
+                                    val ly = sin(ang).toFloat() * halfR * 0.46f
+                                    canvas.drawCircle(lx, ly, halfR * 0.48f, fillPaint)
+                                }
+                            }
+                            1 -> { // Pinheiro (layered conifer)
+                                for (tier in 0..2) {
+                                    val topY = -halfR * (1.0f - tier * 0.35f)
+                                    val botY = topY + halfR * 0.68f
+                                    val hw = halfR * (0.45f + tier * 0.25f)
+                                    p.moveTo(0f, topY); p.lineTo(hw, botY); p.lineTo(-hw, botY); p.close()
+                                }
+                                canvas.drawPath(p, fillPaint)
+                            }
+                            2 -> { // Nuvem (fluffy puffs)
+                                canvas.drawCircle(-halfR * 0.48f, halfR * 0.1f, halfR * 0.45f, fillPaint)
+                                canvas.drawCircle(0f, -halfR * 0.18f, halfR * 0.58f, fillPaint)
+                                canvas.drawCircle(halfR * 0.50f, halfR * 0.12f, halfR * 0.44f, fillPaint)
+                                scratch.rectF.set(-halfR * 0.72f, 0f, halfR * 0.72f, halfR * 0.45f)
+                                canvas.drawRoundRect(scratch.rectF, halfR * 0.2f, halfR * 0.2f, fillPaint)
+                            }
+                            3 -> { // Arbusto (dense shrub)
+                                for (k in 0..5) {
+                                    val ox = ((k % 3) - 1) * halfR * 0.46f
+                                    val oy = if (k < 3) halfR * 0.18f else -halfR * 0.22f
+                                    canvas.drawCircle(ox, oy, halfR * 0.44f, fillPaint)
+                                }
+                            }
+                            4 -> { // Montanha (jagged peak)
+                                p.moveTo(-halfR * 1.15f, halfR * 0.75f)
+                                p.lineTo(-halfR * 0.35f, -halfR * 0.35f)
+                                p.lineTo(0f, -halfR * 0.95f)
+                                p.lineTo(halfR * 0.45f, -halfR * 0.25f)
+                                p.lineTo(halfR * 1.15f, halfR * 0.75f)
+                                p.close()
+                                canvas.drawPath(p, fillPaint)
+                            }
+                            5 -> { // Grama (grass blades)
+                                for (b in -2..2) {
+                                    p.moveTo(b * halfR * 0.22f - halfR * 0.1f, halfR * 0.75f)
+                                    p.lineTo(b * halfR * 0.35f, -halfR * (0.75f - abs(b) * 0.12f))
+                                    p.lineTo(b * halfR * 0.22f + halfR * 0.1f, halfR * 0.75f)
+                                    p.close()
+                                }
+                                canvas.drawPath(p, fillPaint)
+                            }
+                            6 -> { // Pedra (faceted rock)
+                                p.moveTo(-halfR * 0.85f, halfR * 0.55f)
+                                p.lineTo(-halfR * 0.65f, -halfR * 0.45f)
+                                p.lineTo(halfR * 0.15f, -halfR * 0.75f)
+                                p.lineTo(halfR * 0.88f, -halfR * 0.15f)
+                                p.lineTo(halfR * 0.62f, halfR * 0.65f)
+                                p.close()
+                                canvas.drawPath(p, fillPaint)
+                            }
+                            7 -> { // Onda Água (curved wave crest)
+                                p.moveTo(-halfR, halfR * 0.45f)
+                                p.quadTo(-halfR * 0.2f, -halfR * 0.95f, halfR * 0.85f, -halfR * 0.25f)
+                                p.quadTo(halfR * 0.25f, -halfR * 0.1f, halfR, halfR * 0.45f)
+                                p.close()
+                                canvas.drawPath(p, fillPaint)
+                            }
+                            8 -> { // Brilho / Estrela
+                                val pts = 8
+                                for (v in 0 until pts) {
+                                    val a = (v.toDouble() / pts) * Math.PI * 2.0
+                                    val rScale = if (v % 2 == 0) 1.0f else 0.32f
+                                    val px = (cos(a) * halfR * rScale).toFloat()
+                                    val py = (sin(a) * halfR * rScale).toFloat()
+                                    if (v == 0) p.moveTo(px, py) else p.lineTo(px, py)
+                                }
+                                p.close()
+                                canvas.drawPath(p, fillPaint)
+                            }
+                            else -> { // 9: Galhos (forked branch)
+                                val sp = scratch.strokePaint.apply {
+                                    color = (dabAlpha shl 24) or sceneryRgb
+                                    colorFilter = colorFilterOverride
+                                    strokeWidth = max(1.4f, halfR * 0.22f)
+                                }
+                                canvas.drawLine(-halfR * 0.6f, halfR * 0.7f, halfR * 0.2f, -halfR * 0.4f, sp)
+                                canvas.drawLine(0f, 0.1f, halfR * 0.75f, -halfR * 0.75f, sp)
+                                canvas.drawLine(-halfR * 0.15f, halfR * 0.2f, -halfR * 0.85f, -halfR * 0.5f, sp)
+                            }
+                        }
+
+                        if (params.sceneryParticles > 0.05f) {
+                            val pCount = ((2f + params.sceneryParticles * 8f) * densityMultiplier).toInt().coerceIn(1, 12)
+                            val ptPaint = scratch.fillPaint.apply {
+                                color = ((dabAlpha * 0.75f).toInt().coerceIn(8, 220) shl 24) or secRgb
+                                colorFilter = colorFilterOverride
+                                xfermode = null
+                            }
+                            val pr = max(0.8f, halfR * 0.11f)
+                            for (pi in 0 until pCount) {
+                                val ox = (fastHashNoise(cx, cy, dabIdx * 31 + pi * 5) - 0.5f) * halfR * 2.5f
+                                val oy = (fastHashNoise(cy, cx, dabIdx * 37 + pi * 7) - 0.5f) * halfR * 2.5f
+                                canvas.drawCircle(ox, oy, pr, ptPaint)
+                            }
+                        }
+                    } finally {
+                        canvas.restore()
+                    }
+                }
+                else -> {
+                    val fillPaint = scratch.fillPaint.apply {
+                        color = (effectiveOrigAlpha shl 24) or primaryRgb
+                        colorFilter = colorFilterOverride
+                        xfermode = null
+                    }
+                    canvas.drawCircle(cx, cy, halfR, fillPaint)
+                }
+            }
+        }
+
+        if (points.size == 1) {
+            val pt = points[0]
+            emitDab(pt.x, pt.y, pt.pressure, pt.tiltX, pt.orientationRad, 0f, 0.2f, 0.5f, 0)
+            return
+        }
+
+        var totalLen = 0f
+        for (i in 1 until points.size) {
+            totalLen += hypot2(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y)
+        }
+        val safeTotal = max(0.01f, totalLen)
+        var accum = minStep
+        var dabIdx = 0
+        var distSoFar = 0f
+        for (i in 1 until points.size) {
+            val p0 = points[i - 1]
+            val p1 = points[i]
+            val dx = p1.x - p0.x
+            val dy = p1.y - p0.y
+            val segLen = sqrt(dx * dx + dy * dy)
+            if (segLen < 0.01f) continue
+            val dirDeg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+            val velNorm = (segLen / max(1f, baseWidth * 1.4f)).coerceIn(0f, 1f)
+            val invSeg = 1f / segLen
+            var walked = 0f
+            while (walked < segLen) {
+                val needed = minStep - accum
+                if (walked + needed <= segLen) {
+                    walked += needed
+                    val t = (walked * invSeg).coerceIn(0f, 1f)
+                    val sx = p0.x + dx * t
+                    val sy = p0.y + dy * t
+                    val sp = p0.pressure + (p1.pressure - p0.pressure) * t
+                    val sTilt = p0.tiltX + (p1.tiltX - p0.tiltX) * t
+                    val sOrient = p0.orientationRad + (p1.orientationRad - p0.orientationRad) * t
+                    val prog = ((distSoFar + walked) / safeTotal).coerceIn(0f, 1f)
+                    emitDab(sx, sy, sp, sTilt, sOrient, dirDeg, velNorm, prog, dabIdx++)
+                    accum = 0f
+                } else {
+                    accum += (segLen - walked)
+                    walked = segLen
+                }
+            }
+            distSoFar += segLen
+        }
+    }
+
     private fun drawKritaParametricOrTipStroke(
         canvas: Canvas,
         points: List<StrokePoint>,
@@ -2433,6 +2973,19 @@ object KodanimaGraphicsEngine {
         scratch: StrokeScratch,
         densityMultiplier: Float
     ) {
+        if (params.customBrushStyle.isNotBlank()) {
+            drawCustomStudioBrushStroke(
+                canvas = canvas,
+                points = points,
+                baseWidth = baseWidth,
+                strokeColor = strokeColor,
+                params = params,
+                colorFilterOverride = colorFilterOverride,
+                scratch = scratch,
+                densityMultiplier = densityMultiplier
+            )
+            return
+        }
         val rawStrokeAlpha = (strokeColor ushr 24) and 0xFF
         if (rawStrokeAlpha <= 0 || params.flow <= 0.002f) return
         val effectiveOrigAlpha = (rawStrokeAlpha * params.flow).roundToInt().coerceIn(1, 255)

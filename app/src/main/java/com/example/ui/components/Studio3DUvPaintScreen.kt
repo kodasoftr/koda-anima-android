@@ -716,6 +716,7 @@ fun Studio3DUvPaintScreen(
                 showBrushPicker = false
                 showBrushStudioDrawer = true
             },
+            nativeBrushes = nativeBrushPresets,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
@@ -733,6 +734,7 @@ fun Studio3DUvPaintScreen(
             onResetBrushCustomization = onResetBrushCustomization,
             onRequestImportKrita = onRequestImportKrita,
             onClose = { showBrushStudioDrawer = false },
+            currentPrimaryColor = currentColorArgb,
             modifier = Modifier
                 .align(Alignment.CenterStart)
                 .padding(start = 10.dp)
