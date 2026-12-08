@@ -1,9 +1,11 @@
 pub mod archive_batch;
 pub mod archive_relink;
+pub mod audio_mixer;
 pub mod canvas_tools;
 pub mod chunk_engine;
 pub mod coop_lan;
 pub mod custom_brushes;
+pub mod export_engine;
 pub mod frame_interp;
 pub mod hardware_backend;
 pub mod hybrid_renderer;

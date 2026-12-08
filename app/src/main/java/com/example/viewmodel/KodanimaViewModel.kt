@@ -136,6 +136,26 @@ import com.example.model.TimelineSymbolInstance
 import com.example.model.TimelineSymbolType
 import com.example.model.TouchGestureRegistry
 import com.example.model.sampleCubicBezierNodesToStrokePoints
+import com.example.engine.ExportCoordinator
+import com.example.engine.ExportParameterCalculator
+import com.example.engine.NativeModuleManager
+import com.example.engine.ResolutionResolver
+import com.example.model.ColorSpaceMode
+import com.example.model.ExportAudioSettings
+import com.example.model.ExportCodec
+import com.example.model.ExportContainer
+import com.example.model.ExportFilterSettings
+import com.example.model.ExportMode
+import com.example.model.ExportQuality
+import com.example.model.ExportSettings
+import com.example.model.ExportWebPreset
+import com.example.model.FallbackNotice
+import com.example.model.NativeModuleState
+import com.example.model.ResolutionSource
+import com.example.model.ScaleAlgorithm
+import com.example.model.Toggleable
+import com.example.model.VideoBackend
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -300,7 +320,12 @@ data class EditorUiState(
     val rustOrchestratorStatusJson: String = "",
     val troinhaPresets: List<com.example.model.TroinhaCustomPreset> = emptyList(),
     val bobPresets: List<com.example.model.BobCustomPreset> = emptyList(),
-    val pendingLanVaultCount: Int = 0
+    val pendingLanVaultCount: Int = 0,
+    val exportSettings: ExportSettings = ExportSettings(),
+    val isExportRendering: Boolean = false,
+    val exportFallbackNotice: FallbackNotice? = null,
+    val nativeRustExportState: NativeModuleState = NativeModuleState.UNLOADED,
+    val nativeCppVideoState: NativeModuleState = NativeModuleState.UNLOADED
 ) {
     val hasTimelineMultiSelection: Boolean
         get() = selectedTimelineFrames.isNotEmpty() ||
@@ -380,6 +405,8 @@ class KodanimaViewModel : ViewModel() {
     private val multiplayerEngine = com.example.engine.MultiplayerSessionHolder.getOrCreate()
     private var wifiDirectHelper: WifiDirectP2pHelper? = null
     private var bluetoothCoopManager: BluetoothCoopManager? = null
+    private var exportCancelFlag = AtomicBoolean(false)
+    private var exportRenderJob: Job? = null
 
     init {
         setupMultiplayerCallbacks()
@@ -417,6 +444,9 @@ class KodanimaViewModel : ViewModel() {
     override fun onCleared() {
         super.onCleared()
         playbackJob?.cancel()
+        exportCancelFlag.set(true)
+        NativeRustBridge.exportRequestCancel()
+        exportRenderJob?.cancel()
         debouncedHostSaveJob?.cancel()
         debouncedCamera3DSyncJob?.cancel()
         debouncedObjTexSyncJob?.cancel()
@@ -1134,7 +1164,14 @@ class KodanimaViewModel : ViewModel() {
                 connectionStatus = if (activeHostedRoom != null) com.example.model.ConnectionStatus.CONNECTED else it.connectionStatus,
                 activeRoomInfo = activeHostedRoom ?: it.activeRoomInfo,
                 isLocalServerActive = activeHostedRoom != null,
-                connectedFriends = activePeers
+                connectedFriends = activePeers,
+                exportSettings = it.exportSettings.copy(
+                    preferredBackend = currentPrefs.videoBackend,
+                    allowCppFallback = currentPrefs.allowCppFallback,
+                    fpsOverride = (activeHostedProj ?: it.project).fps.coerceIn(1, 60)
+                ),
+                nativeRustExportState = NativeModuleManager.rustExportState.value,
+                nativeCppVideoState = NativeModuleManager.cppVideoState.value
             )
         }
 
@@ -1505,6 +1542,25 @@ class KodanimaViewModel : ViewModel() {
         }
         val statusJson = NativeRustBridge.setRustModuleEnabled(moduleId, enabled)
         _uiState.update { it.copy(rustOrchestratorStatusJson = statusJson) }
+    }
+
+    fun setVideoBackend(backend: VideoBackend) {
+        updatePreferences { it.copy(videoBackend = backend) }
+        _uiState.update {
+            it.copy(
+                exportSettings = it.exportSettings.copy(preferredBackend = backend),
+                statusMessage = "Backend de vídeo definido: ${backend.labelPt}"
+            )
+        }
+    }
+
+    fun setAllowCppFallback(allow: Boolean) {
+        updatePreferences { it.copy(allowCppFallback = allow) }
+        _uiState.update {
+            it.copy(
+                exportSettings = it.exportSettings.copy(allowCppFallback = allow)
+            )
+        }
     }
 
     fun setThermalStateForRust(thermalCode: String) {
@@ -2597,7 +2653,37 @@ class KodanimaViewModel : ViewModel() {
     }
 
     fun openDialog(dialog: EditorDialog) {
+        if (dialog == EditorDialog.EXPORT) {
+            prepareExportDialog()
+        }
         _uiState.update { it.copy(activeDialog = dialog) }
+    }
+
+    fun prepareExportDialog() {
+        // Explicit contract: opening dialog inspects dimensions/prefs WITHOUT waking Rust or C++ encoders.
+        NativeModuleManager.prepareIdleWithoutWaking()
+        _uiState.update { state ->
+            val proj = canonicalProject(state)
+            val prefs = state.preferences
+            val desiredSource = if (!proj.camera3D.isEnabled && state.exportSettings.resolutionSource == ResolutionSource.CAMERA) {
+                ResolutionSource.CANVAS
+            } else if (state.exportCameraCropOnly && proj.camera3D.isEnabled) {
+                ResolutionSource.CAMERA
+            } else {
+                state.exportSettings.resolutionSource
+            }
+            state.copy(
+                exportFallbackNotice = null,
+                exportSettings = state.exportSettings.copy(
+                    resolutionSource = desiredSource,
+                    preferredBackend = prefs.videoBackend,
+                    allowCppFallback = prefs.allowCppFallback,
+                    fpsOverride = if (state.exportSettings.mode == ExportMode.AUTO) proj.fps.coerceIn(1, 60) else state.exportSettings.fpsOverride
+                ),
+                nativeRustExportState = NativeModuleManager.rustExportState.value,
+                nativeCppVideoState = NativeModuleManager.cppVideoState.value
+            )
+        }
     }
 
     fun closeDialog() {
@@ -6804,7 +6890,133 @@ class KodanimaViewModel : ViewModel() {
     // --- Exporting ---
 
     fun setExportCameraCropOnly(enabled: Boolean) {
-        _uiState.update { it.copy(exportCameraCropOnly = enabled) }
+        _uiState.update { state ->
+            val nextSource = if (enabled && state.project.camera3D.isEnabled) {
+                ResolutionSource.CAMERA
+            } else {
+                ResolutionSource.CANVAS
+            }
+            state.copy(
+                exportCameraCropOnly = enabled,
+                exportSettings = state.exportSettings.copy(resolutionSource = nextSource)
+            )
+        }
+    }
+
+    fun updateExportSettings(transform: (ExportSettings) -> ExportSettings) {
+        _uiState.update { state ->
+            val updated = transform(state.exportSettings)
+            val syncedCrop = when (updated.resolutionSource) {
+                ResolutionSource.CAMERA -> state.project.camera3D.isEnabled
+                ResolutionSource.CANVAS -> false
+            }
+            val safeSource = if (updated.resolutionSource == ResolutionSource.CAMERA && !state.project.camera3D.isEnabled) {
+                ResolutionSource.CANVAS
+            } else {
+                updated.resolutionSource
+            }
+            state.copy(
+                exportCameraCropOnly = syncedCrop,
+                exportSettings = updated.copy(resolutionSource = safeSource)
+            )
+        }
+    }
+
+    fun applyExportWebPreset(preset: ExportWebPreset) {
+        updateExportSettings { current ->
+            ExportParameterCalculator.applyWebPresetPreservingResolution(current, preset)
+        }
+    }
+
+    fun cancelRenderExport() {
+        exportCancelFlag.set(true)
+        NativeRustBridge.exportRequestCancel()
+        _uiState.update {
+            it.copy(
+                exportState = ExportState.Progress("Cancelando e liberando recursos nativos...", 0.99f)
+            )
+        }
+    }
+
+    fun startRenderExport(context: Context) {
+        if (_uiState.value.isExportRendering) return
+        exportRenderJob?.cancel()
+        exportCancelFlag = AtomicBoolean(false)
+        exportRenderJob = viewModelScope.launch {
+            val stateNow = _uiState.value
+            val proj = canonicalProject(stateNow)
+            val settings = stateNow.exportSettings.copy(
+                preferredBackend = stateNow.preferences.videoBackend,
+                allowCppFallback = stateNow.preferences.allowCppFallback
+            )
+            _uiState.update {
+                it.copy(
+                    isExportRendering = true,
+                    exportFallbackNotice = null,
+                    exportState = ExportState.Progress("Preparando exportação...", 0.02f)
+                )
+            }
+            try {
+                val outcome = ExportCoordinator.export(
+                    context = context,
+                    project = proj,
+                    settings = settings,
+                    cancelFlag = exportCancelFlag
+                ) { rp ->
+                    _uiState.update {
+                        it.copy(
+                            exportState = ExportState.Progress(rp.message, rp.fraction),
+                            exportFallbackNotice = rp.fallbackNotice ?: it.exportFallbackNotice,
+                            nativeRustExportState = NativeModuleManager.rustExportState.value,
+                            nativeCppVideoState = NativeModuleManager.cppVideoState.value
+                        )
+                    }
+                }
+                when (outcome) {
+                    is ExportCoordinator.ExportExecutionOutcome.Success -> {
+                        val dimsLabel = "${outcome.resolvedDimensions.outputWidth}x${outcome.resolvedDimensions.outputHeight}"
+                        val backendLabel = outcome.backendUsed?.labelPt?.let { " • $it" } ?: ""
+                        _uiState.update {
+                            it.copy(
+                                exportFallbackNotice = outcome.fallbackNotice ?: it.exportFallbackNotice,
+                                exportState = ExportState.Success(
+                                    message = "Exportado ($dimsLabel$backendLabel)",
+                                    filename = outcome.outputFile.name,
+                                    filePath = outcome.outputFile.absolutePath,
+                                    mimeType = outcome.mimeType
+                                )
+                            )
+                        }
+                    }
+                    is ExportCoordinator.ExportExecutionOutcome.Failure -> {
+                        if (outcome.reason is com.example.model.ExportFailureReason.Cancelled) {
+                            _uiState.update {
+                                it.copy(
+                                    exportState = ExportState.Idle,
+                                    statusMessage = "Exportação cancelada."
+                                )
+                            }
+                        } else {
+                            _uiState.update {
+                                it.copy(exportState = ExportState.Error(outcome.reason.userMessage))
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(exportState = ExportState.Error("Falha na exportação: ${e.localizedMessage ?: e.javaClass.simpleName}"))
+                }
+            } finally {
+                _uiState.update {
+                    it.copy(
+                        isExportRendering = false,
+                        nativeRustExportState = NativeModuleManager.rustExportState.value,
+                        nativeCppVideoState = NativeModuleManager.cppVideoState.value
+                    )
+                }
+            }
+        }
     }
 
     private fun renderExportFrameBitmap(
@@ -6818,6 +7030,7 @@ class KodanimaViewModel : ViewModel() {
     ): Bitmap {
         val useCam = cropToCamera && proj.camera3D.isEnabled
         val has3DObjects = proj.camera3D.scene3DObjects.any { it.isVisible && it.meshAssetPath.isNotBlank() }
+        val smoothFilter = proj.renderEnhancement.antiAliasing != AntiAliasingMode.NONE
         if (useCam || has3DObjects || proj.camera3D.postEffects.hasAnyEffect() || proj.canvasBackground.show3DInCanvas) {
             val bmp = KodanimaBitmapPool.acquire(outW, outH, Bitmap.Config.ARGB_8888, android.graphics.Color.TRANSPARENT)
             Camera3DEngine.renderFrameWithCameraAndEffects(
@@ -6832,7 +7045,8 @@ class KodanimaViewModel : ViewModel() {
                 renderTransparentAsSky = false,
                 tickFloat = tickFloat,
                 fps = proj.fps,
-                project = proj
+                project = proj,
+                applyFilterSmoothing = smoothFilter
             )
             return bmp
         }
@@ -6842,94 +7056,19 @@ class KodanimaViewModel : ViewModel() {
             height = outH,
             background = proj.canvasBackground,
             project = proj,
-            tickFloat = tickFloat
+            tickFloat = tickFloat,
+            applyFilterSmoothing = smoothFilter
         )
     }
 
     fun exportToGif(context: Context) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(exportState = ExportState.Progress("Renderizando quadros com motor gráfico...", 0.2f)) }
-            try {
-                val stateNow = _uiState.value
-                val proj = canonicalProject(stateNow)
-                val cropToCam = stateNow.exportCameraCropOnly && proj.camera3D.isEnabled
-                val has3DObjects = proj.camera3D.scene3DObjects.any { it.isVisible && it.meshAssetPath.isNotBlank() }
-                val baseW = proj.renderEnhancement.width.takeIf { it >= 160 }
-                    ?: (if (cropToCam) proj.camera3D.captureWidth else proj.resolution.width)
-                val baseH = proj.renderEnhancement.height.takeIf { it >= 160 }
-                    ?: (if (cropToCam) proj.camera3D.captureHeight else proj.resolution.height)
-                val scaleDown = if (max(baseW, baseH) > 800) 800f / max(baseW, baseH).toFloat() else 1f
-                val w = (baseW * scaleDown).roundToInt().coerceAtLeast(64)
-                val h = (baseH * scaleDown).roundToInt().coerceAtLeast(64)
-                val aaMode = proj.renderEnhancement.antiAliasing
-                val hasDecoupledTiming = proj.frames.any { f -> f.layers.any { it.celHoldTicks != null || it.celStartTick != null } }
-
-                val gifBytes = withContext(KodanimaDispatchers.backgroundRender) {
-                    val framePairs = ArrayList<Pair<Bitmap, Int>>(proj.frames.size)
-                    var prevAa: IntArray? = null
-                    try {
-                        if (cropToCam || has3DObjects || proj.camera3D.postEffects.hasAnyEffect() || proj.canvasBackground.show3DInCanvas || hasDecoupledTiming || proj.symbolInstances.isNotEmpty()) {
-                            val totalTicks = TimelineTrackEngine.computeTotalTicks(proj, includeCameraRunway = cropToCam || has3DObjects)
-                            for (tick in 0 until totalTicks) {
-                                val composed = TimelineTrackEngine.composeFrameAtTick(proj, tick, 0, 0)
-                                val rawBmp = renderExportFrameBitmap(proj, composed, tick, w, h, cropToCam, tick.toFloat())
-                                val bmp = if (aaMode != AntiAliasingMode.NONE) {
-                                    RenderEnhancementEngine.applyAntiAliasing(rawBmp, prevAa, aaMode).also {
-                                        KodanimaBitmapPool.release(rawBmp)
-                                        val px = IntArray(w * h); it.getPixels(px, 0, w, 0, 0, w, h); prevAa = px
-                                    }
-                                } else rawBmp
-                                framePairs.add(bmp to 1)
-                                _uiState.update {
-                                    it.copy(exportState = ExportState.Progress("Renderizando quadros: ${tick + 1}/$totalTicks", 0.2f + 0.4f * (tick / totalTicks.toFloat())))
-                                }
-                            }
-                        } else {
-                            val total = max(1, proj.frames.size)
-                            for (i in proj.frames.indices) {
-                                val frame = proj.frames[i]
-                                val rawBmp = renderExportFrameBitmap(proj, frame, i, w, h, false, i.toFloat())
-                                val bmp = if (aaMode != AntiAliasingMode.NONE) {
-                                    RenderEnhancementEngine.applyAntiAliasing(rawBmp, prevAa, aaMode).also {
-                                        KodanimaBitmapPool.release(rawBmp)
-                                        val px = IntArray(w * h); it.getPixels(px, 0, w, 0, 0, w, h); prevAa = px
-                                    }
-                                } else rawBmp
-                                framePairs.add(bmp to max(1, frame.holdFrames))
-                                _uiState.update {
-                                    it.copy(exportState = ExportState.Progress("Renderizando quadros: ${i + 1}/$total", 0.2f + 0.4f * (i / total.toFloat())))
-                                }
-                            }
-                        }
-                        _uiState.update { it.copy(exportState = ExportState.Progress("Codificando arquivo GIF...", 0.7f)) }
-                        GifEncoder().encodeFramesWithHolds(framePairs, proj.fps)
-                    } finally {
-                        for ((b, _) in framePairs) {
-                            KodanimaBitmapPool.release(b)
-                        }
-                    }
-                }
-
-                val safeName = proj.name.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "kodanima" }
-                val filename = "${safeName}_kodanima.gif"
-                val outFile = withContext(Dispatchers.IO) {
-                    FileImportExportManager.writeExportBytesToCache(context, filename, gifBytes)
-                }
-
-                _uiState.update {
-                    it.copy(
-                        exportState = ExportState.Success(
-                            message = "GIF renderizado com sucesso!",
-                            filename = filename,
-                            filePath = outFile.absolutePath,
-                            mimeType = "image/gif"
-                        )
-                    )
-                }
-            } catch (e: Exception) {
-                _uiState.update { it.copy(exportState = ExportState.Error("Falha na exportação GIF: ${e.localizedMessage}")) }
-            }
+        updateExportSettings {
+            it.copy(
+                container = ExportContainer.GIF,
+                webPreset = ExportWebPreset.NONE
+            )
         }
+        startRenderExport(context)
     }
 
     fun exportToSpriteSheet(context: Context) {
@@ -7063,63 +7202,36 @@ class KodanimaViewModel : ViewModel() {
     }
 
     fun exportToMp4(context: Context) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(exportState = ExportState.Progress("Iniciando codificador nativo H.264...", 0.05f)) }
-            try {
-                val stateNow = _uiState.value
-                val proj = canonicalProject(stateNow)
-                val file = com.example.engine.AndroidVideoRenderer.renderToMp4(
-                    context = context,
-                    project = proj,
-                    cropToCamera = stateNow.exportCameraCropOnly,
-                    enhancement = proj.renderEnhancement
-                ) { progress, message ->
-                    _uiState.update { it.copy(exportState = ExportState.Progress(message, progress)) }
-                }
-                _uiState.update {
-                    it.copy(
-                        exportState = ExportState.Success(
-                            message = "Vídeo MP4 renderizado com sucesso!",
-                            filename = file.name,
-                            filePath = file.absolutePath,
-                            mimeType = "video/mp4"
-                        )
-                    )
-                }
-            } catch (e: Exception) {
-                _uiState.update { it.copy(exportState = ExportState.Error("Falha na exportação MP4: ${e.localizedMessage}")) }
-            }
+        updateExportSettings {
+            it.copy(
+                container = ExportContainer.MP4,
+                codec = if (it.codec in ExportContainer.MP4.supportedCodecs) it.codec else ExportCodec.H264,
+                webPreset = ExportWebPreset.NONE
+            )
         }
+        startRenderExport(context)
+    }
+
+    fun exportToMov(context: Context) {
+        updateExportSettings {
+            it.copy(
+                container = ExportContainer.MOV,
+                codec = if (it.codec in ExportContainer.MOV.supportedCodecs) it.codec else ExportCodec.H264,
+                webPreset = ExportWebPreset.NONE
+            )
+        }
+        startRenderExport(context)
     }
 
     fun exportToWebm(context: Context) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(exportState = ExportState.Progress("Iniciando codificador WebM VP8/VP9...", 0.05f)) }
-            try {
-                val stateNow = _uiState.value
-                val proj = canonicalProject(stateNow)
-                val file = com.example.engine.AndroidVideoRenderer.renderToWebm(
-                    context = context,
-                    project = proj,
-                    cropToCamera = stateNow.exportCameraCropOnly,
-                    enhancement = proj.renderEnhancement
-                ) { progress, message ->
-                    _uiState.update { it.copy(exportState = ExportState.Progress(message, progress)) }
-                }
-                _uiState.update {
-                    it.copy(
-                        exportState = ExportState.Success(
-                            message = "Vídeo WebM renderizado com sucesso!",
-                            filename = file.name,
-                            filePath = file.absolutePath,
-                            mimeType = "video/webm"
-                        )
-                    )
-                }
-            } catch (e: Exception) {
-                _uiState.update { it.copy(exportState = ExportState.Error("Falha na exportação WebM: ${e.localizedMessage}")) }
-            }
+        updateExportSettings {
+            it.copy(
+                container = ExportContainer.WEBM,
+                codec = if (it.codec in ExportContainer.WEBM.supportedCodecs) it.codec else ExportCodec.VP9,
+                webPreset = ExportWebPreset.NONE
+            )
         }
+        startRenderExport(context)
     }
 
     fun exportFramePackZip(context: Context, asTiff: Boolean = false) {
@@ -7769,8 +7881,21 @@ class KodanimaViewModel : ViewModel() {
                 ),
                 updatedAt = System.currentTimeMillis()
             )
+            val useCustomScale = w != updatedProj.resolution.width || h != updatedProj.resolution.height
             state.copy(
                 project = updatedProj,
+                exportSettings = state.exportSettings.copy(
+                    fpsInterpolationEnabled = fpsInterpolationEnabled,
+                    fpsOverride = if (fpsInterpolationEnabled) fps else state.exportSettings.fpsOverride,
+                    filters = state.exportSettings.filters.copy(
+                        antiAliasing = if (antiAliasing != AntiAliasingMode.NONE) {
+                            Toggleable.Enabled(antiAliasing)
+                        } else Toggleable.Disabled,
+                        scale = if (useCustomScale) {
+                            Toggleable.Enabled(ScaleAlgorithm.BICUBIC to (w to h))
+                        } else Toggleable.Disabled
+                    )
+                ),
                 statusMessage = "Aprimoramento aplicado: ${w}x${h}, ${antiAliasing.labelPt}"
             )
         }
@@ -7783,7 +7908,7 @@ class KodanimaViewModel : ViewModel() {
                 renderEnhancement = RenderEnhancementSettings(
                     width = proj.resolution.width,
                     height = proj.resolution.height,
-                    antiAliasing = AntiAliasingMode.FXAA,
+                    antiAliasing = AntiAliasingMode.NONE,
                     fpsInterpolationEnabled = false,
                     targetFps = (proj.fps * 2).coerceIn(12, 60)
                 ),
@@ -7791,7 +7916,11 @@ class KodanimaViewModel : ViewModel() {
             )
             state.copy(
                 project = updatedProj,
-                statusMessage = "Aprimoramento redefinido para o padrão do projeto."
+                exportSettings = state.exportSettings.copy(
+                    fpsInterpolationEnabled = false,
+                    filters = ExportFilterSettings()
+                ),
+                statusMessage = "Aprimoramento redefinido para o padrão do projeto (sem filtros)."
             )
         }
     }
@@ -10977,8 +11106,15 @@ class KodanimaViewModel : ViewModel() {
         if (activeObjId != null) {
             finishStudio3DPaintStroke(activeObjId)
         }
+        NativeModuleManager.onAppPaused()
         NativeRustBridge.onLifecyclePause()
         NativeGL3DEngine.releaseGlResourcesOnPause()
+        _uiState.update {
+            it.copy(
+                nativeRustExportState = NativeModuleManager.rustExportState.value,
+                nativeCppVideoState = NativeModuleManager.cppVideoState.value
+            )
+        }
     }
 
     fun onAppResumed(context: Context) {
@@ -10995,9 +11131,16 @@ class KodanimaViewModel : ViewModel() {
     }
 
     fun onAppTrimMemory(level: Int) {
+        NativeModuleManager.onAppTrimMemory(level)
         KodanimaBitmapPool.trimMemory(level)
         Studio3DPaintEngine.trimMemory(level)
         Mesh3DImporter.trimMemory(level)
         NativeGL3DEngine.trimMemory(level)
+        _uiState.update {
+            it.copy(
+                nativeRustExportState = NativeModuleManager.rustExportState.value,
+                nativeCppVideoState = NativeModuleManager.cppVideoState.value
+            )
+        }
     }
 }

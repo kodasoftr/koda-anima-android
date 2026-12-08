@@ -393,10 +393,10 @@ object FileImportExportManager {
         val renderEnhancementParsed = if (reObj != null) {
             val aa = try {
                 com.example.model.AntiAliasingMode.valueOf(
-                    reObj.optString("antiAliasing", com.example.model.AntiAliasingMode.FXAA.name)
+                    reObj.optString("antiAliasing", com.example.model.AntiAliasingMode.NONE.name)
                 )
             } catch (_: Exception) {
-                com.example.model.AntiAliasingMode.FXAA
+                com.example.model.AntiAliasingMode.NONE
             }
             com.example.model.RenderEnhancementSettings(
                 width = reObj.optInt("width", finalResolution.width).coerceIn(160, 4096),

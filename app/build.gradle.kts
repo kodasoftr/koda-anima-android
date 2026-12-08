@@ -20,6 +20,22 @@ android {
     versionName = "4.7"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    ndk {
+      abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+    }
+  }
+
+  val sdkRoot = System.getenv("ANDROID_SDK_ROOT") ?: System.getenv("ANDROID_HOME") ?: ""
+  val hasNativeToolchain = sdkRoot.isNotBlank() &&
+    file("$sdkRoot/cmake").exists() &&
+    file("$sdkRoot/ndk").exists()
+  if (hasNativeToolchain) {
+    externalNativeBuild {
+      cmake {
+        path = file("src/main/cpp/CMakeLists.txt")
+        version = "3.22.1"
+      }
+    }
   }
 
   androidResources {

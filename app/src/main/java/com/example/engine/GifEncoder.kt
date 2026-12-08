@@ -88,12 +88,67 @@ class GifEncoder {
         return out.toByteArray()
     }
 
+    fun beginStream(w: Int, h: Int, out: OutputStream) {
+        this.width = w.coerceAtLeast(1)
+        this.height = h.coerceAtLeast(1)
+        this.isFirstFrame = true
+        writeHeader(out)
+        writeLogicalScreenDescriptor(out)
+        writeNetscapeExtension(out)
+    }
+
+    fun writeStreamFrame(
+        bitmap: Bitmap,
+        delayHundredths: Int,
+        out: OutputStream,
+        reusablePixels: IntArray,
+        reusableIndexed: ByteArray,
+        reusableColorTable: ByteArray,
+        useOrderedDither: Boolean = false
+    ) {
+        val prevDelayMs = delayMs
+        delayMs = delayHundredths.coerceAtLeast(1) * 10
+        try {
+            val w = bitmap.width
+            val h = bitmap.height
+            if (isFirstFrame && (this.width != w || this.height != h)) {
+                // Header already emitted in beginStream
+                this.width = w
+                this.height = h
+            }
+            val needed = w * h
+            val pixels = if (reusablePixels.size >= needed) reusablePixels else IntArray(needed)
+            val indexed = if (reusableIndexed.size >= needed) reusableIndexed else ByteArray(needed)
+            bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+
+            val transparentIndex = quantizePixels(
+                pixels = pixels,
+                w = w,
+                h = h,
+                outIndexed = indexed,
+                outColorTable = reusableColorTable,
+                useOrderedDither = useOrderedDither
+            )
+            writeGraphicControlExtension(out, transparentIndex)
+            writeImageDescriptor(out, w, h, reusableColorTable)
+            writeLzwData(indexed, needed, 256, out)
+            isFirstFrame = false
+        } finally {
+            delayMs = prevDelayMs
+        }
+    }
+
+    fun endStream(out: OutputStream) {
+        finish(out)
+    }
+
     private fun addFrame(
         bitmap: Bitmap,
         out: OutputStream,
         reusablePixels: IntArray,
         reusableIndexed: ByteArray,
-        reusableColorTable: ByteArray
+        reusableColorTable: ByteArray,
+        useOrderedDither: Boolean = true
     ) {
         val w = bitmap.width
         val h = bitmap.height
@@ -110,7 +165,14 @@ class GifEncoder {
         val indexed = if (reusableIndexed.size >= w * h) reusableIndexed else ByteArray(w * h)
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
 
-        val transparentIndex = quantizePixels(pixels, w, h, indexed, reusableColorTable)
+        val transparentIndex = quantizePixels(
+            pixels = pixels,
+            w = w,
+            h = h,
+            outIndexed = indexed,
+            outColorTable = reusableColorTable,
+            useOrderedDither = useOrderedDither
+        )
         writeGraphicControlExtension(out, transparentIndex)
         writeImageDescriptor(out, w, h, reusableColorTable)
         writeLzwData(indexed, w * h, 256, out)
@@ -198,7 +260,8 @@ class GifEncoder {
         w: Int,
         h: Int,
         outIndexed: ByteArray,
-        outColorTable: ByteArray
+        outColorTable: ByteArray,
+        useOrderedDither: Boolean = true
     ): Int {
         val pixelCount = w * h
         outColorTable.fill(0)
@@ -333,7 +396,7 @@ class GifEncoder {
                     outIndexed[pIdx] = 0
                     continue
                 }
-                val dither = bayer4[bRow + (px and 3)]
+                val dither = if (useOrderedDither) bayer4[bRow + (px and 3)] else 0
                 val r = (((p ushr 16) and 0xFF) + dither).coerceIn(0, 255)
                 val g = (((p ushr 8) and 0xFF) + dither).coerceIn(0, 255)
                 val b = ((p and 0xFF) + dither).coerceIn(0, 255)

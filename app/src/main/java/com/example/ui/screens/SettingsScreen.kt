@@ -92,6 +92,9 @@ import com.example.model.PressureCurve
 import com.example.model.PressureMode
 import com.example.model.RustPowerProfile
 import com.example.model.RustPowerSubMode
+import androidx.compose.material.icons.filled.VideoFile
+import androidx.compose.material.icons.filled.Warning
+import com.example.model.VideoBackend
 import com.example.ui.theme.NeonGreen
 import com.example.ui.theme.OrangeAccent
 import com.example.viewmodel.KodanimaViewModel
@@ -1103,6 +1106,110 @@ fun SettingsScreen(
                 }
             }
 
+            // Section 7.5: Backend de Vídeo & Fallback C++ NDK
+            SectionHeader(
+                title = "Backend de Renderização de Vídeo",
+                subtitle = "Escolha entre aceleração por hardware Android (padrão) ou o Módulo C++ Mídia Vídeo (fallback)"
+            )
+
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(14.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("video_backend_settings_section")
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val backendOptions = listOf(
+                        Triple(
+                            VideoBackend.ANDROID_MEDIACODEC,
+                            "MediaCodec (Hardware Android — Padrão)",
+                            "Usa o codificador dedicado da GPU/SoC Android para máxima velocidade e menor consumo de bateria."
+                        ) to "video_backend_mediacodec",
+                        Triple(
+                            VideoBackend.CPP_MEDIA_VIDEO,
+                            "Módulo C++ Mídia Vídeo (Fallback NDK)",
+                            "Codificador/muxer C++20 isolado sob demanda. Mais lento que hardware dedicado e consome mais bateria/calor."
+                        ) to "video_backend_cpp"
+                    )
+                    backendOptions.forEach { (triple, tag) ->
+                        val (backend, title, desc) = triple
+                        val selected = prefs.videoBackend == backend
+                        val isCpp = backend == VideoBackend.CPP_MEDIA_VIDEO
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .border(
+                                    width = if (selected) 2.dp else 1.dp,
+                                    color = if (selected) {
+                                        if (isCpp) OrangeAccent else MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant
+                                    },
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                .clickable { viewModel.setVideoBackend(backend) }
+                                .testTag(tag),
+                            color = if (selected) {
+                                if (isCpp) OrangeAccent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isCpp) Icons.Default.Warning else Icons.Default.VideoFile,
+                                    contentDescription = null,
+                                    tint = if (isCpp) OrangeAccent else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = title,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selected) {
+                                            if (isCpp) OrangeAccent else MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        }
+                                    )
+                                    Text(
+                                        text = desc,
+                                        fontSize = 10.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        lineHeight = 14.sp
+                                    )
+                                }
+                                if (selected) {
+                                    Icon(
+                                        Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        tint = if (isCpp) OrangeAccent else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    SettingToggleRow(
+                        title = "Fallback automático para Módulo C++",
+                        subtitle = "Ativa o módulo C++ sob demanda caso MediaCodec falhe ou o container (.mov) não seja suportado",
+                        checked = prefs.allowCppFallback,
+                        onCheckedChange = { viewModel.setAllowCppFallback(it) },
+                        modifier = Modifier.testTag("allow_cpp_fallback_switch")
+                    )
+                }
+            }
+
             // Section 8: Armazenamento e Projetos Compactados (.koda2d)
             SectionHeader(
                 title = "Armazenamento & Compactação (.koda2d)",
@@ -1495,10 +1602,11 @@ private fun SettingToggleRow(
     title: String,
     subtitle: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {

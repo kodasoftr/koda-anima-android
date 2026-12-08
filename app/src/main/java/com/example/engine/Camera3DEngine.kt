@@ -1354,7 +1354,8 @@ object Camera3DEngine {
         renderTransparentAsSky: Boolean = false,
         tickFloat: Float = frameIndex.toFloat(),
         fps: Int = 12,
-        project: com.example.model.AnimationProject? = null
+        project: com.example.model.AnimationProject? = null,
+        applyFilterSmoothing: Boolean = true
     ) {
         val outW = targetBitmap.width.coerceAtLeast(1)
         val outH = targetBitmap.height.coerceAtLeast(1)
@@ -1364,6 +1365,9 @@ object Camera3DEngine {
         paint.alpha = 255
         paint.xfermode = null
         paint.colorFilter = null
+        paint.isAntiAlias = applyFilterSmoothing
+        paint.isFilterBitmap = applyFilterSmoothing
+        paint.isDither = applyFilterSmoothing
 
         val has3DObjects = settings.scene3DObjects.any { it.isVisible && it.meshAssetPath.isNotBlank() }
         val animTimeSec = tickFloat / max(1, fps).toFloat()
@@ -1388,7 +1392,8 @@ object Camera3DEngine {
                         layers = KodanimaGraphicsEngine.composeOrderedFrameLayers(frame),
                         canvas = pc,
                         targetWidth = projectWidth,
-                        targetHeight = projectHeight
+                        targetHeight = projectHeight,
+                        applyFilterSmoothing = applyFilterSmoothing
                     )
                     if (project != null && project.symbolInstances.isNotEmpty()) {
                         KodanimaGraphicsEngine.drawActiveSymbolsToCanvas(
@@ -1412,7 +1417,8 @@ object Camera3DEngine {
                     background = background,
                     drawSkyWhenTransparent = renderTransparentAsSky,
                     project = project,
-                    tickFloat = tickFloat
+                    tickFloat = tickFloat,
+                    applyFilterSmoothing = applyFilterSmoothing
                 )
             } else {
                 val projBmp = KodanimaBitmapPool.acquire(projectWidth, projectHeight, Bitmap.Config.ARGB_8888, Color.TRANSPARENT)

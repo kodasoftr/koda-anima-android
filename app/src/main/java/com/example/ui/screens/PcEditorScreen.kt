@@ -3485,7 +3485,20 @@ private fun PcEditorDialogsAndModals(
                 onApplyRenderEnhancement = { w, h, aa, interp ->
                     viewModel.applyRenderEnhancement(w, h, aa, interp)
                 },
-                onResetRenderEnhancement = { viewModel.resetRenderEnhancement() }
+                onResetRenderEnhancement = { viewModel.resetRenderEnhancement() },
+                exportSettings = uiState.exportSettings,
+                projectWidth = uiState.project.resolution.width,
+                projectHeight = uiState.project.resolution.height,
+                cameraWidth = uiState.project.camera3D.captureWidth,
+                cameraHeight = uiState.project.camera3D.captureHeight,
+                projectFps = uiState.project.fps,
+                hasAudioTracks = uiState.project.mediaAssets.any { it.type == "audio" },
+                isExportRendering = uiState.isExportRendering,
+                fallbackNotice = uiState.exportFallbackNotice,
+                onUpdateExportSettings = { viewModel.updateExportSettings(it) },
+                onApplyWebPreset = { viewModel.applyExportWebPreset(it) },
+                onRenderExport = { viewModel.startRenderExport(context) },
+                onCancelExport = { viewModel.cancelRenderExport() }
             )
         }
         else -> {}

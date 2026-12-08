@@ -550,7 +550,9 @@ data class AppPreferences(
     val savedCustomResolutions: List<com.example.model.ProjectResolution> = emptyList(),
     val colorPalette: ColorPaletteConfig = ColorPaletteConfig(),
     val savedCameraTemplates: List<com.example.model.CameraPresetTemplate> = emptyList(),
-    val universalExportTreeUri: String = ""
+    val universalExportTreeUri: String = "",
+    val videoBackend: VideoBackend = VideoBackend.ANDROID_MEDIACODEC,
+    val allowCppFallback: Boolean = true
 )
 
 data class ZenModeSettings(

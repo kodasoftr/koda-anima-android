@@ -164,6 +164,81 @@ object NativeRustBridge {
     external fun nativeStopMdnsRoom()
 
     @JvmStatic
+    external fun nativeExportInit(): Int
+
+    @JvmStatic
+    external fun nativeExportWake(): Int
+
+    @JvmStatic
+    external fun nativeExportBeginDrain(): Int
+
+    @JvmStatic
+    external fun nativeExportEnterSleep(): Int
+
+    @JvmStatic
+    external fun nativeExportRelease(): Int
+
+    @JvmStatic
+    external fun nativeExportStatus(): Int
+
+    @JvmStatic
+    external fun nativeExportRequestCancel()
+
+    @JvmStatic
+    external fun nativeExportProcessFrameArgb(
+        srcArgb: IntArray,
+        srcW: Int,
+        srcH: Int,
+        dstW: Int,
+        dstH: Int,
+        sharpenAmount: Float,
+        ditherDeband: Boolean,
+        scaleAlgo: Int,
+        colorSpace: Int
+    ): IntArray?
+
+    @JvmStatic
+    external fun nativeExportArgbToI420Padded(
+        srcArgb: IntArray,
+        srcW: Int,
+        srcH: Int,
+        outDims: IntArray
+    ): ByteArray?
+
+    @JvmStatic
+    external fun nativeGifStreamBegin(
+        width: Int,
+        height: Int,
+        repeatCount: Int,
+        dither: Boolean
+    ): Long
+
+    @JvmStatic
+    external fun nativeGifStreamPushFrame(
+        handle: Long,
+        argbPixels: IntArray,
+        delayCs: Int
+    ): Boolean
+
+    @JvmStatic
+    external fun nativeGifStreamFinish(handle: Long): ByteArray?
+
+    @JvmStatic
+    external fun nativeMixAudioTrackStereo(
+        pcmSamples: ShortArray,
+        startSec: Double,
+        trimInSec: Double,
+        trimOutSec: Double,
+        volumePercent: Int,
+        muted: Boolean,
+        solo: Boolean,
+        fadeInSec: Float,
+        fadeOutSec: Float,
+        totalDurationSec: Double,
+        sampleRateHz: Int
+    ): ShortArray?
+
+    @JvmStatic
     external fun nativeGetHardwareCapabilitiesJson(
         supportsVulkan: Boolean,
         glesMajor: Int,
@@ -2440,5 +2515,15 @@ object NativeRustBridge {
         } catch (_: Throwable) {
             false
         }
+    }
+
+    fun exportInit(): Int = if (isNativeAvailable()) runCatching { nativeExportInit() }.getOrDefault(1) else 1
+    fun exportWake(): Int = if (isNativeAvailable()) runCatching { nativeExportWake() }.getOrDefault(2) else 2
+    fun exportBeginDrain(): Int = if (isNativeAvailable()) runCatching { nativeExportBeginDrain() }.getOrDefault(3) else 3
+    fun exportEnterSleep(): Int = if (isNativeAvailable()) runCatching { nativeExportEnterSleep() }.getOrDefault(1) else 1
+    fun exportRelease(): Int = if (isNativeAvailable()) runCatching { nativeExportRelease() }.getOrDefault(0) else 0
+    fun exportStatus(): Int = if (isNativeAvailable()) runCatching { nativeExportStatus() }.getOrDefault(0) else 0
+    fun exportRequestCancel() {
+        if (isNativeAvailable()) runCatching { nativeExportRequestCancel() }
     }
 }

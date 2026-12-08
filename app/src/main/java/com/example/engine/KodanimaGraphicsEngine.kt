@@ -760,7 +760,8 @@ object KodanimaGraphicsEngine {
         backgroundColor: Int = android.graphics.Color.WHITE,
         background: CanvasBackgroundSettings? = null,
         project: AnimationProject? = null,
-        tickFloat: Float = 0f
+        tickFloat: Float = 0f,
+        applyFilterSmoothing: Boolean = true
     ): Bitmap {
         val clearCol = if (background?.style == CanvasBackgroundStyle.TRANSPARENTE) {
             android.graphics.Color.TRANSPARENT
@@ -780,7 +781,8 @@ object KodanimaGraphicsEngine {
             clearBitmap = false,
             background = background,
             project = project,
-            tickFloat = tickFloat
+            tickFloat = tickFloat,
+            applyFilterSmoothing = applyFilterSmoothing
         )
         return bitmap
     }
@@ -959,7 +961,8 @@ object KodanimaGraphicsEngine {
         background: CanvasBackgroundSettings? = null,
         drawSkyWhenTransparent: Boolean = false,
         project: AnimationProject? = null,
-        tickFloat: Float = 0f
+        tickFloat: Float = 0f,
+        applyFilterSmoothing: Boolean = true
     ) {
         val canvas = Canvas(targetBitmap)
         val w = targetBitmap.width
@@ -984,7 +987,8 @@ object KodanimaGraphicsEngine {
             layers = combinedLayers,
             canvas = canvas,
             targetWidth = w,
-            targetHeight = h
+            targetHeight = h,
+            applyFilterSmoothing = applyFilterSmoothing
         )
         if (project != null && project.symbolInstances.isNotEmpty()) {
             drawActiveSymbolsToCanvas(
@@ -1512,7 +1516,8 @@ object KodanimaGraphicsEngine {
         viewportMatrix: android.graphics.Matrix? = null,
         viewportWidth: Int = 0,
         viewportHeight: Int = 0,
-        alphaMultiplier: Float = 1.0f
+        alphaMultiplier: Float = 1.0f,
+        applyFilterSmoothing: Boolean = true
     ) {
         val clampedAlpha = alphaMultiplier.coerceIn(0f, 1f)
         if (layers.isEmpty() || clampedAlpha <= 0.001f) return
@@ -1562,9 +1567,15 @@ object KodanimaGraphicsEngine {
         var sawNonClippedLayerBelow = baseLayerForFirstClipped != null
         var baseMaskReady = false
 
-        val blendPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
-        val maskPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
-            xfermode = DST_IN_XFERMODE
+        val blendPaint = if (applyFilterSmoothing) {
+            Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+        } else {
+            Paint()
+        }
+        val maskPaint = if (applyFilterSmoothing) {
+            Paint(Paint.FILTER_BITMAP_FLAG).apply { xfermode = DST_IN_XFERMODE }
+        } else {
+            Paint().apply { xfermode = DST_IN_XFERMODE }
         }
 
         try {

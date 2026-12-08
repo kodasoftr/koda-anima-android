@@ -21,6 +21,7 @@ import com.example.model.ShortcutRegistry
 import com.example.model.TabletDriverSettings
 import com.example.model.TimelineLayoutMode
 import com.example.model.TouchGestureRegistry
+import com.example.model.VideoBackend
 
 /**
  * Manages persistent storage of application user preferences on disk via SharedPreferences.
@@ -47,6 +48,8 @@ object PreferencesStorageManager {
     private const val KEY_RUST_POWER_PROFILE = "pref_rust_power_profile"
     private const val KEY_RUST_POWER_SUBMODE = "pref_rust_power_submode"
     private const val KEY_APP_LANGUAGE = "pref_app_language"
+    private const val KEY_VIDEO_BACKEND = "pref_video_backend"
+    private const val KEY_ALLOW_CPP_FALLBACK = "pref_allow_cpp_fallback"
 
     // Tablet Keys
     private const val KEY_TAB_CURVE = "pref_tab_curve"
@@ -178,7 +181,9 @@ object PreferencesStorageManager {
             savedCustomResolutions = decodeCustomResolutions(sp.getString(KEY_CUSTOM_RESOLUTIONS_JSON, null)),
             colorPalette = decodeColorPalette(sp.getString(KEY_COLOR_PALETTE_JSON, null)),
             savedCameraTemplates = decodeCameraTemplates(sp.getString(KEY_CAMERA_TEMPLATES_JSON, null)),
-            universalExportTreeUri = sp.getString(KEY_UNIVERSAL_EXPORT_TREE_URI, "") ?: ""
+            universalExportTreeUri = sp.getString(KEY_UNIVERSAL_EXPORT_TREE_URI, "") ?: "",
+            videoBackend = VideoBackend.fromId(sp.getString(KEY_VIDEO_BACKEND, VideoBackend.ANDROID_MEDIACODEC.id)),
+            allowCppFallback = sp.getBoolean(KEY_ALLOW_CPP_FALLBACK, true)
         )
     }
 
@@ -469,6 +474,8 @@ object PreferencesStorageManager {
             .putString(KEY_RUST_POWER_PROFILE, preferences.rustPowerProfile.id)
             .putString(KEY_RUST_POWER_SUBMODE, preferences.rustPowerSubMode.id)
             .putString(KEY_APP_LANGUAGE, preferences.appLanguage)
+            .putString(KEY_VIDEO_BACKEND, preferences.videoBackend.id)
+            .putBoolean(KEY_ALLOW_CPP_FALLBACK, preferences.allowCppFallback)
             .commit()
     }
 

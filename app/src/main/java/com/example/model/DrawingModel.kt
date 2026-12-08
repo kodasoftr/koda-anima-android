@@ -873,6 +873,7 @@ enum class AntiAliasingMode(val labelPt: String) {
 
 enum class ExportFormat(val labelPt: String, val extension: String, val mimeType: String) {
     MP4("Vídeo MP4 (H.264)", "mp4", "video/mp4"),
+    MOV("Vídeo MOV (QuickTime)", "mov", "video/quicktime"),
     WEBM("Vídeo WebM (VP8/VP9)", "webm", "video/webm"),
     GIF("GIF Animado", "gif", "image/gif"),
     PNG_FRAME("Quadro PNG", "png", "image/png"),
@@ -890,7 +891,7 @@ enum class ExportDestinationMode(val labelPt: String) {
 data class RenderEnhancementSettings(
     val width: Int = 1280,
     val height: Int = 720,
-    val antiAliasing: AntiAliasingMode = AntiAliasingMode.FXAA,
+    val antiAliasing: AntiAliasingMode = AntiAliasingMode.NONE,
     val fpsInterpolationEnabled: Boolean = false,
     val targetFps: Int = 24
 )

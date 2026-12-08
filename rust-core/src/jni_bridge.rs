@@ -814,3 +814,255 @@ pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeStampCusto
     })
 }
 
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeExportInit(
+    _env: JNIEnv,
+    _cls: JClass,
+) -> jint {
+    jni_catch(0, || crate::export_engine::rust_export_init() as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeExportWake(
+    _env: JNIEnv,
+    _cls: JClass,
+) -> jint {
+    jni_catch(2, || crate::export_engine::rust_export_wake() as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeExportBeginDrain(
+    _env: JNIEnv,
+    _cls: JClass,
+) -> jint {
+    jni_catch(3, || crate::export_engine::rust_export_begin_drain() as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeExportEnterSleep(
+    _env: JNIEnv,
+    _cls: JClass,
+) -> jint {
+    jni_catch(1, || crate::export_engine::rust_export_enter_sleep() as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeExportRelease(
+    _env: JNIEnv,
+    _cls: JClass,
+) -> jint {
+    jni_catch(0, || crate::export_engine::rust_export_release() as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeExportStatus(
+    _env: JNIEnv,
+    _cls: JClass,
+) -> jint {
+    jni_catch(0, || crate::export_engine::rust_export_status() as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeExportRequestCancel(
+    _env: JNIEnv,
+    _cls: JClass,
+) {
+    jni_catch((), || crate::export_engine::request_export_cancel());
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeExportProcessFrameArgb<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    src_argb: JIntArray<'local>,
+    src_w: jint,
+    src_h: jint,
+    dst_w: jint,
+    dst_h: jint,
+    sharpen_amount: jfloat,
+    dither_deband: jboolean,
+    scale_algo: jint,
+    color_space: jint,
+) -> JIntArray<'local> {
+    jni_catch(JIntArray::default(), || {
+        let sw = src_w.max(0) as usize;
+        let sh = src_h.max(0) as usize;
+        let Some(src_total) = sw.checked_mul(sh) else {
+            return JIntArray::default();
+        };
+        if src_total == 0 {
+            return JIntArray::default();
+        }
+        let mut raw = vec![0i32; src_total];
+        if env.get_int_array_region(&src_argb, 0, &mut raw).is_err() {
+            return JIntArray::default();
+        }
+        let u32_pixels: Vec<u32> = raw.into_iter().map(|v| v as u32).collect();
+        let cfg = crate::export_engine::FilterPipelineConfig {
+            sharpen_amount,
+            dither_deband: dither_deband == JNI_TRUE,
+            scale_algo: crate::export_engine::RustScaleAlgo::from_i32(scale_algo),
+            dst_width: dst_w.max(0) as usize,
+            dst_height: dst_h.max(0) as usize,
+            color_space: crate::export_engine::RustColorSpace::from_i32(color_space),
+        };
+        let out_u32 = crate::export_engine::process_frame_argb(&u32_pixels, sw, sh, &cfg);
+        let Ok(out_arr) = env.new_int_array(out_u32.len() as i32) else {
+            return JIntArray::default();
+        };
+        let out_i32: Vec<jint> = out_u32.into_iter().map(|p| p as jint).collect();
+        if env.set_int_array_region(&out_arr, 0, &out_i32).is_err() {
+            return JIntArray::default();
+        }
+        out_arr
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeExportArgbToI420Padded<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    src_argb: JIntArray<'local>,
+    src_w: jint,
+    src_h: jint,
+    out_dims: JIntArray<'local>,
+) -> JByteArray<'local> {
+    jni_catch(JByteArray::default(), || {
+        let sw = src_w.max(0) as usize;
+        let sh = src_h.max(0) as usize;
+        let Some(total) = sw.checked_mul(sh) else {
+            return JByteArray::default();
+        };
+        if total == 0 {
+            return JByteArray::default();
+        }
+        let mut raw = vec![0i32; total];
+        if env.get_int_array_region(&src_argb, 0, &mut raw).is_err() {
+            return JByteArray::default();
+        }
+        let u32_pixels: Vec<u32> = raw.into_iter().map(|v| v as u32).collect();
+        let (ew, eh, yuv) = crate::export_engine::argb_to_i420_even_padded(&u32_pixels, sw, sh);
+        if !out_dims.is_null() {
+            let dims = [ew as jint, eh as jint];
+            let _ = env.set_int_array_region(&out_dims, 0, &dims);
+        }
+        env.byte_array_from_slice(&yuv).unwrap_or_default()
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeGifStreamBegin(
+    _env: JNIEnv,
+    _cls: JClass,
+    width: jint,
+    height: jint,
+    repeat_count: jint,
+    dither: jboolean,
+) -> jlong {
+    jni_catch(0, || {
+        let w = width.clamp(1, 65535) as u16;
+        let h = height.clamp(1, 65535) as u16;
+        let rep = repeat_count.clamp(0, 65535) as u16;
+        crate::export_engine::gif_stream_begin(w, h, rep, dither == JNI_TRUE) as jlong
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeGifStreamPushFrame<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    handle: jlong,
+    argb_pixels: JIntArray<'local>,
+    delay_cs: jint,
+) -> jboolean {
+    jni_catch(JNI_FALSE, || {
+        let Ok(len) = env.get_array_length(&argb_pixels) else {
+            return JNI_FALSE;
+        };
+        if len <= 0 || handle <= 0 {
+            return JNI_FALSE;
+        }
+        let mut raw = vec![0i32; len as usize];
+        if env.get_int_array_region(&argb_pixels, 0, &mut raw).is_err() {
+            return JNI_FALSE;
+        }
+        let u32_pixels: Vec<u32> = raw.into_iter().map(|v| v as u32).collect();
+        let ok = crate::export_engine::gif_stream_push_frame(
+            handle as u64,
+            &u32_pixels,
+            delay_cs.clamp(1, 65535) as u16,
+        );
+        if ok { JNI_TRUE } else { JNI_FALSE }
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeGifStreamFinish<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    handle: jlong,
+) -> JByteArray<'local> {
+    jni_catch(JByteArray::default(), || {
+        if handle <= 0 {
+            return JByteArray::default();
+        }
+        let bytes = crate::export_engine::gif_stream_finish(handle as u64);
+        env.byte_array_from_slice(&bytes).unwrap_or_default()
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeMixAudioTrackStereo<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    pcm_samples: jni::objects::JShortArray<'local>,
+    start_sec: jni::sys::jdouble,
+    trim_in_sec: jni::sys::jdouble,
+    trim_out_sec: jni::sys::jdouble,
+    volume_percent: jint,
+    muted: jboolean,
+    solo: jboolean,
+    fade_in_sec: jfloat,
+    fade_out_sec: jfloat,
+    total_duration_sec: jni::sys::jdouble,
+    sample_rate_hz: jint,
+) -> jni::objects::JShortArray<'local> {
+    jni_catch(jni::objects::JShortArray::default(), || {
+        let Ok(len) = env.get_array_length(&pcm_samples) else {
+            return jni::objects::JShortArray::default();
+        };
+        if len <= 0 || sample_rate_hz <= 0 {
+            return jni::objects::JShortArray::default();
+        }
+        let mut raw = vec![0i16; len as usize];
+        if env.get_short_array_region(&pcm_samples, 0, &mut raw).is_err() {
+            return jni::objects::JShortArray::default();
+        }
+        let spec = crate::audio_mixer::AudioTrackMixSpec {
+            track_id: "track".to_string(),
+            start_sec,
+            trim_in_sec,
+            trim_out_sec,
+            volume_percent,
+            muted: muted == JNI_TRUE,
+            solo: solo == JNI_TRUE,
+            fade_in_sec,
+            fade_out_sec,
+            stereo_pcm_i16: raw,
+        };
+        let mixed = crate::audio_mixer::mix_tracks_to_stereo_i16(
+            &[spec],
+            total_duration_sec,
+            sample_rate_hz as u32,
+            crate::export_engine::export_cancel_flag(),
+        );
+        let Ok(out) = env.new_short_array(mixed.len() as i32) else {
+            return jni::objects::JShortArray::default();
+        };
+        if env.set_short_array_region(&out, 0, &mixed).is_err() {
+            return jni::objects::JShortArray::default();
+        }
+        out
+    })
+}
+
