@@ -683,6 +683,19 @@ class CanvasTileEngine(
 ) {
     private val tileDrawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
 
+    private class TilePlanScratch {
+        val inv = Matrix()
+        val centerScreen = FloatArray(2)
+        val revealVecProj = FloatArray(2)
+        val centerProj = FloatArray(2)
+        val stepPts = FloatArray(2)
+        val stepProj = FloatArray(2)
+    }
+
+    private val planScratchLocal = object : ThreadLocal<TilePlanScratch>() {
+        override fun initialValue(): TilePlanScratch = TilePlanScratch()
+    }
+
     fun recordTransformDelta(
         panDxPx: Float,
         panDyPx: Float,
@@ -705,11 +718,14 @@ class CanvasTileEngine(
         forceZoomIn: Boolean = false,
         forceZoomOut: Boolean = false,
         pruneOnZoomIn: Boolean = true,
-        pruneCoarseOnZoomIn: Boolean = true
+        pruneCoarseOnZoomIn: Boolean = true,
+        invokeNativePlanner: Boolean = true,
+        updateActiveFrustum: Boolean = true
     ): TilePlan? {
         val safeW = containerWidth.coerceAtLeast(1f)
         val safeH = containerHeight.coerceAtLeast(1f)
-        val inv = Matrix()
+        val scratch = planScratchLocal.get()!!
+        val inv = scratch.inv
         if (!projToScreenMatrix.invert(inv)) return null
 
         val lodLevel = selectLodLevel(screenPxPerProjPx)
@@ -788,17 +804,25 @@ class CanvasTileEngine(
             (maxPreTx + 1) * tileProjSpan,
             (maxPreTy + 1) * tileProjSpan
         )
-        tileCache.setActiveFrustum(expandedFrustum)
+        if (updateActiveFrustum) {
+            tileCache.setActiveFrustum(expandedFrustum)
+        }
 
         val (velX, velY) = viewportTracker.snapshotVelocity(nowMs)
         // Map screen reveal direction (-panVelScreen) into project space for tile build prioritization
-        val centerScreen = floatArrayOf(safeW * 0.5f, safeH * 0.5f)
-        val revealVecProj = floatArrayOf(0f, 0f)
-        val centerProj = FloatArray(2)
+        val centerScreen = scratch.centerScreen
+        centerScreen[0] = safeW * 0.5f
+        centerScreen[1] = safeH * 0.5f
+        val revealVecProj = scratch.revealVecProj
+        revealVecProj[0] = 0f
+        revealVecProj[1] = 0f
+        val centerProj = scratch.centerProj
         inv.mapPoints(centerProj, centerScreen)
         if (hypot(velX, velY) >= 12f) {
-            val stepPts = floatArrayOf(safeW * 0.5f - velX * 0.1f, safeH * 0.5f - velY * 0.1f)
-            val stepProj = FloatArray(2)
+            val stepPts = scratch.stepPts
+            stepPts[0] = safeW * 0.5f - velX * 0.1f
+            stepPts[1] = safeH * 0.5f - velY * 0.1f
+            val stepProj = scratch.stepProj
             inv.mapPoints(stepProj, stepPts)
             revealVecProj[0] = stepProj[0] - centerProj[0]
             revealVecProj[1] = stepProj[1] - centerProj[1]
@@ -837,18 +861,20 @@ class CanvasTileEngine(
         }
 
         // Inform Rust chunk planner + aggressively cull out-of-frustum / stale coarse chunks
-        NativeRustBridge.planViewportChunksJson(
-            sliceId = 0L,
-            generation = nowMs,
-            vpLeft = visibleFrustum.left,
-            vpTop = visibleFrustum.top,
-            vpRight = visibleFrustum.right,
-            vpBottom = visibleFrustum.bottom,
-            screenPxPerWorldPx = screenPxPerProjPx,
-            brushRadiusPx = 64f,
-            overscanWorld = tileProjSpan
-        )
-        if ((isZoomIn && pruneOnZoomIn) || tileCache.usedBytes() > (tileCache.maxBudgetBytes * 0.72f).toInt()) {
+        if (invokeNativePlanner) {
+            NativeRustBridge.planViewportChunksJson(
+                sliceId = 0L,
+                generation = nowMs,
+                vpLeft = visibleFrustum.left,
+                vpTop = visibleFrustum.top,
+                vpRight = visibleFrustum.right,
+                vpBottom = visibleFrustum.bottom,
+                screenPxPerWorldPx = screenPxPerProjPx,
+                brushRadiusPx = 64f,
+                overscanWorld = tileProjSpan
+            )
+        }
+        if (updateActiveFrustum && ((isZoomIn && pruneOnZoomIn) || tileCache.usedBytes() > (tileCache.maxBudgetBytes * 0.72f).toInt())) {
             tileCache.pruneForZoomIn(expandedFrustum, lodLevel, includeCoarseLodCull = pruneCoarseOnZoomIn)
         }
 

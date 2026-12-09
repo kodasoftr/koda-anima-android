@@ -476,7 +476,7 @@ object PreferencesStorageManager {
             .putString(KEY_APP_LANGUAGE, preferences.appLanguage)
             .putString(KEY_VIDEO_BACKEND, preferences.videoBackend.id)
             .putBoolean(KEY_ALLOW_CPP_FALLBACK, preferences.allowCppFallback)
-            .commit()
+            .apply()
     }
 
     // --- Multiplayer Account & Friends Persistence ---
@@ -492,7 +492,7 @@ object PreferencesStorageManager {
         val sp = getPrefs(context)
         val id = sp.getString(KEY_USER_ID, null) ?: run {
             val newId = com.example.model.UserAccount.generateDeviceId()
-            sp.edit().putString(KEY_USER_ID, newId).commit()
+            sp.edit().putString(KEY_USER_ID, newId).apply()
             newId
         }
         val name = sp.getString(KEY_USER_NAME, "Animador ${id.takeLast(4)}") ?: "Animador ${id.takeLast(4)}"
@@ -516,7 +516,7 @@ object PreferencesStorageManager {
             .putString(KEY_USER_AVATAR_URI, account.avatarUri)
             .putString(KEY_USER_AVATAR_BASE64, account.avatarBase64)
             .putLong(KEY_USER_AVATAR_COLOR, account.avatarColor)
-            .commit()
+            .apply()
     }
 
     fun loadFriendsList(context: Context): List<com.example.model.FriendEntry> {
@@ -568,7 +568,7 @@ object PreferencesStorageManager {
                 obj.put("lastSeen", f.lastSeen)
                 array.put(obj)
             }
-            sp.edit().putString(KEY_FRIENDS_JSON, array.toString()).commit()
+            sp.edit().putString(KEY_FRIENDS_JSON, array.toString()).apply()
         } catch (_: Exception) {}
     }
 
@@ -617,7 +617,7 @@ object PreferencesStorageManager {
                 obj.put("timestamp", r.timestamp)
                 array.put(obj)
             }
-            sp.edit().putString(KEY_FRIEND_REQUESTS_JSON, array.toString()).commit()
+            sp.edit().putString(KEY_FRIEND_REQUESTS_JSON, array.toString()).apply()
         } catch (_: Exception) {}
     }
 
@@ -662,7 +662,7 @@ object PreferencesStorageManager {
         try {
             val arr = org.json.JSONArray()
             map.values.forEach { arr.put(it.toJson()) }
-            sp.edit().putString(KEY_BRUSH_OVERRIDES_JSON, arr.toString()).commit()
+            sp.edit().putString(KEY_BRUSH_OVERRIDES_JSON, arr.toString()).apply()
         } catch (_: Exception) {}
     }
 
@@ -687,7 +687,7 @@ object PreferencesStorageManager {
         try {
             val arr = org.json.JSONArray()
             presets.take(com.example.model.TroinhaCustomPreset.MAX_PRESETS).forEach { arr.put(it.toJson()) }
-            sp.edit().putString(KEY_TROINHA_PRESETS_JSON, arr.toString()).commit()
+            sp.edit().putString(KEY_TROINHA_PRESETS_JSON, arr.toString()).apply()
         } catch (_: Exception) {}
     }
 
@@ -709,7 +709,7 @@ object PreferencesStorageManager {
         try {
             val arr = org.json.JSONArray()
             presets.take(com.example.model.BobCustomPreset.MAX_PRESETS).forEach { arr.put(it.toJson()) }
-            sp.edit().putString(KEY_BOB_PRESETS_JSON, arr.toString()).commit()
+            sp.edit().putString(KEY_BOB_PRESETS_JSON, arr.toString()).apply()
         } catch (_: Exception) {}
     }
 }

@@ -742,9 +742,18 @@ fn apply_krita_param(
                 spec.scatter = v.clamp(0.0, 2.0);
             }
         }
-        "angle" | "rotation" => {
+        "angle" => {
             if let Ok(v) = val.parse::<f32>() {
                 spec.angle_deg = v.clamp(-180.0, 180.0);
+            }
+        }
+        "rotation" => {
+            if let Ok(v) = val.parse::<f32>() {
+                if v.abs() <= 1.0 && spec.angular_jitter == 0.0 {
+                    spec.angular_jitter = v.clamp(0.0, 1.0);
+                } else if v.abs() > 1.0 {
+                    spec.angle_deg = v.clamp(-180.0, 180.0);
+                }
             }
         }
         "angularjitter" | "rotationjitter" => {
@@ -1084,14 +1093,41 @@ fn parse_gbr_bytes(bytes: &[u8], file_name: &str) -> Result<ParsedKritaBrushDto,
 
 fn parse_gih_bytes(bytes: &[u8], file_name: &str) -> Result<ParsedKritaBrushDto, KritaEngineError> {
     let text = String::from_utf8_lossy(bytes);
-    let Some(first_gimp_off) = bytes.windows(4).position(|w| w == b"GIMP") else {
-        return Err(KritaEngineError::UnsupportedFormat);
-    };
-    if first_gimp_off < 20 {
-        return Err(KritaEngineError::UnsupportedFormat);
+    let mut search_from = 0usize;
+    let mut start_cursor: Option<usize> = None;
+    while let Some(slice) = bytes.get(search_from..) {
+        let Some(rel) = slice.windows(4).position(|w| w == b"GIMP") else {
+            break;
+        };
+        let gimp_off = search_from + rel;
+        search_from = gimp_off.saturating_add(1);
+        if gimp_off < 20 {
+            continue;
+        }
+        let candidate = gimp_off - 20;
+        let avail = bytes.len().saturating_sub(candidate);
+        if avail < 28 {
+            continue;
+        }
+        let cslice = &bytes[candidate..];
+        let hdr_size = read_u32_be(cslice, 0).unwrap_or(0) as usize;
+        let version = read_u32_be(cslice, 4).unwrap_or(0);
+        let w = read_u32_be(cslice, 8).unwrap_or(0);
+        let h = read_u32_be(cslice, 12).unwrap_or(0);
+        let bpp = read_u32_be(cslice, 16).unwrap_or(0);
+        if version == 2
+            && (28..=avail).contains(&hdr_size)
+            && (1..=4096).contains(&w)
+            && (1..=4096).contains(&h)
+            && (1..=4).contains(&bpp)
+            && parse_gbr_cell(cslice, file_name).is_ok()
+        {
+            start_cursor = Some(candidate);
+            break;
+        }
     }
 
-    let mut cursor = first_gimp_off - 20;
+    let mut cursor = start_cursor.ok_or(KritaEngineError::UnsupportedFormat)?;
     let mut primary: Option<ParsedKritaBrushDto> = None;
     let mut frames = Vec::new();
     let max_cells = 32usize;

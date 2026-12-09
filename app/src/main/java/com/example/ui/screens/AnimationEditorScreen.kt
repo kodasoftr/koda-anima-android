@@ -154,29 +154,6 @@ fun AnimationEditorScreen(
     var showProcreateBrushes by remember { mutableStateOf(false) }
     var showExtraToolsMenu by remember { mutableStateOf(false) }
     val mobileFocusRequester = remember { FocusRequester() }
-    var movieClipElapsedTicks by remember { mutableFloatStateOf(0f) }
-
-    val hasMovieClips = remember(uiState.project.symbolInstances, uiState.project.symbols) {
-        uiState.project.symbolInstances.any { it.behavior == com.example.model.SymbolBehavior.MOVIE_CLIP } ||
-            uiState.project.symbols.any { sym -> sym.symbolInstances.any { it.behavior == com.example.model.SymbolBehavior.MOVIE_CLIP } }
-    }
-    LaunchedEffect(hasMovieClips, uiState.project.fps) {
-        if (!hasMovieClips) {
-            movieClipElapsedTicks = 0f
-            return@LaunchedEffect
-        }
-        val fps = uiState.project.fps.coerceAtLeast(1)
-        var lastNs = 0L
-        while (true) {
-            withFrameNanos { now ->
-                if (lastNs != 0L) {
-                    val dtSec = ((now - lastNs).coerceIn(0L, 100_000_000L)) / 1_000_000_000f
-                    movieClipElapsedTicks += dtSec * fps
-                }
-                lastNs = now
-            }
-        }
-    }
 
     LaunchedEffect(Unit) {
         runCatching { mobileFocusRequester.requestFocus() }
@@ -665,7 +642,6 @@ fun AnimationEditorScreen(
                 isSymbolTransformMode = uiState.isSymbolTransformMode,
                 dimmedParentSceneProject = if (uiState.symbolEditStack.isNotEmpty()) viewModel.canonicalProject(uiState) else null,
                 editInPlaceRootInstanceId = uiState.symbolEditStack.firstOrNull()?.instanceId,
-                movieClipElapsedTicks = movieClipElapsedTicks,
                 onSelectSymbolInstance = { viewModel.selectSymbolInstance(it) },
                 onEnterSymbolEdit = { viewModel.enterSymbolEdit(it) },
                 onTransformSymbolInstance = { id, dx, dy, sx, sy, dRotZ ->

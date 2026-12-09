@@ -91,6 +91,16 @@ object KodanimaGraphicsEngine {
     private val meshWarpedTextureCache = object : LruCache<String, Bitmap>(16) {}
     private val symbolMasterBitmapCache = object : LruCache<String, Bitmap>(24) {}
 
+    private data class BackdropCacheKey(
+        val isSky: Boolean,
+        val w: Int,
+        val h: Int,
+        val bgSettings: CanvasBackgroundSettings,
+        val drawSkyWhenTransparent: Boolean
+    )
+
+    private val backdropBitmapCache = object : LruCache<BackdropCacheKey, Bitmap>(4) {}
+
     fun registerBucketTextureBitmap(uriString: String, bitmap: Bitmap) {
         if (uriString.isBlank() || bitmap.isRecycled) return
         bucketTextureBitmapCache.put(uriString, bitmap)
@@ -274,6 +284,8 @@ object KodanimaGraphicsEngine {
         val layerAlphaPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
         val strokeIsolationPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
         val innerLayerSavePaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+        val stackBlendPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+        val stackMaskPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply { xfermode = DST_IN_XFERMODE }
         val haloPaint = Paint(PAINT_QUALITY_FLAGS).apply {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
@@ -521,6 +533,55 @@ object KodanimaGraphicsEngine {
         bgSettings: CanvasBackgroundSettings
     ) {
         if (width <= 0f || height <= 0f) return
+        val scratch = scratchThreadLocal.get()!!
+        if (bgSettings.skyMode == SkyBackdropMode.SOLIDO) {
+            val lightCol = if (bgSettings.skyLightColor != 0xFF3E4E75L) {
+                bgSettings.skyLightColor.toInt()
+            } else {
+                bgSettings.skyTopColor.toInt()
+            }
+            val p = scratch.fillPaint
+            p.shader = null
+            p.colorFilter = null
+            p.color = lightCol
+            canvas.drawRect(0f, 0f, width, height, p)
+            return
+        }
+        val wi = width.roundToInt()
+        val hi = height.roundToInt()
+        if (wi in 1..2048 && hi in 1..2048) {
+            val key = BackdropCacheKey(
+                isSky = true,
+                w = wi,
+                h = hi,
+                bgSettings = bgSettings,
+                drawSkyWhenTransparent = false
+            )
+            var cached = backdropBitmapCache.get(key)
+            if (cached == null || cached.isRecycled) {
+                cached = Bitmap.createBitmap(wi, hi, Bitmap.Config.ARGB_8888)
+                drawSkyBackdropUncached(Canvas(cached), wi.toFloat(), hi.toFloat(), bgSettings)
+                backdropBitmapCache.put(key, cached)
+            }
+            val bp = scratch.layerAlphaPaint
+            bp.alpha = 255
+            bp.colorFilter = null
+            bp.xfermode = null
+            bp.isFilterBitmap = true
+            scratch.rectF.set(0f, 0f, width, height)
+            canvas.drawBitmap(cached, null, scratch.rectF, bp)
+            return
+        }
+        drawSkyBackdropUncached(canvas, width, height, bgSettings)
+    }
+
+    private fun drawSkyBackdropUncached(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        bgSettings: CanvasBackgroundSettings
+    ) {
+        if (width <= 0f || height <= 0f) return
         val lightCol = if (bgSettings.skyLightColor != 0xFF3E4E75L) {
             bgSettings.skyLightColor.toInt()
         } else {
@@ -637,6 +698,53 @@ object KodanimaGraphicsEngine {
             return
         }
 
+        val scratch = scratchThreadLocal.get()!!
+        val hasTextureOverlay = bgSettings.style == CanvasBackgroundStyle.TEXTURA ||
+            (bgSettings.texturePattern != CanvasTexturePattern.NENHUMA && bgSettings.textureIntensity > 0.01f)
+        if (bgSettings.style == CanvasBackgroundStyle.SOLIDO && !hasTextureOverlay) {
+            val p = scratch.fillPaint
+            p.shader = null
+            p.colorFilter = null
+            p.color = bgSettings.primaryColor.toInt()
+            canvas.drawRect(0f, 0f, width, height, p)
+            return
+        }
+
+        val wi = width.roundToInt()
+        val hi = height.roundToInt()
+        if (wi in 1..2048 && hi in 1..2048) {
+            val key = BackdropCacheKey(
+                isSky = false,
+                w = wi,
+                h = hi,
+                bgSettings = bgSettings,
+                drawSkyWhenTransparent = drawSkyWhenTransparent
+            )
+            var cached = backdropBitmapCache.get(key)
+            if (cached == null || cached.isRecycled) {
+                cached = Bitmap.createBitmap(wi, hi, Bitmap.Config.ARGB_8888)
+                drawProjectBackgroundUncached(Canvas(cached), wi.toFloat(), hi.toFloat(), bgSettings)
+                backdropBitmapCache.put(key, cached)
+            }
+            val bp = scratch.layerAlphaPaint
+            bp.alpha = 255
+            bp.colorFilter = null
+            bp.xfermode = null
+            bp.isFilterBitmap = true
+            scratch.rectF.set(0f, 0f, width, height)
+            canvas.drawBitmap(cached, null, scratch.rectF, bp)
+            return
+        }
+
+        drawProjectBackgroundUncached(canvas, width, height, bgSettings)
+    }
+
+    private fun drawProjectBackgroundUncached(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        bgSettings: CanvasBackgroundSettings
+    ) {
         val c1 = bgSettings.primaryColor.toInt()
         val c2 = bgSettings.secondaryColor.toInt()
         val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -1567,15 +1675,17 @@ object KodanimaGraphicsEngine {
         var sawNonClippedLayerBelow = baseLayerForFirstClipped != null
         var baseMaskReady = false
 
-        val blendPaint = if (applyFilterSmoothing) {
-            Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
-        } else {
-            Paint()
+        val scratch = scratchThreadLocal.get()!!
+        val blendPaint = scratch.stackBlendPaint.apply {
+            isFilterBitmap = applyFilterSmoothing
+            isDither = applyFilterSmoothing
+            alpha = 255
+            colorFilter = null
+            xfermode = null
         }
-        val maskPaint = if (applyFilterSmoothing) {
-            Paint(Paint.FILTER_BITMAP_FLAG).apply { xfermode = DST_IN_XFERMODE }
-        } else {
-            Paint().apply { xfermode = DST_IN_XFERMODE }
+        val maskPaint = scratch.stackMaskPaint.apply {
+            isFilterBitmap = applyFilterSmoothing
+            xfermode = DST_IN_XFERMODE
         }
 
         try {
@@ -4152,16 +4262,28 @@ object KodanimaGraphicsEngine {
                 cur.copyInto(tmp)
                 for (y in 0 until height) {
                     val row = y * width
+                    val y0 = if (y > 0) y - 1 else 0
+                    val y1 = if (y < height - 1) y + 1 else height - 1
                     for (x in 0 until width) {
                         val i = row + x
                         if (cur[i]) continue
-                        if ((x > 0 && cur[i - 1]) ||
-                            (x < width - 1 && cur[i + 1]) ||
-                            (y > 0 && cur[i - width]) ||
-                            (y < height - 1 && cur[i + width])
-                        ) {
-                            tmp[i] = true
+                        val x0 = if (x > 0) x - 1 else 0
+                        val x1 = if (x < width - 1) x + 1 else width - 1
+                        var hit = false
+                        var ny = y0
+                        while (ny <= y1 && !hit) {
+                            val nRow = ny * width
+                            var nx = x0
+                            while (nx <= x1) {
+                                if (cur[nRow + nx]) {
+                                    hit = true
+                                    break
+                                }
+                                nx++
+                            }
+                            ny++
                         }
+                        if (hit) tmp[i] = true
                     }
                 }
                 val swap = cur; cur = tmp; tmp = swap
@@ -4170,16 +4292,31 @@ object KodanimaGraphicsEngine {
                 cur.copyInto(tmp)
                 for (y in 0 until height) {
                     val row = y * width
+                    val y0 = y - 1
+                    val y1 = y + 1
                     for (x in 0 until width) {
                         val i = row + x
                         if (!cur[i]) continue
-                        if (x == 0 || !cur[i - 1] ||
-                            x == width - 1 || !cur[i + 1] ||
-                            y == 0 || !cur[i - width] ||
-                            y == height - 1 || !cur[i + width]
-                        ) {
-                            tmp[i] = false
+                        var open = false
+                        var ny = y0
+                        while (ny <= y1 && !open) {
+                            if (ny < 0 || ny >= height) {
+                                open = true
+                                break
+                            }
+                            val nRow = ny * width
+                            var nx = x - 1
+                            val x1 = x + 1
+                            while (nx <= x1) {
+                                if (nx < 0 || nx >= width || !cur[nRow + nx]) {
+                                    open = true
+                                    break
+                                }
+                                nx++
+                            }
+                            ny++
                         }
+                        if (open) tmp[i] = false
                     }
                 }
                 val swap = cur; cur = tmp; tmp = swap
@@ -4554,5 +4691,131 @@ object KodanimaGraphicsEngine {
         }
 
         return sheetBitmap
+    }
+
+    /**
+     * O(1)-per-stroke structural content hash avoiding full `List<StrokePoint>.hashCode()`
+     * traversals on every Compose recomposition or DrawScope frame.
+     */
+    fun computeStrokeContentHash(s: DrawingStroke): Int {
+        var h = s.id.hashCode()
+        h = 31 * h + s.authorId.hashCode()
+        h = 31 * h + s.tool.ordinal
+        h = 31 * h + s.color.hashCode()
+        h = 31 * h + java.lang.Float.floatToRawIntBits(s.brushSize)
+        h = 31 * h + java.lang.Float.floatToRawIntBits(s.opacity)
+        h = 31 * h + (if (s.isFilled) 1 else 0)
+        h = 31 * h + s.brushPresetId
+        h = 31 * h + (s.customBrushParams?.hashCode() ?: 0)
+        h = 31 * h + (s.clipPolygon?.size ?: 0)
+        h = 31 * h + (if (s.clipInverted) 1 else 0)
+        h = 31 * h + java.lang.Float.floatToRawIntBits(s.clipBoundsWidth)
+        h = 31 * h + java.lang.Float.floatToRawIntBits(s.clipBoundsHeight)
+        h = 31 * h + java.lang.Float.floatToRawIntBits(s.minX)
+        h = 31 * h + java.lang.Float.floatToRawIntBits(s.minY)
+        h = 31 * h + java.lang.Float.floatToRawIntBits(s.maxX)
+        h = 31 * h + java.lang.Float.floatToRawIntBits(s.maxY)
+        h = 31 * h + java.lang.Float.floatToRawIntBits(s.bucketOpacity)
+        h = 31 * h + s.bucketFillModeName.hashCode()
+        h = 31 * h + s.bucketGradientTypeName.hashCode()
+        h = 31 * h + java.lang.Float.floatToRawIntBits(s.bucketGradientAngleDeg)
+        h = 31 * h + (s.bucketGradientStopsJson?.hashCode() ?: 0)
+        h = 31 * h + (s.bucketTextureUri?.hashCode() ?: 0)
+        h = 31 * h + java.lang.Float.floatToRawIntBits(s.bucketTextureScale)
+        h = 31 * h + java.lang.Float.floatToRawIntBits(s.bucketTextureRotationDeg)
+        h = 31 * h + s.bucketMeshGridDensity
+        h = 31 * h + (s.bucketMeshControlPoints?.size ?: 0)
+        val pCount = s.points.size
+        h = 31 * h + pCount
+        if (pCount > 0) {
+            val first = s.points[0]
+            val mid = s.points[pCount ushr 1]
+            val last = s.points[pCount - 1]
+            h = 31 * h + java.lang.Float.floatToRawIntBits(first.x)
+            h = 31 * h + java.lang.Float.floatToRawIntBits(first.y)
+            h = 31 * h + java.lang.Float.floatToRawIntBits(first.pressure)
+            h = 31 * h + java.lang.Float.floatToRawIntBits(mid.x)
+            h = 31 * h + java.lang.Float.floatToRawIntBits(mid.y)
+            h = 31 * h + java.lang.Float.floatToRawIntBits(last.x)
+            h = 31 * h + java.lang.Float.floatToRawIntBits(last.y)
+            h = 31 * h + java.lang.Float.floatToRawIntBits(last.pressure)
+        }
+        return h
+    }
+
+    fun computeLayerContentHash(layer: Layer): Int {
+        var h = layer.id.hashCode()
+        h = 31 * h + layer.name.hashCode()
+        h = 31 * h + (if (layer.isVisible) 1 else 0)
+        h = 31 * h + (if (layer.isLocked) 1 else 0)
+        h = 31 * h + java.lang.Float.floatToRawIntBits(layer.opacity)
+        h = 31 * h + (layer.referenceImageUri?.hashCode() ?: 0)
+        h = 31 * h + layer.blendEffect.ordinal
+        h = 31 * h + (if (layer.isClippingMask) 1 else 0)
+        h = 31 * h + (layer.imageAttachment?.hashCode() ?: 0)
+        h = 31 * h + (if (layer.isBucketLayer) 1 else 0)
+        h = 31 * h + (if (layer.isBucketReference) 1 else 0)
+        h = 31 * h + (layer.celHoldTicks ?: -1)
+        h = 31 * h + (layer.celStartTick ?: -1)
+        h = 31 * h + (if (layer.placeBelowFrame) 1 else 0)
+        val strokes = layer.strokes
+        h = 31 * h + strokes.size
+        for (i in strokes.indices) {
+            h = 31 * h + computeStrokeContentHash(strokes[i])
+        }
+        return h
+    }
+
+    fun computeLayersContentHash(layers: List<Layer>): Int {
+        var h = layers.size
+        for (i in layers.indices) {
+            h = 31 * h + computeLayerContentHash(layers[i])
+        }
+        return h
+    }
+
+    fun computeOnionSlicesHash(
+        prevLayers: List<List<Layer>>,
+        nextLayers: List<List<Layer>>
+    ): Int {
+        var h = prevLayers.size * 31 + nextLayers.size
+        for (i in prevLayers.indices) {
+            h = 31 * h + computeLayersContentHash(prevLayers[i])
+        }
+        for (i in nextLayers.indices) {
+            h = 31 * h + computeLayersContentHash(nextLayers[i])
+        }
+        return h
+    }
+
+    fun computeSymbolDefinitionContentHash(sym: TimelineSymbolDefinition): Int {
+        var h = sym.id.hashCode()
+        h = 31 * h + sym.name.hashCode()
+        h = 31 * h + sym.type.ordinal
+        h = 31 * h + sym.behavior.ordinal
+        h = 31 * h + sym.totalInternalTicks
+        h = 31 * h + (if (sym.loopInternalAnimation) 1 else 0)
+        h = 31 * h + java.lang.Float.floatToRawIntBits(sym.pivotX)
+        h = 31 * h + java.lang.Float.floatToRawIntBits(sym.pivotY)
+        h = 31 * h + (if (sym.hasCustomPivot) 1 else 0)
+        h = 31 * h + java.lang.Float.floatToRawIntBits(sym.sourceWidth)
+        h = 31 * h + java.lang.Float.floatToRawIntBits(sym.sourceHeight)
+        h = 31 * h + sym.symbolInstances.hashCode()
+        h = 31 * h + sym.internalFrames.size
+        for (f in sym.internalFrames) {
+            h = 31 * h + f.id.hashCode()
+            h = 31 * h + f.holdFrames
+            h = 31 * h + computeLayersContentHash(f.layers)
+            h = 31 * h + computeLayersContentHash(f.localLayers)
+        }
+        return h
+    }
+
+    fun computeSymbolsContentHash(symbols: List<TimelineSymbolDefinition>): Int {
+        var h = symbols.size
+        for (i in symbols.indices) {
+            h = 31 * h + computeSymbolDefinitionContentHash(symbols[i])
+        }
+        return h
     }
 }

@@ -232,12 +232,17 @@ fun TimelineBar(
 
     var viewportWidthPx by remember { mutableFloatStateOf(0f) }
 
-    // Keep Pinca & active tick smoothly visible during playback / stepping
+    // Keep Pinca & active tick visible during playback (immediate) / stepping (animated)
     LaunchedEffect(currentTimelineTick, isPlaying) {
         if (activeScrubTimeMs == null) {
             val targetPx = with(density) { (currentTimelineTick * dpPerTick).dp.toPx() }.toInt()
             val halfView = (viewportWidthPx * 0.35f).toInt()
-            scrollState.animateScrollTo((targetPx - halfView).coerceAtLeast(0))
+            val dest = (targetPx - halfView).coerceAtLeast(0)
+            if (isPlaying) {
+                scrollState.scrollTo(dest)
+            } else {
+                scrollState.animateScrollTo(dest)
+            }
         }
     }
 

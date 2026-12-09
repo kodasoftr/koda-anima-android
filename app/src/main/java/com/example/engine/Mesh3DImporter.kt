@@ -458,7 +458,7 @@ object Mesh3DImporter {
                 else -> parseObj(bytes.toString(Charsets.UTF_8), siblingResolver)
             }
         }
-        if (rawMeshes.isEmpty()) return null
+        if (rawMeshes.isEmpty() && parsedBones.isEmpty()) return null
         return normalizeAndWrapScene(UUID.randomUUID().toString(), baseName, rawMeshes, animData = parsedAnimData, bones = parsedBones)
     }
 
@@ -511,7 +511,7 @@ object Mesh3DImporter {
                 else -> parseObj(bytes.toString(Charsets.UTF_8), resolver)
             }
         }
-        if (rawMeshes.isEmpty()) return null
+        if (rawMeshes.isEmpty() && parsedBones.isEmpty()) return null
         if (rawMeshes.all { it.texturePixels == null } && siblingIndex.isNotEmpty()) {
             val fallbackImgFile = findBestFallbackTextureFile(siblingIndex, cleanName)
             val fallbackTex = fallbackImgFile?.let {

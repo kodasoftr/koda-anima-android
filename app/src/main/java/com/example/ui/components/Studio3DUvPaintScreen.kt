@@ -64,6 +64,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -87,6 +88,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.engine.Camera3DEngine
+import com.example.engine.KodanimaBitmapPool
 import com.example.engine.NativeGL3DEngine
 import com.example.engine.Studio3DPaintEngine
 import com.example.model.BrushDynamicParams
@@ -103,6 +105,7 @@ import com.example.ui.theme.NeonGreen
 import com.example.ui.theme.NeonPink
 import com.example.ui.theme.OrangeAccent
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /**
@@ -177,6 +180,16 @@ fun Studio3DUvPaintScreen(
     var isInteracting by remember { mutableStateOf(false) }
 
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var sparePreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            KodanimaBitmapPool.release(previewBitmap)
+            KodanimaBitmapPool.release(sparePreviewBitmap)
+            previewBitmap = null
+            sparePreviewBitmap = null
+        }
+    }
 
     BoxWithConstraints(
         modifier = modifier
@@ -221,12 +234,22 @@ fun Studio3DUvPaintScreen(
             shading
         ) {
             val obj = selectedObj
+            val prevDisplayed = previewBitmap
+            val reusableSpare = sparePreviewBitmap
+            sparePreviewBitmap = null
             if (obj == null) {
                 previewBitmap = null
+                if (reusableSpare != null && reusableSpare !== prevDisplayed) {
+                    KodanimaBitmapPool.release(reusableSpare)
+                }
+                if (prevDisplayed != null) {
+                    sparePreviewBitmap = prevDisplayed
+                }
                 return@LaunchedEffect
             }
             val result = withContext(Dispatchers.Default) {
-                Camera3DEngine.renderSceneObjectsSoftware3D(
+                ensureActive()
+                val res = Camera3DEngine.renderSceneObjectsSoftware3D(
                     outW = renderW,
                     outH = renderH,
                     sceneObjects = listOf(obj),
@@ -242,10 +265,20 @@ fun Studio3DUvPaintScreen(
                     vpCy = vpCy,
                     worldUnitScale = worldUnitScale,
                     selectedObjectId = null,
-                    shadingMode = shading
+                    shadingMode = shading,
+                    reuseBitmap = reusableSpare
                 )
+                if (reusableSpare != null && res?.first !== reusableSpare) {
+                    KodanimaBitmapPool.release(reusableSpare)
+                }
+                res
             }
-            previewBitmap = result?.first
+            ensureActive()
+            val nextBmp = result?.first
+            previewBitmap = nextBmp
+            if (prevDisplayed != null && prevDisplayed !== nextBmp) {
+                sparePreviewBitmap = prevDisplayed
+            }
         }
 
         // Fullscreen 3D Viewport Image

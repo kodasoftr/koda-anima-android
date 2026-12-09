@@ -73,8 +73,33 @@ object Studio3DPaintEngine {
 
     private const val UNDO_TILE_SIZE = 256
 
-    private val decodedTexCache = object : LruCache<Int, DecodedTextureBuffer>(36) {}
-    private val compositeTexCache = object : LruCache<Int, DecodedTextureBuffer>(20) {}
+    private data class DecodedTexCacheKey(
+        val length: Int,
+        val fullHash: Int,
+        val edgeHash: Int
+    )
+
+    private data class CompositeTexCacheKey(
+        val objectId: String,
+        val contentHash: Int
+    )
+
+    private fun buildDecodedTexKey(base64: String): DecodedTexCacheKey {
+        val len = base64.length
+        var edge = len
+        val prefixEnd = min(64, len)
+        for (i in 0 until prefixEnd) {
+            edge = edge * 31 + base64[i].code
+        }
+        val suffixStart = max(prefixEnd, len - 64)
+        for (i in suffixStart until len) {
+            edge = edge * 31 + base64[i].code
+        }
+        return DecodedTexCacheKey(length = len, fullHash = base64.hashCode(), edgeHash = edge)
+    }
+
+    private val decodedTexCache = object : LruCache<DecodedTexCacheKey, DecodedTextureBuffer>(36) {}
+    private val compositeTexCache = object : LruCache<CompositeTexCacheKey, DecodedTextureBuffer>(20) {}
 
     private class PickScratchBuffers {
         var projX = FloatArray(0)
@@ -172,6 +197,20 @@ object Studio3DPaintEngine {
         compositeTexCache.evictAll()
     }
 
+    fun evictCompositeCacheForObject(objectId: String) {
+        val snapshot = compositeTexCache.snapshot()
+        for (k in snapshot.keys) {
+            if (k.objectId == objectId) {
+                compositeTexCache.remove(k)
+            }
+        }
+    }
+
+    fun hasCompositeCacheForObject(objectId: String): Boolean {
+        val snapshot = compositeTexCache.snapshot()
+        return snapshot.keys.any { it.objectId == objectId }
+    }
+
     fun trimMemory(level: Int) {
         when {
             level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
@@ -214,7 +253,7 @@ object Studio3DPaintEngine {
      */
     fun decodePixelsFromBase64(base64: String?): DecodedTextureBuffer? {
         if (base64.isNullOrBlank()) return null
-        val key = base64.hashCode() xor (base64.length * 31)
+        val key = buildDecodedTexKey(base64)
         decodedTexCache.get(key)?.let { return it }
         return try {
             val bytes = Base64.decode(base64, Base64.DEFAULT)
@@ -836,8 +875,8 @@ object Studio3DPaintEngine {
             }
 
             liveRevisionCounter.incrementAndGet()
-            // Evict composite cache for this object so software 3D / GL preview refreshes immediately
-            compositeTexCache.evictAll()
+            // Evict composite cache for this object only so software 3D / GL preview refreshes immediately
+            evictCompositeCacheForObject(obj.id)
         }
 
         val updatedLayers = if (obj.paintLayers.isEmpty()) {
@@ -922,7 +961,7 @@ object Studio3DPaintEngine {
             texWidth = sessSnapshot.width,
             texHeight = sessSnapshot.height
         )
-        clearCaches()
+        evictCompositeCacheForObject(obj.id)
         return obj.copy(
             paintLayers = updatedLayers,
             activePaintLayerIndex = targetIdx
@@ -1043,7 +1082,7 @@ object Studio3DPaintEngine {
 
         val updatedLayers = obj.paintLayers.toMutableList()
         updatedLayers[idx] = layer.copy(pixelsBase64 = b64, texWidth = w, texHeight = h)
-        clearCaches()
+        evictCompositeCacheForObject(obj.id)
         liveRevisionCounter.incrementAndGet()
         return obj.copy(paintLayers = updatedLayers, activePaintLayerIndex = idx)
     }
@@ -1053,7 +1092,8 @@ object Studio3DPaintEngine {
      */
     fun applyUvSeamPaddingToLayer(
         layer: ObjectTexturePaintLayer,
-        radiusPx: Int = 4
+        radiusPx: Int = 4,
+        objectId: String? = null
     ): ObjectTexturePaintLayer {
         if (layer.pixelsBase64.isNullOrBlank()) return layer
         val maxTex = resolveTierMaxPaintTex()
@@ -1081,7 +1121,11 @@ object Studio3DPaintEngine {
                 cur.dirty = false
             }
         }
-        clearCaches()
+        if (objectId != null) {
+            evictCompositeCacheForObject(objectId)
+        } else {
+            compositeTexCache.evictAll()
+        }
         liveRevisionCounter.incrementAndGet()
         return layer.copy(pixelsBase64 = outB64, texWidth = w, texHeight = h)
     }
@@ -1306,56 +1350,72 @@ object Studio3DPaintEngine {
     ): String {
         val flushedObj = flushActivePaintSession(obj)
         val outSize = texSize.coerceIn(128, resolveTierMaxPaintTex())
-        val outBmp = Bitmap.createBitmap(outSize, outSize, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(outBmp)
+        val outBmp = KodanimaBitmapPool.acquire(outSize, outSize, Bitmap.Config.ARGB_8888, Color.TRANSPARENT)
+        val dstRect = Rect(0, 0, outSize, outSize)
         val drawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+        try {
+            val canvas = Canvas(outBmp)
+            val baseColor = baseSubMesh?.baseColorArgb ?: flushedObj.colorTint.toInt()
+            val activeSlot = flushedObj.uvSlots.getOrNull(flushedObj.activeUvSlotIndex) ?: flushedObj.uvSlots.firstOrNull()
+            val bakedBuf = decodePixelsFromBase64(flushedObj.bakedTextureBase64)
+            val slotBuf = decodePixelsFromBase64(activeSlot?.textureBase64)
 
-        val baseColor = baseSubMesh?.baseColorArgb ?: flushedObj.colorTint.toInt()
-        val activeSlot = flushedObj.uvSlots.getOrNull(flushedObj.activeUvSlotIndex) ?: flushedObj.uvSlots.firstOrNull()
-        val bakedBuf = decodePixelsFromBase64(flushedObj.bakedTextureBase64)
-        val slotBuf = decodePixelsFromBase64(activeSlot?.textureBase64)
+            when {
+                bakedBuf != null -> {
+                    val bBmp = KodanimaBitmapPool.acquire(bakedBuf.width, bakedBuf.height, Bitmap.Config.ARGB_8888, null)
+                    try {
+                        bBmp.setPixels(bakedBuf.pixels, 0, bakedBuf.width, 0, 0, bakedBuf.width, bakedBuf.height)
+                        canvas.drawBitmap(bBmp, null, dstRect, drawPaint)
+                    } finally {
+                        KodanimaBitmapPool.release(bBmp)
+                    }
+                }
+                slotBuf != null -> {
+                    val sBmp = KodanimaBitmapPool.acquire(slotBuf.width, slotBuf.height, Bitmap.Config.ARGB_8888, null)
+                    try {
+                        sBmp.setPixels(slotBuf.pixels, 0, slotBuf.width, 0, 0, slotBuf.width, slotBuf.height)
+                        canvas.drawBitmap(sBmp, null, dstRect, drawPaint)
+                    } finally {
+                        KodanimaBitmapPool.release(sBmp)
+                    }
+                }
+                baseSubMesh?.texturePixels != null && baseSubMesh.textureWidth > 0 && baseSubMesh.textureHeight > 0 -> {
+                    val bBmp = KodanimaBitmapPool.acquire(baseSubMesh.textureWidth, baseSubMesh.textureHeight, Bitmap.Config.ARGB_8888, null)
+                    try {
+                        bBmp.setPixels(baseSubMesh.texturePixels, 0, baseSubMesh.textureWidth, 0, 0, baseSubMesh.textureWidth, baseSubMesh.textureHeight)
+                        canvas.drawBitmap(bBmp, null, dstRect, drawPaint)
+                    } finally {
+                        KodanimaBitmapPool.release(bBmp)
+                    }
+                }
+                else -> {
+                    canvas.drawColor(baseColor)
+                }
+            }
 
-        when {
-            bakedBuf != null -> {
-                val bBmp = Bitmap.createBitmap(bakedBuf.width, bakedBuf.height, Bitmap.Config.ARGB_8888)
-                bBmp.setPixels(bakedBuf.pixels, 0, bakedBuf.width, 0, 0, bakedBuf.width, bakedBuf.height)
-                canvas.drawBitmap(bBmp, null, Rect(0, 0, outSize, outSize), drawPaint)
-                bBmp.recycle()
+            val layerPaint = drawPaint
+            for (layer in flushedObj.paintLayers) {
+                if (!layer.isVisible || layer.opacity <= 0.01f || layer.pixelsBase64.isNullOrBlank()) continue
+                val buf = decodePixelsFromBase64(layer.pixelsBase64) ?: continue
+                val lBmp = KodanimaBitmapPool.acquire(buf.width, buf.height, Bitmap.Config.ARGB_8888, null)
+                try {
+                    lBmp.setPixels(buf.pixels, 0, buf.width, 0, 0, buf.width, buf.height)
+                    layerPaint.alpha = (layer.opacity.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+                    KodanimaGraphicsEngine.applyLayerBlendMode(layerPaint, layer.blendEffect)
+                    canvas.drawBitmap(lBmp, null, dstRect, layerPaint)
+                    layerPaint.xfermode = null
+                    if (android.os.Build.VERSION.SDK_INT >= 29) layerPaint.blendMode = null
+                } finally {
+                    KodanimaBitmapPool.release(lBmp)
+                }
             }
-            slotBuf != null -> {
-                val sBmp = Bitmap.createBitmap(slotBuf.width, slotBuf.height, Bitmap.Config.ARGB_8888)
-                sBmp.setPixels(slotBuf.pixels, 0, slotBuf.width, 0, 0, slotBuf.width, slotBuf.height)
-                canvas.drawBitmap(sBmp, null, Rect(0, 0, outSize, outSize), drawPaint)
-                sBmp.recycle()
-            }
-            baseSubMesh?.texturePixels != null && baseSubMesh.textureWidth > 0 && baseSubMesh.textureHeight > 0 -> {
-                val bBmp = Bitmap.createBitmap(baseSubMesh.textureWidth, baseSubMesh.textureHeight, Bitmap.Config.ARGB_8888)
-                bBmp.setPixels(baseSubMesh.texturePixels, 0, baseSubMesh.textureWidth, 0, 0, baseSubMesh.textureWidth, baseSubMesh.textureHeight)
-                canvas.drawBitmap(bBmp, null, Rect(0, 0, outSize, outSize), drawPaint)
-                bBmp.recycle()
-            }
-            else -> {
-                canvas.drawColor(baseColor)
-            }
+
+            val b64 = encodeBitmapToPngBase64(outBmp)
+            evictCompositeCacheForObject(obj.id)
+            return b64
+        } finally {
+            KodanimaBitmapPool.release(outBmp)
         }
-
-        val layerPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
-        for (layer in flushedObj.paintLayers) {
-            if (!layer.isVisible || layer.opacity <= 0.01f || layer.pixelsBase64.isNullOrBlank()) continue
-            val buf = decodePixelsFromBase64(layer.pixelsBase64) ?: continue
-            val lBmp = Bitmap.createBitmap(buf.width, buf.height, Bitmap.Config.ARGB_8888)
-            lBmp.setPixels(buf.pixels, 0, buf.width, 0, 0, buf.width, buf.height)
-            layerPaint.alpha = (layer.opacity.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
-            KodanimaGraphicsEngine.applyLayerBlendMode(layerPaint, layer.blendEffect)
-            canvas.drawBitmap(lBmp, null, Rect(0, 0, outSize, outSize), layerPaint)
-            layerPaint.xfermode = null
-            lBmp.recycle()
-        }
-
-        val b64 = encodeBitmapToPngBase64(outBmp)
-        if (!outBmp.isRecycled) outBmp.recycle()
-        clearCaches()
-        return b64
     }
 
     /**
@@ -1392,20 +1452,21 @@ object Studio3DPaintEngine {
             return null
         }
 
-        var cacheKey = obj.id.hashCode()
-        cacheKey = cacheKey * 31 + (obj.bakedTextureBase64?.hashCode() ?: 0)
-        cacheKey = cacheKey * 31 + (activeSlot?.textureBase64?.hashCode() ?: 0)
-        cacheKey = cacheKey * 31 + baseColorArgb
-        cacheKey = cacheKey * 31 + (basePixels?.size ?: 0)
+        var contentHash = obj.id.hashCode()
+        contentHash = contentHash * 31 + (obj.bakedTextureBase64?.hashCode() ?: 0)
+        contentHash = contentHash * 31 + (activeSlot?.textureBase64?.hashCode() ?: 0)
+        contentHash = contentHash * 31 + baseColorArgb
+        contentHash = contentHash * 31 + (basePixels?.size ?: 0)
         if (liveSnapshot != null) {
-            cacheKey = cacheKey * 31 + liveRevisionCounter.get()
+            contentHash = contentHash * 31 + liveRevisionCounter.get()
         }
         for (layer in obj.paintLayers) {
             if (!layer.isVisible || layer.opacity <= 0.01f) continue
-            cacheKey = cacheKey * 31 + (layer.pixelsBase64?.hashCode() ?: 0)
-            cacheKey = cacheKey * 31 + layer.blendEffect.ordinal
-            cacheKey = cacheKey * 31 + (layer.opacity * 100f).roundToInt()
+            contentHash = contentHash * 31 + (layer.pixelsBase64?.hashCode() ?: 0)
+            contentHash = contentHash * 31 + layer.blendEffect.ordinal
+            contentHash = contentHash * 31 + (layer.opacity * 100f).roundToInt()
         }
+        val cacheKey = CompositeTexCacheKey(objectId = obj.id, contentHash = contentHash)
 
         if (liveSnapshot == null) {
             compositeTexCache.get(cacheKey)?.let { return it }
@@ -1419,64 +1480,84 @@ object Studio3DPaintEngine {
         val targetW = outW.coerceIn(64, maxTex)
         val targetH = outH.coerceIn(64, maxTex)
 
-        val compBmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(compBmp)
+        val compBmp = KodanimaBitmapPool.acquire(targetW, targetH, Bitmap.Config.ARGB_8888, Color.TRANSPARENT)
+        val dstRect = Rect(0, 0, targetW, targetH)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
-
-        when {
-            bakedBuf != null -> {
-                val bBmp = Bitmap.createBitmap(bakedBuf.width, bakedBuf.height, Bitmap.Config.ARGB_8888)
-                bBmp.setPixels(bakedBuf.pixels, 0, bakedBuf.width, 0, 0, bakedBuf.width, bakedBuf.height)
-                canvas.drawBitmap(bBmp, null, Rect(0, 0, targetW, targetH), paint)
-                bBmp.recycle()
-            }
-            slotBuf != null -> {
-                val sBmp = Bitmap.createBitmap(slotBuf.width, slotBuf.height, Bitmap.Config.ARGB_8888)
-                sBmp.setPixels(slotBuf.pixels, 0, slotBuf.width, 0, 0, slotBuf.width, slotBuf.height)
-                canvas.drawBitmap(sBmp, null, Rect(0, 0, targetW, targetH), paint)
-                sBmp.recycle()
-            }
-            basePixels != null && baseW > 0 && baseH > 0 -> {
-                val bBmp = Bitmap.createBitmap(baseW, baseH, Bitmap.Config.ARGB_8888)
-                bBmp.setPixels(basePixels, 0, baseW, 0, 0, baseW, baseH)
-                canvas.drawBitmap(bBmp, null, Rect(0, 0, targetW, targetH), paint)
-                bBmp.recycle()
-            }
-            else -> {
-                val r = (baseColorArgb ushr 16) and 0xFF
-                val g = (baseColorArgb ushr 8) and 0xFF
-                val b = baseColorArgb and 0xFF
-                canvas.drawColor(Color.argb(255, r, g, b))
-            }
-        }
-
-        val layerPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
-        for (layer in obj.paintLayers) {
-            if (!layer.isVisible || layer.opacity <= 0.01f) continue
-            if (liveSnapshot != null && layer.id == liveLayerId) {
-                val liveBmp = Bitmap.createBitmap(liveSnapshot.width, liveSnapshot.height, Bitmap.Config.ARGB_8888)
-                liveBmp.setPixels(liveSnapshot.pixels, 0, liveSnapshot.width, 0, 0, liveSnapshot.width, liveSnapshot.height)
-                layerPaint.alpha = (layer.opacity.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
-                KodanimaGraphicsEngine.applyLayerBlendMode(layerPaint, layer.blendEffect)
-                canvas.drawBitmap(liveBmp, null, Rect(0, 0, targetW, targetH), layerPaint)
-                layerPaint.xfermode = null
-                liveBmp.recycle()
-                continue
-            }
-            if (layer.pixelsBase64.isNullOrBlank()) continue
-            val lBuf = decodePixelsFromBase64(layer.pixelsBase64) ?: continue
-            val lBmp = Bitmap.createBitmap(lBuf.width, lBuf.height, Bitmap.Config.ARGB_8888)
-            lBmp.setPixels(lBuf.pixels, 0, lBuf.width, 0, 0, lBuf.width, lBuf.height)
-            layerPaint.alpha = (layer.opacity.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
-            KodanimaGraphicsEngine.applyLayerBlendMode(layerPaint, layer.blendEffect)
-            canvas.drawBitmap(lBmp, null, Rect(0, 0, targetW, targetH), layerPaint)
-            layerPaint.xfermode = null
-            lBmp.recycle()
-        }
-
         val outPixels = IntArray(targetW * targetH)
-        compBmp.getPixels(outPixels, 0, targetW, 0, 0, targetW, targetH)
-        if (!compBmp.isRecycled) compBmp.recycle()
+        try {
+            val canvas = Canvas(compBmp)
+            when {
+                bakedBuf != null -> {
+                    val bBmp = KodanimaBitmapPool.acquire(bakedBuf.width, bakedBuf.height, Bitmap.Config.ARGB_8888, null)
+                    try {
+                        bBmp.setPixels(bakedBuf.pixels, 0, bakedBuf.width, 0, 0, bakedBuf.width, bakedBuf.height)
+                        canvas.drawBitmap(bBmp, null, dstRect, paint)
+                    } finally {
+                        KodanimaBitmapPool.release(bBmp)
+                    }
+                }
+                slotBuf != null -> {
+                    val sBmp = KodanimaBitmapPool.acquire(slotBuf.width, slotBuf.height, Bitmap.Config.ARGB_8888, null)
+                    try {
+                        sBmp.setPixels(slotBuf.pixels, 0, slotBuf.width, 0, 0, slotBuf.width, slotBuf.height)
+                        canvas.drawBitmap(sBmp, null, dstRect, paint)
+                    } finally {
+                        KodanimaBitmapPool.release(sBmp)
+                    }
+                }
+                basePixels != null && baseW > 0 && baseH > 0 -> {
+                    val bBmp = KodanimaBitmapPool.acquire(baseW, baseH, Bitmap.Config.ARGB_8888, null)
+                    try {
+                        bBmp.setPixels(basePixels, 0, baseW, 0, 0, baseW, baseH)
+                        canvas.drawBitmap(bBmp, null, dstRect, paint)
+                    } finally {
+                        KodanimaBitmapPool.release(bBmp)
+                    }
+                }
+                else -> {
+                    val r = (baseColorArgb ushr 16) and 0xFF
+                    val g = (baseColorArgb ushr 8) and 0xFF
+                    val b = baseColorArgb and 0xFF
+                    canvas.drawColor(Color.argb(255, r, g, b))
+                }
+            }
+
+            val layerPaint = paint
+            for (layer in obj.paintLayers) {
+                if (!layer.isVisible || layer.opacity <= 0.01f) continue
+                if (liveSnapshot != null && layer.id == liveLayerId) {
+                    val liveBmp = KodanimaBitmapPool.acquire(liveSnapshot.width, liveSnapshot.height, Bitmap.Config.ARGB_8888, null)
+                    try {
+                        liveBmp.setPixels(liveSnapshot.pixels, 0, liveSnapshot.width, 0, 0, liveSnapshot.width, liveSnapshot.height)
+                        layerPaint.alpha = (layer.opacity.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+                        KodanimaGraphicsEngine.applyLayerBlendMode(layerPaint, layer.blendEffect)
+                        canvas.drawBitmap(liveBmp, null, dstRect, layerPaint)
+                        layerPaint.xfermode = null
+                        if (android.os.Build.VERSION.SDK_INT >= 29) layerPaint.blendMode = null
+                    } finally {
+                        KodanimaBitmapPool.release(liveBmp)
+                    }
+                    continue
+                }
+                if (layer.pixelsBase64.isNullOrBlank()) continue
+                val lBuf = decodePixelsFromBase64(layer.pixelsBase64) ?: continue
+                val lBmp = KodanimaBitmapPool.acquire(lBuf.width, lBuf.height, Bitmap.Config.ARGB_8888, null)
+                try {
+                    lBmp.setPixels(lBuf.pixels, 0, lBuf.width, 0, 0, lBuf.width, lBuf.height)
+                    layerPaint.alpha = (layer.opacity.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+                    KodanimaGraphicsEngine.applyLayerBlendMode(layerPaint, layer.blendEffect)
+                    canvas.drawBitmap(lBmp, null, dstRect, layerPaint)
+                    layerPaint.xfermode = null
+                    if (android.os.Build.VERSION.SDK_INT >= 29) layerPaint.blendMode = null
+                } finally {
+                    KodanimaBitmapPool.release(lBmp)
+                }
+            }
+
+            compBmp.getPixels(outPixels, 0, targetW, 0, 0, targetW, targetH)
+        } finally {
+            KodanimaBitmapPool.release(compBmp)
+        }
 
         return DecodedTextureBuffer(outPixels, targetW, targetH).also {
             if (liveSnapshot == null) {

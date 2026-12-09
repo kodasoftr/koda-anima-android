@@ -619,12 +619,15 @@ object RustKritaBrushEngine {
         val scatter = (paramsMap["scatter"]?.toFloatOrNull()
             ?: paramsMap["scatteramount"]?.toFloatOrNull()
             ?: 0f).coerceIn(0f, 2f)
-        val angleDeg = (paramsMap["rotation"]?.toFloatOrNull()
-            ?: paramsMap["angle"]?.toFloatOrNull()
+        val rotationParam = paramsMap["rotation"]?.toFloatOrNull()
+        val angleDeg = (paramsMap["angle"]?.toFloatOrNull()
             ?: parseXmlFloatAttr(brushDefXml, "angle")
+            ?: parseXmlFloatAttr(clean, "angle")
+            ?: rotationParam?.takeIf { kotlin.math.abs(it) > 1f }
             ?: 0f).coerceIn(-180f, 180f)
         val angularJitter = (paramsMap["angularjitter"]?.toFloatOrNull()
             ?: paramsMap["rotationjitter"]?.toFloatOrNull()
+            ?: rotationParam?.takeIf { kotlin.math.abs(it) <= 1f }
             ?: 0f).coerceIn(0f, 1f)
         val hueJitter = (paramsMap["hue"]?.toFloatOrNull()
             ?: paramsMap["huejitter"]?.toFloatOrNull()
@@ -772,17 +775,38 @@ object RustKritaBrushEngine {
     }
 
     fun parseGihPresetBytes(rawBytes: ByteArray, fileName: String, presetId: Int = 1001): BrushPreset? {
-        val gimpIdx = indexOfMagic(rawBytes, "GIMP".toByteArray(Charsets.US_ASCII))
-        if (gimpIdx < 20) return null
-        val cellStart = gimpIdx - 20
-        val sub = parseGbrBytes(rawBytes.copyOfRange(cellStart, rawBytes.size), fileName, presetId) ?: return null
+        val magic = "GIMP".toByteArray(Charsets.US_ASCII)
+        var searchFrom = 0
+        var sub: BrushPreset? = null
+        while (searchFrom <= rawBytes.size - 4) {
+            val gimpIdx = indexOfMagic(rawBytes, magic, searchFrom)
+            if (gimpIdx < 0) break
+            searchFrom = gimpIdx + 1
+            if (gimpIdx < 20) continue
+            val candidate = gimpIdx - 20
+            val avail = rawBytes.size - candidate
+            if (avail < 28) continue
+            val hdrSize = readI32Be(rawBytes, candidate) ?: continue
+            val version = readI32Be(rawBytes, candidate + 4) ?: continue
+            val w = readI32Be(rawBytes, candidate + 8) ?: continue
+            val h = readI32Be(rawBytes, candidate + 12) ?: continue
+            val bpp = readI32Be(rawBytes, candidate + 16) ?: continue
+            if (version == 2 && hdrSize in 28..avail && w in 1..4096 && h in 1..4096 && bpp in 1..4) {
+                val parsed = parseGbrBytes(rawBytes.copyOfRange(candidate, rawBytes.size), fileName, presetId)
+                if (parsed != null) {
+                    sub = parsed
+                    break
+                }
+            }
+        }
+        val resolvedSub = sub ?: return null
         val firstLine = rawBytes.toString(Charsets.US_ASCII).lineSequence().firstOrNull()?.trim().orEmpty()
-        val name = if (firstLine.isNotBlank() && firstLine.length < 80) firstLine else sub.namePt
-        return sub.copy(
+        val name = if (firstLine.isNotBlank() && firstLine.length < 80) firstLine else resolvedSub.namePt
+        return resolvedSub.copy(
             namePt = name,
             shortLabel = name.take(12),
             kritaPaintOpId = "gih_hose",
-            dynamicParams = sub.dynamicParams.copy(angularJitter = 0.25f)
+            dynamicParams = resolvedSub.dynamicParams.copy(angularJitter = 0.25f)
         )
     }
 
@@ -1503,8 +1527,9 @@ object RustKritaBrushEngine {
 
     private fun urlDecodeSafe(s: String): String = try { URLDecoder.decode(s, "UTF-8") } catch (_: Exception) { s }
 
-    private fun indexOfMagic(haystack: ByteArray, needle: ByteArray): Int {
-        outer@ for (i in 0..haystack.size - needle.size) {
+    private fun indexOfMagic(haystack: ByteArray, needle: ByteArray, startIndex: Int = 0): Int {
+        val start = startIndex.coerceAtLeast(0)
+        outer@ for (i in start..haystack.size - needle.size) {
             for (j in needle.indices) if (haystack[i + j] != needle[j]) continue@outer
             return i
         }

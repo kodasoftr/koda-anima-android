@@ -5609,6 +5609,7 @@ class KodanimaViewModel : ViewModel() {
 
     fun addFrameLocalBucketLayer(placeBelowFrame: Boolean = true) {
         pushCurrentFrameToUndo()
+        var createdLayerId: String? = null
         updateCurrentFrameLocalLayers { locals, _ ->
             val count = locals.count { it.isBucketLayer }
             val created = Layer(
@@ -5616,6 +5617,7 @@ class KodanimaViewModel : ViewModel() {
                 isBucketLayer = true,
                 placeBelowFrame = placeBelowFrame
             )
+            createdLayerId = created.id
             val insertAt = if (placeBelowFrame) {
                 locals.count { it.placeBelowFrame }
             } else {
@@ -5623,15 +5625,17 @@ class KodanimaViewModel : ViewModel() {
             }
             val mutable = locals.toMutableList()
             mutable.add(insertAt, created)
+            mutable to insertAt
+        }
+        createdLayerId?.let { id ->
             _uiState.update {
                 it.copy(
                     bucketConfig = it.bucketConfig.copy(
                         paintUnderneathLineArt = true,
-                        activeBucketTargetLayerId = created.id
+                        activeBucketTargetLayerId = id
                     )
                 )
             }
-            mutable to insertAt
         }
         updateUndoRedoAvailability()
     }
@@ -6380,14 +6384,19 @@ class KodanimaViewModel : ViewModel() {
             )
         }
         playbackJob = viewModelScope.launch {
-            var lastWallMs = System.currentTimeMillis()
+            var lastWallNs = System.nanoTime()
+            var remainderNs = 0L
             var simTimeMs = startMs.coerceIn(0L, totalDurationMs)
             while (isActive && _uiState.value.isPlaying) {
                 val curState = _uiState.value
                 val fps = max(1, curState.project.fps)
                 val smoothCamera = curState.project.camera3D.isEnabled && curState.project.camera3D.autoInterpolate
-                val stepDelayMs = if (smoothCamera) 20L else (1000L / fps).coerceAtLeast(16L)
-                delay(stepDelayMs)
+                val targetStepNs = if (smoothCamera) {
+                    16_666_667L
+                } else {
+                    (1_000_000_000L / fps.toLong()).coerceAtLeast(16_000_000L)
+                }
+                delay((targetStepNs / 1_000_000L).coerceAtLeast(1L))
 
                 if (!isActive || !_uiState.value.isPlaying) break
                 val latest = _uiState.value
@@ -6402,10 +6411,12 @@ class KodanimaViewModel : ViewModel() {
                     break
                 }
 
-                val nowWall = System.currentTimeMillis()
-                val elapsed = (nowWall - lastWallMs).coerceIn(1L, 120L)
-                lastWallMs = nowWall
-                simTimeMs += elapsed
+                val nowWallNs = System.nanoTime()
+                val elapsedNs = (nowWallNs - lastWallNs).coerceIn(1_000_000L, 120_000_000L) + remainderNs
+                lastWallNs = nowWallNs
+                val elapsedMs = elapsedNs / 1_000_000L
+                remainderNs = elapsedNs % 1_000_000L
+                simTimeMs += elapsedMs
 
                 if (simTimeMs >= curTotalDurationMs) {
                     if (!latest.isLooping) {
@@ -6443,12 +6454,17 @@ class KodanimaViewModel : ViewModel() {
                     nextTick,
                     latest.currentFrameIndex
                 )
-                _uiState.update { s ->
-                    s.copy(
-                        currentTimelineTick = nextTick,
-                        currentFrameIndex = nextFrame,
-                        playbackTimeMs = simTimeMs
-                    )
+                if (nextTick != latest.currentTimelineTick ||
+                    nextFrame != latest.currentFrameIndex ||
+                    simTimeMs != latest.playbackTimeMs
+                ) {
+                    _uiState.update { s ->
+                        s.copy(
+                            currentTimelineTick = nextTick,
+                            currentFrameIndex = nextFrame,
+                            playbackTimeMs = simTimeMs
+                        )
+                    }
                 }
             }
         }

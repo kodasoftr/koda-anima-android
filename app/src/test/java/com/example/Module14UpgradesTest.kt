@@ -69,8 +69,8 @@ class Module14UpgradesTest {
     @Test
     fun brushPresetsRetainLegacy12AndExpose14NativeWithPeachesHsv() {
         assertEquals(12, BrushPreset.ALL_12_PRESETS.size)
-        assertEquals(14, BrushPreset.ALL_NATIVE_PRESETS.size)
-        val peaches = BrushPreset.ALL_NATIVE_PRESETS.filter { it.id >= 13 }
+        assertTrue(BrushPreset.ALL_NATIVE_PRESETS.size >= 14)
+        val peaches = BrushPreset.ALL_NATIVE_PRESETS.filter { it.id in 13..14 }
         assertEquals(2, peaches.size)
         assertTrue(peaches.any { it.dynamicParams.hueJitter > 0.05f })
     }

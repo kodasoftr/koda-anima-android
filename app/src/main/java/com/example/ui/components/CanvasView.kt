@@ -863,6 +863,31 @@ fun CanvasView(
     var isDrawingActive by remember { mutableStateOf(false) }
     var activeStrokeId by remember { mutableStateOf("") }
     var activeStrokeVersion by remember { mutableIntStateOf(0) }
+    var canvasLayerVersion by remember { mutableIntStateOf(0) }
+    val internalMovieClipTicksState = remember { mutableFloatStateOf(0f) }
+    val hasMovieClips = remember(project.symbolInstances, project.symbols) {
+        project.symbolInstances.any { it.behavior == com.example.model.SymbolBehavior.MOVIE_CLIP } ||
+            project.symbols.any { sym -> sym.symbolInstances.any { it.behavior == com.example.model.SymbolBehavior.MOVIE_CLIP } }
+    }
+    LaunchedEffect(hasMovieClips, project.fps) {
+        if (!hasMovieClips) {
+            internalMovieClipTicksState.floatValue = 0f
+            return@LaunchedEffect
+        }
+        val fps = max(1, project.fps)
+        val stepMs = (1000L / fps).coerceAtLeast(16L)
+        var lastNs = System.nanoTime()
+        while (true) {
+            delay(stepMs)
+            val nowNs = System.nanoTime()
+            val dtSec = ((nowNs - lastNs).coerceIn(0L, 250_000_000L)) / 1_000_000_000f
+            lastNs = nowNs
+            internalMovieClipTicksState.floatValue += dtSec * fps
+            canvasLayerVersion++
+        }
+    }
+    fun currentMovieClipTicks(): Float =
+        if (movieClipElapsedTicks != 0f) movieClipElapsedTicks else internalMovieClipTicksState.floatValue
     var isMovingSelection by remember { mutableStateOf(false) }
     var lastSelTouchPos by remember { mutableStateOf(Offset.Zero) }
     var activePerspectiveDragIdx by remember { mutableIntStateOf(-1) }
@@ -1155,7 +1180,9 @@ fun CanvasView(
             }
 
             if (project.symbolInstances.isNotEmpty()) {
-                val symKey = listOf(project.symbols, project.symbolInstances, effectiveTickFloat, movieClipElapsedTicks, cacheW, cacheH)
+                val curMovieTicks = currentMovieClipTicks()
+                val symHash = KodanimaGraphicsEngine.computeSymbolsContentHash(project.symbols)
+                val symKey = listOf(symHash, project.symbolInstances, effectiveTickFloat, curMovieTicks, cacheW, cacheH)
                 if (cacheHolder.stage3DSymbolKey != symKey || cacheHolder.stage3DSymbolBitmap?.isRecycled != false) {
                     val existingSym = cacheHolder.stage3DSymbolBitmap
                     val symBmp = if (existingSym != null && !existingSym.isRecycled && existingSym.width == cacheW && existingSym.height == cacheH) {
@@ -1172,7 +1199,7 @@ fun CanvasView(
                         targetWidth = cacheW,
                         targetHeight = cacheH,
                         allowOutOfBounds = false,
-                        movieClipElapsedTicks = movieClipElapsedTicks
+                        movieClipElapsedTicks = curMovieTicks
                     )
                     cacheHolder.stage3DSymbolBitmap = symBmp
                     cacheHolder.stage3DSymbolKey = symKey
@@ -1216,7 +1243,7 @@ fun CanvasView(
                 }
             }
         }
-        activeStrokeVersion++
+        canvasLayerVersion++
     }
 
     // "Mostrar 3D no Canvas": Static 2D cache & Pre-render on Play (tracks paused scrubbing tick without cancelling active playback cache)
@@ -1235,7 +1262,7 @@ fun CanvasView(
         if (!project.canvasBackground.show3DInCanvas || isCameraSideView3D) {
             if (cacheHolder.canvas3DBgStaticBitmap != null || cacheHolder.canvas3DBgPlayFrames.isNotEmpty() || cacheHolder.canvas3DBgRealtimeBitmap != null) {
                 cacheHolder.releaseCanvas3DBg()
-                activeStrokeVersion++
+                canvasLayerVersion++
             }
             return@LaunchedEffect
         }
@@ -1272,9 +1299,11 @@ fun CanvasView(
                             reuseBitmap = cacheHolder.canvas3DBgStaticBitmap
                         )
                     }
+                    val prevBg = cacheHolder.canvas3DBgStaticBitmap
+                    if (prevBg !== bmp) cacheHolder.quarantine(prevBg)
                     cacheHolder.canvas3DBgStaticBitmap = bmp
                     cacheHolder.canvas3DBgStaticKey = staticKey
-                    activeStrokeVersion++
+                    canvasLayerVersion++
                 }
             }
             Canvas3DBackgroundRenderMode.PRE_RENDER_ON_PLAY -> {
@@ -1290,9 +1319,11 @@ fun CanvasView(
                             reuseBitmap = cacheHolder.canvas3DBgStaticBitmap
                         )
                     }
+                    val prevBg = cacheHolder.canvas3DBgStaticBitmap
+                    if (prevBg !== bmp) cacheHolder.quarantine(prevBg)
                     cacheHolder.canvas3DBgStaticBitmap = bmp
                     cacheHolder.canvas3DBgStaticKey = staticKey
-                    activeStrokeVersion++
+                    canvasLayerVersion++
                 }
                 val totalTicks = TimelineTrackEngine.computeTotalTicks(
                     project,
@@ -1316,7 +1347,7 @@ fun CanvasView(
                     cacheHolder.canvas3DBgPlayFrames.clear()
                     cacheHolder.canvas3DBgPlayFrames.putAll(renderedMap)
                     cacheHolder.canvas3DBgPlayKey = bgBaseKey
-                    activeStrokeVersion++
+                    canvasLayerVersion++
                 }
             }
             Canvas3DBackgroundRenderMode.REALTIME_3D -> Unit
@@ -1364,9 +1395,11 @@ fun CanvasView(
                     reuseBitmap = cacheHolder.canvas3DBgRealtimeBitmap
                 )
             }
+            val prevRt = cacheHolder.canvas3DBgRealtimeBitmap
+            if (prevRt !== bmp) cacheHolder.quarantine(prevRt)
             cacheHolder.canvas3DBgRealtimeBitmap = bmp
             cacheHolder.canvas3DBgRealtimeKey = rtKey
-            activeStrokeVersion++
+            canvasLayerVersion++
         }
     }
 
@@ -1498,7 +1531,8 @@ fun CanvasView(
                     TimelineTrackEngine.resolveOnionSkinLayersAtTick(project, currentTimelineTick, step)
                 }
             } else emptyList()
-            val oHash = listOf(currentTimelineTick, enabled, onionSkinSettings, prevList, nextList, project.resolution.width, project.resolution.height, densityMult).hashCode()
+            val oHash = 31 * KodanimaGraphicsEngine.computeOnionSlicesHash(prevList, nextList) +
+                listOf(currentTimelineTick, enabled, onionSkinSettings, project.resolution.width, project.resolution.height, densityMult).hashCode()
             TileSliceSpec.OnionSlice(
                 contentHash = oHash,
                 settings = onionSkinSettings.copy(isEnabled = enabled),
@@ -1550,22 +1584,26 @@ fun CanvasView(
         }
 
         val belowSpec = remember(belowSlice, project.resolution, densityMult) {
-            val h = listOf(belowSlice, project.resolution.width, project.resolution.height, densityMult).hashCode()
+            val h = 31 * KodanimaGraphicsEngine.computeLayersContentHash(belowSlice) +
+                listOf(project.resolution.width, project.resolution.height, densityMult).hashCode()
             TileSliceSpec.LayersSlice("below", h, belowSlice, project.resolution.width, project.resolution.height, densityMult)
         }
         val clipBaseSpec = remember(cbSlice, project.resolution, densityMult) {
             if (cbSlice.isEmpty()) null else {
-                val h = listOf(cbSlice, project.resolution.width, project.resolution.height, densityMult).hashCode()
+                val h = 31 * KodanimaGraphicsEngine.computeLayersContentHash(cbSlice) +
+                    listOf(project.resolution.width, project.resolution.height, densityMult).hashCode()
                 TileSliceSpec.LayersSlice("clipBase", h, cbSlice, project.resolution.width, project.resolution.height, densityMult)
             }
         }
         val activeSpec = remember(effectiveActiveSlice, project.resolution, densityMult) {
-            val h = listOf(effectiveActiveSlice, project.resolution.width, project.resolution.height, densityMult).hashCode()
+            val h = 31 * KodanimaGraphicsEngine.computeLayersContentHash(effectiveActiveSlice) +
+                listOf(project.resolution.width, project.resolution.height, densityMult).hashCode()
             TileSliceSpec.LayersSlice("active", h, effectiveActiveSlice, project.resolution.width, project.resolution.height, densityMult)
         }
         val aboveSimpleSpec = remember(aboveSlice, aboveNeedsAdvanced, project.resolution, densityMult) {
             if (aboveNeedsAdvanced || aboveSlice.isEmpty()) null else {
-                val h = listOf(aboveSlice, project.resolution.width, project.resolution.height, densityMult).hashCode()
+                val h = 31 * KodanimaGraphicsEngine.computeLayersContentHash(aboveSlice) +
+                    listOf(project.resolution.width, project.resolution.height, densityMult).hashCode()
                 TileSliceSpec.LayersSlice("above", h, aboveSlice, project.resolution.width, project.resolution.height, densityMult)
             }
         }
@@ -1573,7 +1611,8 @@ fun CanvasView(
             if (!aboveNeedsAdvanced || aboveSlice.isEmpty()) emptyList() else {
                 aboveSlice.map { l ->
                     val single = listOf(l)
-                    val h = listOf(single, project.resolution.width, project.resolution.height, densityMult).hashCode()
+                    val h = 31 * KodanimaGraphicsEngine.computeLayersContentHash(single) +
+                        listOf(project.resolution.width, project.resolution.height, densityMult).hashCode()
                     l to TileSliceSpec.LayersSlice("above_${l.id}", h, single, project.resolution.width, project.resolution.height, densityMult)
                 }
             }
@@ -1697,7 +1736,7 @@ fun CanvasView(
             val batchNotifyChannel = Channel<Unit>(Channel.CONFLATED)
             val batchCollector = launch {
                 for (ignored in batchNotifyChannel) {
-                    activeStrokeVersion++
+                    canvasLayerVersion++
                     delay(28L)
                 }
             }
@@ -1717,7 +1756,7 @@ fun CanvasView(
                             )
                         }
                         if (built > 0) {
-                            activeStrokeVersion++
+                            canvasLayerVersion++
                         }
                         val latestPlan = latestTilePlanRef.get() ?: plan
                         val latestSlices = latestTileSlicesRef.get()
@@ -1757,7 +1796,7 @@ fun CanvasView(
             if (isCameraSideView3D || (!isCameraModeActive && !camSettings.isEnabled) || !hasVisible3DObjs || containerWidth <= 20f || containerHeight <= 20f) {
                 if (cacheHolder.offCanvas3DBitmap != null) {
                     cacheHolder.releaseOffCanvas3D()
-                    activeStrokeVersion++
+                    canvasLayerVersion++
                 }
                 return@LaunchedEffect
             }
@@ -1807,9 +1846,11 @@ fun CanvasView(
                     res?.first
                 }
                 if (bmp != null) {
+                    val prevOff = cacheHolder.offCanvas3DBitmap
+                    if (prevOff !== bmp) cacheHolder.quarantine(prevOff)
                     cacheHolder.offCanvas3DBitmap = bmp
                     cacheHolder.offCanvas3DKey = offKey
-                    activeStrokeVersion++
+                    canvasLayerVersion++
                 }
             }
         }
@@ -1845,7 +1886,7 @@ fun CanvasView(
                 cacheHolder.stage3DObjectEntries.remove(staleId)?.let { cacheHolder.quarantine(it.bitmap) }
             }
             if (visible3DObjs.isEmpty()) {
-                if (staleObjIds.isNotEmpty()) activeStrokeVersion++
+                if (staleObjIds.isNotEmpty()) canvasLayerVersion++
                 return@LaunchedEffect
             }
             val maxStageDim = if (NativeGL3DEngine.isHardwareAvailable()) 1080f else 680f
@@ -1912,6 +1953,9 @@ fun CanvasView(
                             avgDepth = b.avgDepth * invScale - focal
                         )
                     } else null
+                    if (existing != null && existing.bitmap !== bmp) {
+                        cacheHolder.quarantine(existing.bitmap)
+                    }
                     cacheHolder.stage3DObjectEntries[obj.id] = CanvasBitmapCache.Stage3DObjectCacheEntry(
                         bitmap = bmp,
                         bounds = scaledBounds,
@@ -1920,7 +1964,7 @@ fun CanvasView(
                     anyUpdated = true
                 }
             }
-            if (anyUpdated) activeStrokeVersion++
+            if (anyUpdated) canvasLayerVersion++
         }
 
         val liveEnv = remember { LiveCanvasEnv() }
@@ -2062,7 +2106,6 @@ fun CanvasView(
         val curProject by rememberUpdatedState(project)
         val curSelectedSymbolId by rememberUpdatedState(selectedSymbolInstanceId)
         val curIsSymbolTransformMode by rememberUpdatedState(isSymbolTransformMode)
-        val curMovieClipElapsed by rememberUpdatedState(movieClipElapsedTicks)
         val curOnSelectSymbol by rememberUpdatedState(onSelectSymbolInstance)
         val curOnEnterSymbolEdit by rememberUpdatedState(onEnterSymbolEdit)
         val curOnTransformSymbol by rememberUpdatedState(onTransformSymbolInstance)
@@ -2312,6 +2355,7 @@ fun CanvasView(
                             cacheHolder.endActiveSessions()
                             curOnLivePreview?.invoke(null)
                             activeStrokeVersion++
+                            canvasLayerVersion++
                         }
                         isDraggingCameraTool = false
                         isOrbiting3D = false
@@ -2753,7 +2797,7 @@ fun CanvasView(
                                             project = curProject,
                                             instance = selSym,
                                             tickFloat = activeTick,
-                                            movieClipElapsedTicks = curMovieClipElapsed
+                                            movieClipElapsedTicks = currentMovieClipTicks()
                                         )
                                         val b = projInfo.bounds
                                         val rotPt = Offset(b.centerX(), b.top - rotStemProj)
@@ -2792,7 +2836,7 @@ fun CanvasView(
                                             project = curProject,
                                             instance = inst,
                                             tickFloat = activeTick,
-                                            movieClipElapsedTicks = curMovieClipElapsed
+                                            movieClipElapsedTicks = currentMovieClipTicks()
                                         )
                                         val b = projInfo.bounds
                                         projPt.x in (b.left - handleR * 0.4f)..(b.right + handleR * 0.4f) &&
@@ -3060,6 +3104,7 @@ fun CanvasView(
                                 )
                                 flushIncrementalRaster()
                                 activeStrokeVersion++
+                                if (curSelectedTool == ToolType.ERASER) canvasLayerVersion++
                                 true
                             }
                             MotionEvent.ACTION_MOVE -> {
@@ -3264,7 +3309,7 @@ fun CanvasView(
                                                 project = curProject,
                                                 instance = inst,
                                                 tickFloat = activeTick,
-                                                movieClipElapsedTicks = curMovieClipElapsed
+                                                movieClipElapsedTicks = currentMovieClipTicks()
                                             )
                                             val a0 = kotlin.math.atan2(
                                                 (lastSymbolDragProj.y - projInfo.pivotY).toDouble(),
@@ -3285,7 +3330,7 @@ fun CanvasView(
                                                 project = curProject,
                                                 instance = inst,
                                                 tickFloat = activeTick,
-                                                movieClipElapsedTicks = curMovieClipElapsed
+                                                movieClipElapsedTicks = currentMovieClipTicks()
                                             )
                                             val prevDist = hypot(lastSymbolDragProj.x - projInfo.pivotX, lastSymbolDragProj.y - projInfo.pivotY).coerceAtLeast(8f)
                                             val curDist = hypot(projPt.x - projInfo.pivotX, projPt.y - projInfo.pivotY).coerceAtLeast(8f)
@@ -3358,6 +3403,7 @@ fun CanvasView(
                                     val dy = projPt.y - lastOnionLampDragProj.y
                                     curOnUpdateOnionGhost!!.invoke(-1, dx, dy, 0f, 1f)
                                     lastOnionLampDragProj = projPt
+                                    canvasLayerVersion++
                                     activeStrokeVersion++
                                     return@pointerInteropFilter true
                                 }
@@ -3420,6 +3466,7 @@ fun CanvasView(
                                     }
                                     flushIncrementalRaster()
                                     activeStrokeVersion++
+                                    if (curSelectedTool == ToolType.ERASER) canvasLayerVersion++
 
                                     // Stream throttled live stroke preview to LAN peers (~25Hz with stable stroke ID)
                                     if (curOnLivePreview != null &&
@@ -3663,6 +3710,7 @@ fun CanvasView(
                                     NativeRustBridge.resetStylusPredictionHistory()
                                     cacheHolder.endActiveSessions()
                                     activeStrokeVersion++
+                                    canvasLayerVersion++
                                 }
                                 true
                             }
@@ -3759,7 +3807,7 @@ fun CanvasView(
                         .fillMaxSize()
                         .testTag("camera_3d_stage_viewport")
                 ) {
-                    val trigger = activeStrokeVersion
+                    val trigger = canvasLayerVersion
                     val nativeCanvas = drawContext.canvas.nativeCanvas
                     if (stage3DMode == Stage3DInteractionMode.CAMERA_POV) {
                         stage3DGizmo.valid = false
@@ -3818,7 +3866,7 @@ fun CanvasView(
                             .fillMaxSize()
                             .testTag("camera_offcanvas_backdrop")
                     ) {
-                        val trigger = activeStrokeVersion
+                        val trigger = canvasLayerVersion
                         val nativeCanvas = drawContext.canvas.nativeCanvas
                         KodanimaGraphicsEngine.drawSkyBackdropToCanvas(
                             nativeCanvas,
@@ -3872,7 +3920,7 @@ fun CanvasView(
                         .fillMaxSize()
                         .testTag("drawing_canvas_static")
                 ) {
-                    val trigger = activeStrokeVersion
+                    val trigger = canvasLayerVersion
                     cacheHolder.drainQuarantine()
                     val nativeCanvas = drawContext.canvas.nativeCanvas
                     val safeZ = zoom.coerceAtLeast(0.05f)
@@ -3968,7 +4016,9 @@ fun CanvasView(
                         containerWidth = size.width,
                         containerHeight = size.height,
                         screenPxPerProjPx = screenPxPerProjPx,
-                        pruneOnZoomIn = false
+                        pruneOnZoomIn = false,
+                        invokeNativePlanner = false,
+                        updateActiveFrustum = false
                     ) ?: latestTilePlanRef.get()
 
                     val activeIsClip = activeLayerObj?.isClippingMask == true
@@ -4007,6 +4057,7 @@ fun CanvasView(
                             nativeCanvas.restore()
                             nativeCanvas.restoreToCount(dimSave)
                         }
+                        val curMovieTicks = currentMovieClipTicks()
                         if (dimmedParentSceneProject.symbolInstances.isNotEmpty()) {
                             KodanimaGraphicsEngine.drawActiveSymbolsToCanvas(
                                 project = dimmedParentSceneProject,
@@ -4020,7 +4071,7 @@ fun CanvasView(
                                 viewportHeight = size.height.roundToInt(),
                                 excludeInstanceId = editInPlaceRootInstanceId,
                                 alphaMultiplier = 0.28f,
-                                movieClipElapsedTicks = movieClipElapsedTicks
+                                movieClipElapsedTicks = curMovieTicks
                             )
                         }
                     }
@@ -4028,13 +4079,14 @@ fun CanvasView(
                     // Playback atomic double-buffer (renders full frame + onion + symbols to offscreen front/back bitmaps)
                     val usedPlaybackDoubleBuffer = isPlaying && !isCameraSideView3D && currFrame != null
                     if (usedPlaybackDoubleBuffer) {
+                        val curMovieTicksPlay = currentMovieClipTicks()
                         val playKey = listOf(
                             currentTimelineTick,
                             currentFrameIndex,
                             onionSlicesData.contentHash,
-                            combinedLayers.hashCode(),
+                            KodanimaGraphicsEngine.computeLayersContentHash(combinedLayers),
                             project.symbolInstances.hashCode(),
-                            movieClipElapsedTicks,
+                            curMovieTicksPlay,
                             cacheW,
                             cacheH
                         ).hashCode()
@@ -4139,7 +4191,7 @@ fun CanvasView(
                                     viewportMatrix = playScaleMat,
                                     viewportWidth = cacheW,
                                     viewportHeight = cacheH,
-                                    movieClipElapsedTicks = movieClipElapsedTicks
+                                    movieClipElapsedTicks = curMovieTicksPlay
                                 )
                             }
                             val oldFront = cacheHolder.playFrontBitmap
@@ -4410,7 +4462,7 @@ fun CanvasView(
                             viewportMatrix = liveMat,
                             viewportWidth = size.width.roundToInt(),
                             viewportHeight = size.height.roundToInt(),
-                            movieClipElapsedTicks = movieClipElapsedTicks
+                            movieClipElapsedTicks = currentMovieClipTicks()
                         )
                     }
                     } // end !usedPlaybackDoubleBuffer
@@ -4687,7 +4739,7 @@ fun CanvasView(
                             project = project,
                             instance = selSymbol,
                             tickFloat = effectiveTickFloat,
-                            movieClipElapsedTicks = movieClipElapsedTicks
+                            movieClipElapsedTicks = currentMovieClipTicks()
                         )
                         val b = symProj.bounds
                         nativeCanvas.save()

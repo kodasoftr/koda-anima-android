@@ -59,6 +59,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -85,6 +86,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.engine.Camera3DEngine
+import com.example.engine.KodanimaBitmapPool
 import com.example.engine.Mesh3DImporter
 import com.example.engine.NativeGL3DEngine
 import com.example.engine.Studio3DPaintEngine
@@ -107,6 +109,7 @@ import com.example.ui.theme.NeonGreen
 import com.example.ui.theme.NeonPink
 import com.example.ui.theme.OrangeAccent
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.util.UUID
 import kotlin.math.hypot
@@ -849,7 +852,17 @@ fun UvUnfoldWindowOverlay(
         ?: selectedObject.uvSlots.firstOrNull() ?: ObjectUVMapSlot()
 
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var sparePreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var wireframeLines by remember { mutableStateOf<FloatArray>(FloatArray(0)) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            KodanimaBitmapPool.release(previewBitmap)
+            KodanimaBitmapPool.release(sparePreviewBitmap)
+            previewBitmap = null
+            sparePreviewBitmap = null
+        }
+    }
 
     LaunchedEffect(
         selectedObject.id,
@@ -859,8 +872,13 @@ fun UvUnfoldWindowOverlay(
         activeSlot,
         selectedObject.paintLayers
     ) {
-        withContext(Dispatchers.Default) {
+        val currentPreview = previewBitmap
+        val reusableSpare = sparePreviewBitmap
+        sparePreviewBitmap = null
+        val (bmp, linesArray) = withContext(Dispatchers.Default) {
+            ensureActive()
             val mesh = Mesh3DImporter.getOrLoadMesh(selectedObject.meshAssetPath)
+            ensureActive()
             val firstSm = mesh?.subMeshes?.firstOrNull()
             val comp = Studio3DPaintEngine.resolveCompositeObjectTexture(
                 obj = selectedObject,
@@ -869,22 +887,48 @@ fun UvUnfoldWindowOverlay(
                 baseH = firstSm?.textureHeight ?: 0,
                 baseColorArgb = firstSm?.baseColorArgb ?: selectedObject.colorTint.toInt()
             )
-            val bmp = when {
-                comp != null -> Bitmap.createBitmap(comp.width, comp.height, Bitmap.Config.ARGB_8888).apply {
-                    setPixels(comp.pixels, 0, comp.width, 0, 0, comp.width, comp.height)
+            ensureActive()
+            val srcPixels: IntArray?
+            val srcW: Int
+            val srcH: Int
+            when {
+                comp != null -> {
+                    srcPixels = comp.pixels
+                    srcW = comp.width
+                    srcH = comp.height
                 }
                 firstSm?.texturePixels != null && firstSm.textureWidth > 0 && firstSm.textureHeight > 0 -> {
-                    Bitmap.createBitmap(firstSm.textureWidth, firstSm.textureHeight, Bitmap.Config.ARGB_8888).apply {
-                        setPixels(firstSm.texturePixels, 0, firstSm.textureWidth, 0, 0, firstSm.textureWidth, firstSm.textureHeight)
-                    }
+                    srcPixels = firstSm.texturePixels
+                    srcW = firstSm.textureWidth
+                    srcH = firstSm.textureHeight
                 }
-                else -> null
+                else -> {
+                    srcPixels = null
+                    srcW = 0
+                    srcH = 0
+                }
+            }
+            val nextBmp = if (srcPixels != null && srcW > 0 && srcH > 0) {
+                val target = if (reusableSpare != null && !reusableSpare.isRecycled && reusableSpare.isMutable &&
+                    reusableSpare.width == srcW && reusableSpare.height == srcH
+                ) {
+                    reusableSpare
+                } else {
+                    KodanimaBitmapPool.release(reusableSpare)
+                    KodanimaBitmapPool.acquire(srcW, srcH, Bitmap.Config.ARGB_8888, null)
+                }
+                target.setPixels(srcPixels, 0, srcW, 0, 0, srcW, srcH)
+                target
+            } else {
+                KodanimaBitmapPool.release(reusableSpare)
+                null
             }
 
             // Build normalized [0..1] wireframe segments from submeshes (cap at 1800 tris for snappy UI)
             val linesList = ArrayList<Float>()
             var subMeshVertOffset = 0
             mesh?.subMeshes?.forEach { sm ->
+                ensureActive()
                 val effUvs = Studio3DPaintEngine.generateUVsForProjection(sm.vertices, sm.uvs, activeSlot, subMeshVertOffset)
                 val vCount = sm.vertices.size / 3
                 subMeshVertOffset += vCount
@@ -905,11 +949,14 @@ fun UvUnfoldWindowOverlay(
                     linesList.add(u2); linesList.add(v2); linesList.add(u0); linesList.add(v0)
                 }
             }
-            withContext(Dispatchers.Main) {
-                previewBitmap = bmp
-                wireframeLines = linesList.toFloatArray()
-            }
+            nextBmp to linesList.toFloatArray()
         }
+        ensureActive()
+        previewBitmap = bmp
+        if (currentPreview != null && currentPreview !== bmp) {
+            sparePreviewBitmap = currentPreview
+        }
+        wireframeLines = linesArray
     }
 
     Surface(

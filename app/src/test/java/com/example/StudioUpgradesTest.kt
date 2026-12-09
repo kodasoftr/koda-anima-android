@@ -1167,10 +1167,11 @@ class StudioUpgradesTest {
             keyframes = listOf(Camera3DKeyframe(frameIndex = 0, zoom = 3.0f))
         )
         val uncropped = Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888)
+        val activeIdx = vm.uiState.value.currentFrameIndex
         Camera3DEngine.renderFrameWithCameraAndEffects(
-            frame = vm.uiState.value.project.frames[0],
+            frame = vm.uiState.value.project.frames[activeIdx],
             settings = zoomedCam,
-            frameIndex = 0,
+            frameIndex = activeIdx,
             projectWidth = 200,
             projectHeight = 200,
             targetBitmap = uncropped,
@@ -2098,26 +2099,26 @@ class StudioUpgradesTest {
 
         // 2. Ctrl+Z Undo & Ctrl+Y / Ctrl+Shift+Z Redo keyboard shortcuts
         vm.addStrokeToCurrentLayer(offCanvasStroke)
-        val countAfterDraw = vm.uiState.value.project.frames[0].layers[1].strokes.size
+        val countAfterDraw = vm.uiState.value.project.frames[0].layers[0].strokes.size
         assertTrue(countAfterDraw >= 1)
 
         val ctrlZ = KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_Z, 0, KeyEvent.META_CTRL_ON)
         assertTrue(vm.handlePhysicalKeyEvent(ctrlZ, context))
-        assertEquals(countAfterDraw - 1, vm.uiState.value.project.frames[0].layers[1].strokes.size)
+        assertEquals(countAfterDraw - 1, vm.uiState.value.project.frames[0].layers[0].strokes.size)
 
         val ctrlY = KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_Y, 0, KeyEvent.META_CTRL_ON)
         assertTrue(vm.handlePhysicalKeyEvent(ctrlY, context))
-        assertEquals(countAfterDraw, vm.uiState.value.project.frames[0].layers[1].strokes.size)
+        assertEquals(countAfterDraw, vm.uiState.value.project.frames[0].layers[0].strokes.size)
 
         assertTrue(vm.handlePhysicalKeyEvent(ctrlZ, context))
-        assertEquals(countAfterDraw - 1, vm.uiState.value.project.frames[0].layers[1].strokes.size)
+        assertEquals(countAfterDraw - 1, vm.uiState.value.project.frames[0].layers[0].strokes.size)
 
         val ctrlShiftZ = KeyEvent(
             0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_Z, 0,
             KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON
         )
         assertTrue(vm.handlePhysicalKeyEvent(ctrlShiftZ, context))
-        assertEquals(countAfterDraw, vm.uiState.value.project.frames[0].layers[1].strokes.size)
+        assertEquals(countAfterDraw, vm.uiState.value.project.frames[0].layers[0].strokes.size)
 
         // 3. Estúdio 3D Blender-style shortcuts (G, X, R, S, Shift+N)
         vm.toggleCameraTimeline()

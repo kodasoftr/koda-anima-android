@@ -1099,7 +1099,7 @@ object Camera3DEngine {
         ) {
             reuseBitmap
         } else {
-            Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+            KodanimaBitmapPool.acquire(outW, outH, Bitmap.Config.ARGB_8888, null)
         }
         outBmp.setPixels(pixels, 0, outW, 0, 0, outW, outH)
         return outBmp to boundsMap
@@ -1239,7 +1239,7 @@ object Camera3DEngine {
         ) {
             reuseBitmap
         } else {
-            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            KodanimaBitmapPool.acquire(w, h, Bitmap.Config.ARGB_8888, null)
         }
         val canvas = Canvas(bmp)
         renderCanvas3DBackgroundToCanvas(
