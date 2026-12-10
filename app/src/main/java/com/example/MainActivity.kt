@@ -57,6 +57,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.engine.HardwareCapabilitiesEngine
 import com.example.engine.KodanimaBitmapPool
 import com.example.engine.PermissionHelper
+import com.example.engine.RamBudgetManager
 import com.example.model.AppScreen
 import com.example.model.AppUiMode
 import com.example.ui.components.ColdStartSplashManager
@@ -64,6 +65,7 @@ import com.example.ui.components.KodanimaColdStartSplashOverlay
 import com.example.ui.components.UserAvatarImage
 import com.example.ui.screens.AnimationEditorScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.MangaEditorScreen
 import com.example.ui.screens.NetworkStudioScreen
 import com.example.ui.screens.PcEditorScreen
 import com.example.ui.screens.SettingsScreen
@@ -88,6 +90,7 @@ class MainActivity : ComponentActivity() {
             ColdStartSplashManager.preloadPoster(applicationContext)
         }
         HardwareCapabilitiesEngine.initialize(applicationContext)
+        RamBudgetManager.applyGlobalRamCeilings(applicationContext)
         viewModel.initializeWithContext(this)
 
         setContent {
@@ -148,6 +151,9 @@ class MainActivity : ComponentActivity() {
                                 }
                                 AppScreen.NETWORK_STUDIO -> {
                                     NetworkStudioScreen(viewModel = viewModel)
+                                }
+                                AppScreen.MANGA_EDITOR -> {
+                                    MangaEditorScreen(viewModel = viewModel)
                                 }
                                 AppScreen.EDITOR -> {
                                     when (uiState.preferences.uiMode) {

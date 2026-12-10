@@ -78,8 +78,10 @@ import com.example.model.BrushPreset
 import com.example.model.KodanimaTheme
 import com.example.model.LocalAppStrings
 import com.example.model.KritaBrushEngineKind
+import com.example.model.MangaBrushType
 import com.example.model.ToolType
 import com.example.ui.theme.NeonPink
+import com.example.ui.theme.OrangeAccent
 import kotlin.math.sin
 
 private val brushIconBitmapCache = object : LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(64) {}
@@ -326,14 +328,23 @@ fun ProcreateBrushPickerSheet(
     nativeBrushes: List<BrushPreset> = BrushPreset.ALL_NATIVE_PRESETS,
     isMultiplayerActive: Boolean = false,
     onShareActiveBrushLan: (() -> Unit)? = null,
+    mangaBrushes: List<MangaBrushType>? = null,
+    activeMangaBrush: MangaBrushType? = null,
+    isUsingMangaInk: Boolean = false,
+    onSelectMangaBrush: ((MangaBrushType) -> Unit)? = null,
+    crispOneBitInk: Boolean? = null,
+    onToggleCrispOneBitInk: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (visible) {
         BackHandler { onDismiss() }
     }
     val strings = LocalAppStrings.current
-    // 0 = Native (20), 1 = Imported (.kpp), 2 = Bundles (.bundle)
-    var activeTab by remember { mutableIntStateOf(0) }
+    val hasMangaTab = !mangaBrushes.isNullOrEmpty() && onSelectMangaBrush != null
+    // 0 = Native, 1 = Imported (.kpp), 2 = Bundles (.bundle), 3 = Manga Ink/Tone
+    var activeTab by remember(hasMangaTab) {
+        mutableIntStateOf(if (hasMangaTab && isUsingMangaInk) 3 else 0)
+    }
     var isSearchActive by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var showReadyShapesRow by remember { mutableStateOf(false) }
@@ -370,6 +381,15 @@ fun ProcreateBrushPickerSheet(
                     it.bundleName.contains(q, ignoreCase = true)
             }
         }
+        val displayMangaList = remember(mangaBrushes, searchQuery) {
+            val list = mangaBrushes.orEmpty()
+            val q = searchQuery.trim()
+            if (q.isEmpty()) list else list.filter {
+                it.labelPt.contains(q, ignoreCase = true) ||
+                    it.presetName.contains(q, ignoreCase = true) ||
+                    it.id.contains(q, ignoreCase = true)
+            }
+        }
         val readyShapeTools = listOf(
             Triple(ToolType.LINE, Icons.Default.HorizontalRule, "Linha"),
             Triple(ToolType.RECTANGLE, Icons.Default.CropSquare, "Retângulo"),
@@ -398,6 +418,7 @@ fun ProcreateBrushPickerSheet(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = when (activeTab) {
+                                3 -> "Mangá HQ (${mangaBrushes?.size ?: 0})"
                                 1 -> "${strings.brushesKppTab} (${kppList.size})"
                                 2 -> "${strings.brushesBundlesTab} (${bundleList.size})"
                                 else -> "${strings.brushesNativeTab} (${nativeBrushes.size})"
@@ -407,9 +428,13 @@ fun ProcreateBrushPickerSheet(
                             color = textColor
                         )
                         Text(
-                            text = activePreset.namePt,
+                            text = if (hasMangaTab && isUsingMangaInk && activeMangaBrush != null) {
+                                activeMangaBrush.presetName
+                            } else {
+                                activePreset.namePt
+                            },
                             fontSize = 10.sp,
-                            color = accentColor,
+                            color = if (hasMangaTab && isUsingMangaInk) OrangeAccent else accentColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -436,18 +461,22 @@ fun ProcreateBrushPickerSheet(
                     }
                 }
 
-                // 3-Way Tab Switcher: Nativos (14) | Importados (.kpp) | Pacotes (.bundle)
+                // Tab Switcher: optional [Mangá (9)] | Nativos | Importados (.kpp) | Pacotes (.bundle)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    listOf(
-                        Triple(0, "${strings.brushesNativeTab} (${nativeBrushes.size})", accentColor),
-                        Triple(1, "${strings.brushesKppTab} (${kppList.size})", NeonPink),
-                        Triple(2, "${strings.brushesBundlesTab} (${bundleList.size})", secondaryAccent)
-                    ).forEach { (tabIdx, tabLabel, tabAccent) ->
+                    val tabsList = buildList {
+                        if (hasMangaTab) {
+                            add(Triple(3, "Mangá (${mangaBrushes?.size ?: 0})", OrangeAccent))
+                        }
+                        add(Triple(0, "${strings.brushesNativeTab} (${nativeBrushes.size})", accentColor))
+                        add(Triple(1, "${strings.brushesKppTab} (${kppList.size})", NeonPink))
+                        add(Triple(2, "${strings.brushesBundlesTab} (${bundleList.size})", secondaryAccent))
+                    }
+                    tabsList.forEach { (tabIdx, tabLabel, tabAccent) ->
                         val isSel = activeTab == tabIdx
                         Box(
                             modifier = Modifier
@@ -613,6 +642,34 @@ fun ProcreateBrushPickerSheet(
                         }
                     }
 
+                    if (crispOneBitInk != null && onToggleCrispOneBitInk != null) {
+                        Surface(
+                            modifier = Modifier
+                                .heightIn(min = 34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(
+                                    1.dp,
+                                    if (crispOneBitInk) OrangeAccent else textColor.copy(alpha = 0.25f),
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .clickable { onToggleCrispOneBitInk() }
+                                .testTag("manga_onebit_toggle"),
+                            color = if (crispOneBitInk) OrangeAccent.copy(alpha = 0.22f) else bgColor.copy(alpha = 0.5f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (crispOneBitInk) "1-Bit ON" else "1-Bit OFF",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (crispOneBitInk) OrangeAccent else textColor
+                                )
+                            }
+                        }
+                    }
+
                     if (isMultiplayerActive && onShareActiveBrushLan != null) {
                         Surface(
                             modifier = Modifier
@@ -719,7 +776,78 @@ fun ProcreateBrushPickerSheet(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                if (displayList.isEmpty()) {
+                if (activeTab == 3 && hasMangaTab) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(displayMangaList, key = { it.id }) { mBrush ->
+                            val isSel = isUsingMangaInk && activeMangaBrush == mBrush
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 52.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (isSel) OrangeAccent.copy(alpha = 0.22f) else bgColor.copy(alpha = 0.65f))
+                                    .border(
+                                        width = if (isSel) 1.5.dp else 0.8.dp,
+                                        color = if (isSel) OrangeAccent else textColor.copy(alpha = 0.2f),
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable {
+                                        onSelectMangaBrush?.invoke(mBrush)
+                                        onDismiss()
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    .testTag("manga_brush_${mBrush.id}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = mBrush.labelPt,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.SemiBold,
+                                        color = if (isSel) OrangeAccent else textColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = mBrush.presetName,
+                                        fontSize = 9.sp,
+                                        color = textColor.copy(alpha = 0.65f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Canvas(
+                                    modifier = Modifier
+                                        .width(74.dp)
+                                        .height(22.dp)
+                                ) {
+                                    val c = when (mBrush) {
+                                        MangaBrushType.NON_PHOTO_BLUE -> Color(0xFF3FA9F5)
+                                        else -> if (isSel) OrangeAccent else textColor
+                                    }
+                                    val path = Path()
+                                    for (s in 0..20) {
+                                        val t = s / 20f
+                                        val x = 4f + (size.width - 8f) * t
+                                        val y = size.height * 0.5f - sin(t * Math.PI * 2.0).toFloat() * (size.height * 0.28f)
+                                        if (s == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                                    }
+                                    drawPath(
+                                        path = path,
+                                        color = c,
+                                        style = Stroke(width = if (mBrush == MangaBrushType.MARU_PEN) 2.2f else 4.2f, cap = StrokeCap.Round)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else if (displayList.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()

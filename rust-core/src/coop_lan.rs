@@ -283,3 +283,113 @@ static GLOBAL_COOP_TRACKER: OnceLock<Mutex<CoopReconnectTracker>> = OnceLock::ne
 pub fn global_coop_tracker() -> &'static Mutex<CoopReconnectTracker> {
     GLOBAL_COOP_TRACKER.get_or_init(|| Mutex::new(CoopReconnectTracker::new()))
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ConfirmedBaseKey {
+    pub page_id: String,
+    pub peer_id: String,
+    pub op_seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CoopStrokeEntry {
+    pub key: ConfirmedBaseKey,
+    pub layer_index: i32,
+    pub stroke_id: String,
+    pub payload_json: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CoopKhqOpType {
+    Stroke,
+    LayerOp,
+    VectorPanelOp,
+    BalloonOp,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CoopKhqDeltaPacket {
+    pub key: ConfirmedBaseKey,
+    pub op_type: CoopKhqOpType,
+    pub payload_json: String,
+}
+
+/// Flicker-free Coop state coordinator maintaining:
+/// 1) Confirmed base deterministically ordered by `(page_id, peer_id, op_seq)`
+/// 2) Isolated per-peer in-flight live stroke buffer
+/// 3) Atomic promotion on StrokeEnd + atomic snapshot swap on reconnect
+pub struct CoopStateReconciler {
+    confirmed: Vec<CoopStrokeEntry>,
+    in_flight_by_peer: HashMap<String, CoopStrokeEntry>,
+    committed_ids: HashMap<String, ConfirmedBaseKey>,
+    snapshot_generation: u64,
+}
+
+impl CoopStateReconciler {
+    pub fn new() -> Self {
+        Self {
+            confirmed: Vec::new(),
+            in_flight_by_peer: HashMap::new(),
+            committed_ids: HashMap::new(),
+            snapshot_generation: 0,
+        }
+    }
+
+    pub fn update_in_flight(&mut self, peer_id: &str, entry: CoopStrokeEntry) {
+        if self.committed_ids.contains_key(&entry.stroke_id) {
+            return;
+        }
+        if let Some(prev) = self.in_flight_by_peer.get(peer_id) {
+            if entry.key.op_seq > 0 && entry.key.op_seq < prev.key.op_seq {
+                return;
+            }
+        }
+        self.in_flight_by_peer.insert(peer_id.to_string(), entry);
+    }
+
+    pub fn promote_in_flight_on_stroke_end(
+        &mut self,
+        peer_id: &str,
+        confirmed_entry: CoopStrokeEntry,
+    ) -> bool {
+        if let Some(live) = self.in_flight_by_peer.get(peer_id) {
+            if live.stroke_id == confirmed_entry.stroke_id
+                || live.key.page_id == confirmed_entry.key.page_id
+            {
+                self.in_flight_by_peer.remove(peer_id);
+            }
+        }
+        if self.committed_ids.contains_key(&confirmed_entry.stroke_id) {
+            return false;
+        }
+        self.committed_ids
+            .insert(confirmed_entry.stroke_id.clone(), confirmed_entry.key.clone());
+        self.confirmed.push(confirmed_entry);
+        self.confirmed.sort_by(|a, b| a.key.cmp(&b.key));
+        true
+    }
+
+    /// Atomically swaps confirmed state on reconnect without exposing an intermediate empty canvas.
+    pub fn atomic_reconnect_swap(&mut self, new_confirmed: Vec<CoopStrokeEntry>) -> u64 {
+        let mut sorted = new_confirmed;
+        sorted.sort_by(|a, b| a.key.cmp(&b.key));
+        let mut new_ids = HashMap::with_capacity(sorted.len());
+        for entry in &sorted {
+            new_ids.insert(entry.stroke_id.clone(), entry.key.clone());
+        }
+        self.confirmed = sorted;
+        self.committed_ids = new_ids;
+        self.in_flight_by_peer.clear();
+        self.snapshot_generation = self.snapshot_generation.wrapping_add(1);
+        self.snapshot_generation
+    }
+
+    pub fn confirmed_slice(&self) -> &[CoopStrokeEntry] {
+        &self.confirmed
+    }
+
+    pub fn in_flight_count(&self) -> usize {
+        self.in_flight_by_peer.len()
+    }
+}
+

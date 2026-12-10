@@ -1924,4 +1924,13 @@ object Camera3DEngine {
             vPaint.shader = null
         }
     }
+
+    /**
+     * Clamps frame/animation delta time strictly within [1/240s, 1/15s] so 3D camera/physics
+     * never jumps abruptly after GC pauses, dialogs, or background transitions.
+     */
+    fun clampDeltaTimeSeconds(rawDtSeconds: Float): Float {
+        if (!rawDtSeconds.isFinite()) return 1f / 60f
+        return rawDtSeconds.coerceIn(1f / 240f, 1f / 15f)
+    }
 }

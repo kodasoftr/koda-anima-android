@@ -138,9 +138,22 @@ import com.example.model.TouchGestureRegistry
 import com.example.model.sampleCubicBezierNodesToStrokePoints
 import com.example.engine.ExportCoordinator
 import com.example.engine.ExportParameterCalculator
+import com.example.engine.GpuDiagnosticsSnapshot
+import com.example.engine.KhqSavedProjectEntry
+import com.example.engine.KhqStorageEngine
+import com.example.engine.MangaBalloonEngine
+import com.example.engine.MangaPageManager
+import com.example.engine.MangaPanelEngine
+import com.example.engine.MangaResizeEngine
 import com.example.engine.NativeModuleManager
+import com.example.engine.RamBudgetManager
+import com.example.engine.RenderBackendManager
 import com.example.engine.ResolutionResolver
+import com.example.engine.SparsePagePool
+import com.example.model.CanvasAnchor9
 import com.example.model.ColorSpaceMode
+import com.example.model.CoopKhqDelta
+import com.example.model.CoopKhqOpType
 import com.example.model.ExportAudioSettings
 import com.example.model.ExportCodec
 import com.example.model.ExportContainer
@@ -150,9 +163,15 @@ import com.example.model.ExportQuality
 import com.example.model.ExportSettings
 import com.example.model.ExportWebPreset
 import com.example.model.FallbackNotice
+import com.example.model.MangaBrushType
+import com.example.model.MangaPreset
+import com.example.model.MangaProject
 import com.example.model.NativeModuleState
+import com.example.model.PanelTemplateKind
+import com.example.model.RenderBackend
 import com.example.model.ResolutionSource
 import com.example.model.ScaleAlgorithm
+import com.example.model.SpeechBalloon
 import com.example.model.Toggleable
 import com.example.model.VideoBackend
 import java.util.concurrent.atomic.AtomicBoolean
@@ -325,7 +344,14 @@ data class EditorUiState(
     val isExportRendering: Boolean = false,
     val exportFallbackNotice: FallbackNotice? = null,
     val nativeRustExportState: NativeModuleState = NativeModuleState.UNLOADED,
-    val nativeCppVideoState: NativeModuleState = NativeModuleState.UNLOADED
+    val nativeCppVideoState: NativeModuleState = NativeModuleState.UNLOADED,
+    // Manga / HQ (.khq) Studio & GPU Diagnostics
+    val activeMangaProject: MangaProject? = null,
+    val savedKhqProjects: List<KhqSavedProjectEntry> = emptyList(),
+    val mangaCustomPresets: List<MangaPreset> = emptyList(),
+    val mangaCanUndo: Boolean = false,
+    val mangaCanRedo: Boolean = false,
+    val gpuDiagnostics: GpuDiagnosticsSnapshot = RenderBackendManager.buildDiagnosticsSnapshot()
 ) {
     val hasTimelineMultiSelection: Boolean
         get() = selectedTimelineFrames.isNotEmpty() ||
@@ -407,6 +433,9 @@ class KodanimaViewModel : ViewModel() {
     private var bluetoothCoopManager: BluetoothCoopManager? = null
     private var exportCancelFlag = AtomicBoolean(false)
     private var exportRenderJob: Job? = null
+    private val mangaPageManager = MangaPageManager(maxCachedPages = 3)
+    private val mangaUndoStack = ArrayList<MangaProject>()
+    private val mangaRedoStack = ArrayList<MangaProject>()
 
     init {
         setupMultiplayerCallbacks()
@@ -586,6 +615,9 @@ class KodanimaViewModel : ViewModel() {
         }
         multiplayerEngine.onBrushDefinitionReceived = { senderId, senderName, preset ->
             handleIncomingBrushDefinition(senderId, senderName, preset)
+        }
+        multiplayerEngine.onKhqDeltaReceived = { delta ->
+            applyIncomingKhqDelta(delta)
         }
         multiplayerEngine.onCamera3DSyncReceived = { senderId, remoteCam ->
             val myId = _uiState.value.userAccount.id
@@ -1136,6 +1168,12 @@ class KodanimaViewModel : ViewModel() {
         val loadedKritaBrushes = RustKritaBrushEngine.loadImportedBrushes(ctx)
         val loadedTroinhaPresets = PreferencesStorageManager.loadTroinhaPresets(ctx)
         val loadedBobPresets = PreferencesStorageManager.loadBobPresets(ctx)
+        val loadedMangaPresets = PreferencesStorageManager.loadCustomMangaPresets(ctx)
+        val loadedKhqEntries = KhqStorageEngine.listSavedKhqProjects(ctx)
+        RamBudgetManager.applyGlobalRamCeilings(ctx)
+        RenderBackendManager.updateSelectedX86Adapter(currentPrefs.selectedX86GpuAdapter)
+        RenderBackendManager.selectBackend(currentPrefs.renderBackend)
+        val initialDiag = RenderBackendManager.buildDiagnosticsSnapshot()
         val overrides = PreferencesStorageManager.loadBrushOverrides(ctx)
         val effectiveNativePresets = BrushPreset.ALL_NATIVE_PRESETS.map { BrushPreset.applyOverride(it, overrides[it.id]) }
         val activePresetNow = effectiveNativePresets.firstOrNull { it.id == _uiState.value.activeBrushPreset.id }
@@ -1148,6 +1186,9 @@ class KodanimaViewModel : ViewModel() {
                 project = activeHostedProj ?: it.project,
                 savedProjects = projects,
                 savedProjectEntries = entries,
+                savedKhqProjects = loadedKhqEntries,
+                mangaCustomPresets = loadedMangaPresets,
+                gpuDiagnostics = initialDiag,
                 preferences = currentPrefs,
                 userAccount = loadedAccount,
                 friendsList = loadedFriends,
@@ -1168,6 +1209,7 @@ class KodanimaViewModel : ViewModel() {
                 exportSettings = it.exportSettings.copy(
                     preferredBackend = currentPrefs.videoBackend,
                     allowCppFallback = currentPrefs.allowCppFallback,
+                    align16pxForMp4 = currentPrefs.enable16pxMp4Alignment,
                     fpsOverride = (activeHostedProj ?: it.project).fps.coerceIn(1, 60)
                 ),
                 nativeRustExportState = NativeModuleManager.rustExportState.value,
@@ -1217,7 +1259,14 @@ class KodanimaViewModel : ViewModel() {
         val customPath = _uiState.value.preferences.customProjectsDirectory
         val entries = ProjectCompressionManager.listAllSavedProjects(context, customPath)
         val projects = entries.map { it.project }
-        _uiState.update { it.copy(savedProjects = projects, savedProjectEntries = entries) }
+        val khqEntries = KhqStorageEngine.listSavedKhqProjects(context)
+        _uiState.update {
+            it.copy(
+                savedProjects = projects,
+                savedProjectEntries = entries,
+                savedKhqProjects = khqEntries
+            )
+        }
     }
 
     // --- Persistent Preferences Helper ---
@@ -1307,10 +1356,38 @@ class KodanimaViewModel : ViewModel() {
         }
     }
 
-    fun executeMultiFingerGesture(gesture: MultiFingerGesture) {
-        val action = _uiState.value.preferences.touchGestures[gesture]
+    fun executeMultiFingerGesture(
+        gesture: MultiFingerGesture,
+        onResetMangaView: (() -> Unit)? = null
+    ) {
+        val state = _uiState.value
+        val action = state.preferences.touchGestures[gesture]
             ?: TouchGestureRegistry.defaultMap()[gesture]
             ?: GestureAction.DISABLED
+        if (state.currentScreen == AppScreen.MANGA_EDITOR && state.activeMangaProject != null) {
+            val proj = state.activeMangaProject
+            when (action) {
+                GestureAction.UNDO -> mangaUndo()
+                GestureAction.REDO -> mangaRedo()
+                GestureAction.COPY_PASTE_MENU -> {
+                    _uiState.update { it.copy(isQuickGestureMenuOpen = !it.isQuickGestureMenuOpen) }
+                }
+                GestureAction.CLEAR_ACTIVE_LAYER -> clearActiveMangaLayer()
+                GestureAction.TOGGLE_ZEN_FULLSCREEN -> toggleZenMode()
+                GestureAction.PREV_FRAME -> {
+                    val prevIdx = (proj.activePageIndex - 1).coerceAtLeast(0)
+                    selectMangaPage(prevIdx)
+                }
+                GestureAction.NEXT_FRAME -> {
+                    val nextIdx = (proj.activePageIndex + 1).coerceAtMost((proj.pages.size - 1).coerceAtLeast(0))
+                    selectMangaPage(nextIdx)
+                }
+                GestureAction.RESET_CAMERA -> onResetMangaView?.invoke() ?: resetCanvasTransform()
+                GestureAction.TOGGLE_GRID_RULER -> toggleGridRuler()
+                GestureAction.DISABLED -> Unit
+            }
+            return
+        }
         when (action) {
             GestureAction.UNDO -> undo()
             GestureAction.REDO -> redo()
@@ -1560,6 +1637,38 @@ class KodanimaViewModel : ViewModel() {
             it.copy(
                 exportSettings = it.exportSettings.copy(allowCppFallback = allow)
             )
+        }
+    }
+
+    fun setEnable16pxMp4Alignment(enabled: Boolean) {
+        updatePreferences { it.copy(enable16pxMp4Alignment = enabled) }
+        _uiState.update {
+            it.copy(
+                exportSettings = it.exportSettings.copy(align16pxForMp4 = enabled)
+            )
+        }
+    }
+
+    fun setRenderBackend(backend: RenderBackend) {
+        val active = RenderBackendManager.selectBackend(backend)
+        updatePreferences { it.copy(renderBackend = backend) }
+        _uiState.update {
+            it.copy(
+                gpuDiagnostics = RenderBackendManager.buildDiagnosticsSnapshot(),
+                statusMessage = if (active == backend) {
+                    "Backend gráfico alterado para ${active.labelPt}."
+                } else {
+                    RenderBackendManager.lastError.ifBlank { "Fallback automático para ${active.labelPt}." }
+                }
+            )
+        }
+    }
+
+    fun setSelectedX86GpuAdapter(adapterId: String) {
+        RenderBackendManager.updateSelectedX86Adapter(adapterId)
+        updatePreferences { it.copy(selectedX86GpuAdapter = adapterId) }
+        _uiState.update {
+            it.copy(gpuDiagnostics = RenderBackendManager.buildDiagnosticsSnapshot())
         }
     }
 
@@ -6963,7 +7072,8 @@ class KodanimaViewModel : ViewModel() {
             val proj = canonicalProject(stateNow)
             val settings = stateNow.exportSettings.copy(
                 preferredBackend = stateNow.preferences.videoBackend,
-                allowCppFallback = stateNow.preferences.allowCppFallback
+                allowCppFallback = stateNow.preferences.allowCppFallback,
+                align16pxForMp4 = stateNow.preferences.enable16pxMp4Alignment
             )
             _uiState.update {
                 it.copy(
@@ -11149,6 +11259,9 @@ class KodanimaViewModel : ViewModel() {
     fun onAppTrimMemory(level: Int) {
         NativeModuleManager.onAppTrimMemory(level)
         KodanimaBitmapPool.trimMemory(level)
+        SparsePagePool.trimMemory(level)
+        mangaPageManager.clear()
+        MangaBalloonEngine.clearCaches()
         Studio3DPaintEngine.trimMemory(level)
         Mesh3DImporter.trimMemory(level)
         NativeGL3DEngine.trimMemory(level)
@@ -11157,6 +11270,490 @@ class KodanimaViewModel : ViewModel() {
                 nativeRustExportState = NativeModuleManager.rustExportState.value,
                 nativeCppVideoState = NativeModuleManager.cppVideoState.value
             )
+        }
+    }
+
+    // ============================================================================================
+    // MANGA / COMIC STUDIO (.KHQ) LIFECYCLE, PAGES, PANELS, BALLOONS & COLLABORATION
+    // ============================================================================================
+
+    fun saveCustomMangaPreset(context: Context, preset: MangaPreset) {
+        val updated = PreferencesStorageManager.saveCustomMangaPreset(context, preset)
+        _uiState.update { it.copy(mangaCustomPresets = updated, statusMessage = "Preset '${preset.name}' salvo!") }
+    }
+
+    fun deleteCustomMangaPreset(context: Context, presetId: String) {
+        val updated = PreferencesStorageManager.deleteCustomMangaPreset(context, presetId)
+        _uiState.update { it.copy(mangaCustomPresets = updated) }
+    }
+
+    fun createAndOpenMangaProject(context: Context, mangaProject: MangaProject) {
+        pausePlayback()
+        mangaUndoStack.clear()
+        mangaRedoStack.clear()
+        val withType = mangaProject.copy(
+            projectType = com.example.model.ProjectType.MANGA,
+            updatedAt = System.currentTimeMillis()
+        )
+        KhqStorageEngine.saveProjectAtomic(context, withType)
+        val khqEntries = KhqStorageEngine.listSavedKhqProjects(context)
+        _uiState.update {
+            it.copy(
+                activeMangaProject = withType,
+                savedKhqProjects = khqEntries,
+                currentScreen = AppScreen.MANGA_EDITOR,
+                activeDialog = EditorDialog.NONE,
+                mangaCanUndo = false,
+                mangaCanRedo = false,
+                statusMessage = "Projeto Mangá '${withType.name}' criado (.khq)."
+            )
+        }
+    }
+
+    fun openKhqProjectEntry(context: Context, entry: KhqSavedProjectEntry) {
+        pausePlayback()
+        mangaUndoStack.clear()
+        mangaRedoStack.clear()
+        val reloaded = KhqStorageEngine.loadProjectFromFile(entry.file) ?: entry.project
+        val prepared = mangaPageManager.navigateToPage(reloaded, reloaded.activePageIndex)
+        _uiState.update {
+            it.copy(
+                activeMangaProject = prepared,
+                currentScreen = AppScreen.MANGA_EDITOR,
+                activeDialog = EditorDialog.NONE,
+                mangaCanUndo = false,
+                mangaCanRedo = false
+            )
+        }
+    }
+
+    fun importKhqFromUri(context: Context, uri: Uri) {
+        val imported = tryImportKhqFromUriSync(context, uri)
+        if (imported == null) {
+            _uiState.update { it.copy(statusMessage = "Arquivo .khq inválido.") }
+        }
+    }
+
+    fun tryImportKhqFromUriSync(context: Context, uri: Uri): MangaProject? {
+        val imported = KhqStorageEngine.importKhqFromUri(context, uri) ?: return null
+        mangaUndoStack.clear()
+        mangaRedoStack.clear()
+        val khqEntries = KhqStorageEngine.listSavedKhqProjects(context)
+        _uiState.update {
+            it.copy(
+                activeMangaProject = imported,
+                savedKhqProjects = khqEntries,
+                currentScreen = AppScreen.MANGA_EDITOR,
+                activeDialog = EditorDialog.NONE,
+                mangaCanUndo = false,
+                mangaCanRedo = false,
+                statusMessage = "Mangá '${imported.name}' aberto (.khq)."
+            )
+        }
+        return imported
+    }
+
+    fun saveMangaProject(context: Context) {
+        val current = _uiState.value.activeMangaProject ?: return
+        KhqStorageEngine.saveProjectAtomic(context, current)
+        val khqEntries = KhqStorageEngine.listSavedKhqProjects(context)
+        _uiState.update { it.copy(savedKhqProjects = khqEntries, statusMessage = "Mangá salvo (.khq)!") }
+    }
+
+    fun closeAndSaveMangaProject(context: Context) {
+        val current = _uiState.value.activeMangaProject
+        if (current != null) {
+            KhqStorageEngine.saveProjectAtomic(context, current)
+        }
+        mangaPageManager.clear()
+        MangaBalloonEngine.clearCaches()
+        val khqEntries = KhqStorageEngine.listSavedKhqProjects(context)
+        _uiState.update {
+            it.copy(
+                activeMangaProject = null,
+                savedKhqProjects = khqEntries,
+                currentScreen = AppScreen.HOME,
+                mangaCanUndo = false,
+                mangaCanRedo = false
+            )
+        }
+    }
+
+    fun deleteKhqProject(context: Context, projectId: String) {
+        KhqStorageEngine.deleteKhqProject(context, projectId)
+        val khqEntries = KhqStorageEngine.listSavedKhqProjects(context)
+        _uiState.update { it.copy(savedKhqProjects = khqEntries) }
+    }
+
+    private fun updateMangaWithHistory(
+        recordUndo: Boolean = true,
+        transform: (MangaProject) -> MangaProject
+    ) {
+        _uiState.update { state ->
+            val current = state.activeMangaProject ?: return@update state
+            if (recordUndo) {
+                mangaUndoStack.add(current)
+                if (mangaUndoStack.size > 40) mangaUndoStack.removeAt(0)
+                mangaRedoStack.clear()
+            }
+            val next = transform(current).copy(updatedAt = System.currentTimeMillis())
+            state.copy(
+                activeMangaProject = next,
+                mangaCanUndo = mangaUndoStack.isNotEmpty(),
+                mangaCanRedo = mangaRedoStack.isNotEmpty()
+            )
+        }
+    }
+
+    private fun updateActiveMangaPage(
+        recordUndo: Boolean = true,
+        transform: (com.example.model.MangaPage, MangaProject) -> com.example.model.MangaPage
+    ) {
+        updateMangaWithHistory(recordUndo) { project ->
+            val idx = project.activePageIndex.coerceIn(0, (project.pages.size - 1).coerceAtLeast(0))
+            val curPage = project.pages.getOrNull(idx) ?: return@updateMangaWithHistory project
+            val updatedPage = transform(curPage, project)
+            val newPages = project.pages.toMutableList()
+            if (idx in newPages.indices) newPages[idx] = updatedPage
+            project.copy(pages = newPages)
+        }
+    }
+
+    fun mangaUndo() {
+        val prev = mangaUndoStack.removeLastOrNull() ?: return
+        _uiState.update { state ->
+            state.activeMangaProject?.let { mangaRedoStack.add(it) }
+            state.copy(
+                activeMangaProject = prev,
+                mangaCanUndo = mangaUndoStack.isNotEmpty(),
+                mangaCanRedo = mangaRedoStack.isNotEmpty()
+            )
+        }
+    }
+
+    fun mangaRedo() {
+        val next = mangaRedoStack.removeLastOrNull() ?: return
+        _uiState.update { state ->
+            state.activeMangaProject?.let { mangaUndoStack.add(it) }
+            state.copy(
+                activeMangaProject = next,
+                mangaCanUndo = mangaUndoStack.isNotEmpty(),
+                mangaCanRedo = mangaRedoStack.isNotEmpty()
+            )
+        }
+    }
+
+    fun selectMangaPage(index: Int) {
+        updateMangaWithHistory(recordUndo = false) { project ->
+            mangaPageManager.navigateToPage(project, index)
+        }
+    }
+
+    fun addMangaPage(context: Context) {
+        updateMangaWithHistory { project -> mangaPageManager.addPage(project) }
+        _uiState.value.activeMangaProject?.let { KhqStorageEngine.saveProjectAtomic(context, it) }
+    }
+
+    fun duplicateActiveMangaPage(context: Context) {
+        updateMangaWithHistory { project ->
+            mangaPageManager.duplicatePage(project, project.activePageIndex)
+        }
+        _uiState.value.activeMangaProject?.let { KhqStorageEngine.saveProjectAtomic(context, it) }
+    }
+
+    fun deleteActiveMangaPage(context: Context) {
+        updateMangaWithHistory { project ->
+            mangaPageManager.deletePage(project, project.activePageIndex)
+        }
+        _uiState.value.activeMangaProject?.let { KhqStorageEngine.saveProjectAtomic(context, it) }
+    }
+
+    fun selectMangaBrush(brush: MangaBrushType) {
+        updateMangaWithHistory(recordUndo = false) { project ->
+            project.copy(activeMangaBrush = brush)
+        }
+    }
+
+    fun toggleMangaOneBitInk() {
+        updateMangaWithHistory(recordUndo = false) { project ->
+            project.copy(crispOneBitInk = !project.crispOneBitInk)
+        }
+    }
+
+    fun setMangaHalftoneLpi(lpi: Float) {
+        updateMangaWithHistory(recordUndo = false) { project ->
+            project.copy(halftoneLpi = lpi.coerceIn(15f, 120f))
+        }
+    }
+
+    fun setMangaGuidesVisible(visible: Boolean) {
+        updateMangaWithHistory(recordUndo = false) { project ->
+            project.copy(guides = project.guides.copy(showGuides = visible))
+        }
+    }
+
+    fun clearActiveMangaLayer() {
+        updateActiveMangaPage { page, _ ->
+            val idx = page.activeLayerIndex.coerceIn(0, (page.layers.size - 1).coerceAtLeast(0))
+            val layers = page.layers.toMutableList()
+            val target = layers.getOrNull(idx) ?: return@updateActiveMangaPage page
+            if (target.isLocked || target.strokes.isEmpty()) return@updateActiveMangaPage page
+            layers[idx] = target.copy(strokes = emptyList())
+            page.copy(layers = layers)
+        }
+    }
+
+    fun deleteMangaBalloon(balloonId: String) {
+        updateActiveMangaPage { page, _ ->
+            page.copy(balloons = page.balloons.filterNot { it.id == balloonId })
+        }
+    }
+
+    fun clearMangaPanels() {
+        updateActiveMangaPage { page, _ ->
+            if (page.panels.isEmpty()) page else page.copy(panels = emptyList())
+        }
+    }
+
+    fun commitMangaStroke(stroke: DrawingStroke) {
+        val activePageId = _uiState.value.activeMangaProject?.activePage?.id ?: return
+        val layerIdx = _uiState.value.activeMangaProject?.activePage?.activeLayerIndex ?: 0
+        updateActiveMangaPage { page, _ ->
+            val idx = page.activeLayerIndex.coerceIn(0, (page.layers.size - 1).coerceAtLeast(0))
+            val layers = page.layers.toMutableList()
+            val target = layers.getOrNull(idx) ?: return@updateActiveMangaPage page
+            if (target.isLocked) return@updateActiveMangaPage page
+            layers[idx] = target.copy(strokes = target.strokes + stroke)
+            page.copy(layers = layers)
+        }
+        if (_uiState.value.connectionStatus == com.example.model.ConnectionStatus.CONNECTED) {
+            val payload = org.json.JSONObject().apply {
+                put("layerIndex", layerIdx)
+                put("stroke", multiplayerEngine.strokeToJson(stroke))
+            }.toString()
+            multiplayerEngine.sendKhqDelta(
+                CoopKhqDelta(
+                    pageId = activePageId,
+                    peerId = _uiState.value.userAccount.id,
+                    opSeq = multiplayerEngine.coopStateCoordinator.nextLocalOpSeq(),
+                    opType = CoopKhqOpType.STROKE_END,
+                    payloadJson = payload
+                )
+            )
+        }
+    }
+
+    fun applyMangaPanelTemplate(kind: PanelTemplateKind, gutterX: Float, gutterY: Float) {
+        val proj = _uiState.value.activeMangaProject ?: return
+        val panels = MangaPanelEngine.buildTemplatePanels(
+            kind = kind,
+            pageWidth = proj.activePage.widthPx,
+            pageHeight = proj.activePage.heightPx,
+            guides = proj.guides,
+            gutterX = gutterX,
+            gutterY = gutterY
+        )
+        updateActiveMangaPage { page, _ -> page.copy(panels = panels) }
+        broadcastPanelsKhqDelta(proj.activePage.id, panels)
+    }
+
+    fun knifeCutMangaPanels(x1: Float, y1: Float, x2: Float, y2: Float) {
+        val page = _uiState.value.activeMangaProject?.activePage ?: return
+        val nextPanels = ArrayList<com.example.model.VectorPanelFrame>()
+        var didCut = false
+        for (panel in page.panels) {
+            val split = MangaPanelEngine.knifeCutPanel(panel, x1, y1, x2, y2)
+            if (split != null) {
+                nextPanels.add(split.first)
+                nextPanels.add(split.second)
+                didCut = true
+            } else {
+                nextPanels.add(panel)
+            }
+        }
+        if (didCut) {
+            updateActiveMangaPage { p, _ -> p.copy(panels = nextPanels) }
+            broadcastPanelsKhqDelta(page.id, nextPanels)
+        }
+    }
+
+    private fun broadcastPanelsKhqDelta(pageId: String, panels: List<com.example.model.VectorPanelFrame>) {
+        if (_uiState.value.connectionStatus != com.example.model.ConnectionStatus.CONNECTED) return
+        val arr = org.json.JSONArray()
+        panels.forEach { arr.put(it.toJson()) }
+        multiplayerEngine.sendKhqDelta(
+            CoopKhqDelta(
+                pageId = pageId,
+                peerId = _uiState.value.userAccount.id,
+                opSeq = multiplayerEngine.coopStateCoordinator.nextLocalOpSeq(),
+                opType = CoopKhqOpType.PANEL_SYNC,
+                payloadJson = org.json.JSONObject().put("panels", arr).toString()
+            )
+        )
+    }
+
+    fun addMangaBalloon(balloon: SpeechBalloon) {
+        val pageId = _uiState.value.activeMangaProject?.activePage?.id ?: return
+        updateActiveMangaPage { page, _ ->
+            page.copy(balloons = page.balloons + balloon)
+        }
+        if (_uiState.value.connectionStatus == com.example.model.ConnectionStatus.CONNECTED) {
+            multiplayerEngine.sendKhqDelta(
+                CoopKhqDelta(
+                    pageId = pageId,
+                    peerId = _uiState.value.userAccount.id,
+                    opSeq = multiplayerEngine.coopStateCoordinator.nextLocalOpSeq(),
+                    opType = CoopKhqOpType.BALLOON_SYNC,
+                    payloadJson = balloon.toJson().toString()
+                )
+            )
+        }
+    }
+
+    fun moveMangaBalloon(balloonId: String, dx: Float, dy: Float) {
+        updateActiveMangaPage(recordUndo = false) { page, _ ->
+            page.copy(
+                balloons = page.balloons.map { b ->
+                    if (b.id == balloonId) {
+                        b.copy(
+                            centerX = b.centerX + dx,
+                            centerY = b.centerY + dy,
+                            tailTipX = b.tailTipX + dx,
+                            tailTipY = b.tailTipY + dy
+                        )
+                    } else b
+                }
+            )
+        }
+    }
+
+    fun importMangaFont(context: Context, uri: Uri) {
+        val font = MangaBalloonEngine.importFontFromUri(context, uri)
+        if (font != null) {
+            updateMangaWithHistory(recordUndo = false) { proj ->
+                proj.copy(embeddedFonts = proj.embeddedFonts + font)
+            }
+            _uiState.update { it.copy(statusMessage = "Fonte '${font.name}' incorporada ao .khq!") }
+        } else {
+            _uiState.update { it.copy(statusMessage = "Não foi possível ler o arquivo de fonte.") }
+        }
+    }
+
+    fun resizeActiveMangaPage(newWidthPx: Int, newHeightPx: Int, anchor: CanvasAnchor9) {
+        updateActiveMangaPage { page, _ ->
+            MangaResizeEngine.resizePageCanvas(page, newWidthPx, newHeightPx, anchor).resizedPage
+        }
+    }
+
+    fun selectMangaLayer(index: Int) {
+        updateActiveMangaPage(recordUndo = false) { page, _ ->
+            page.copy(activeLayerIndex = index.coerceIn(0, (page.layers.size - 1).coerceAtLeast(0)))
+        }
+    }
+
+    fun addMangaLayer() {
+        updateActiveMangaPage { page, _ ->
+            val newLayer = Layer(name = "Camada ${page.layers.size + 1}")
+            val nextLayers = listOf(newLayer) + page.layers
+            page.copy(layers = nextLayers, activeLayerIndex = 0)
+        }
+    }
+
+    fun toggleMangaLayerVisibility(index: Int) {
+        updateActiveMangaPage(recordUndo = false) { page, _ ->
+            val layers = page.layers.mapIndexed { i, l -> if (i == index) l.copy(isVisible = !l.isVisible) else l }
+            page.copy(layers = layers)
+        }
+    }
+
+    fun toggleMangaLayerLock(index: Int) {
+        updateActiveMangaPage(recordUndo = false) { page, _ ->
+            val layers = page.layers.mapIndexed { i, l -> if (i == index) l.copy(isLocked = !l.isLocked) else l }
+            page.copy(layers = layers)
+        }
+    }
+
+    fun setMangaLayerOpacity(index: Int, opacity: Float) {
+        updateActiveMangaPage(recordUndo = false) { page, _ ->
+            val layers = page.layers.mapIndexed { i, l -> if (i == index) l.copy(opacity = opacity.coerceIn(0f, 1f)) else l }
+            page.copy(layers = layers)
+        }
+    }
+
+    fun setMangaLayerBlend(index: Int, blend: LayerBlendEffect) {
+        updateActiveMangaPage { page, _ ->
+            val layers = page.layers.mapIndexed { i, l -> if (i == index) l.copy(blendEffect = blend) else l }
+            page.copy(layers = layers)
+        }
+    }
+
+    fun moveMangaLayer(fromIndex: Int, toIndex: Int) {
+        updateActiveMangaPage { page, _ ->
+            if (fromIndex !in page.layers.indices || toIndex !in page.layers.indices) return@updateActiveMangaPage page
+            val list = page.layers.toMutableList()
+            val moved = list.removeAt(fromIndex)
+            list.add(toIndex, moved)
+            page.copy(layers = list, activeLayerIndex = toIndex)
+        }
+    }
+
+    fun deleteMangaLayer(index: Int) {
+        updateActiveMangaPage { page, _ ->
+            if (page.layers.size <= 1 || index !in page.layers.indices) return@updateActiveMangaPage page
+            val list = page.layers.toMutableList()
+            list.removeAt(index)
+            page.copy(layers = list, activeLayerIndex = page.activeLayerIndex.coerceIn(0, list.lastIndex))
+        }
+    }
+
+    private fun applyIncomingKhqDelta(delta: CoopKhqDelta) {
+        _uiState.update { state ->
+            val proj = state.activeMangaProject ?: return@update state
+            val pageIdx = proj.pages.indexOfFirst { it.id == delta.pageId }
+            if (pageIdx < 0) return@update state
+            val targetPage = proj.pages[pageIdx]
+            val updatedPage = when (delta.opType) {
+                CoopKhqOpType.STROKE_END -> {
+                    val obj = runCatching { org.json.JSONObject(delta.payloadJson) }.getOrNull() ?: return@update state
+                    val lIdx = obj.optInt("layerIndex", 0).coerceIn(0, (targetPage.layers.size - 1).coerceAtLeast(0))
+                    val strokeObj = obj.optJSONObject("stroke") ?: return@update state
+                    val st = multiplayerEngine.parseStrokeFromJson(strokeObj)
+                    val layers = targetPage.layers.toMutableList()
+                    val layer = layers[lIdx]
+                    if (layer.strokes.any { it.id == st.id }) targetPage else {
+                        layers[lIdx] = layer.copy(strokes = layer.strokes + st)
+                        targetPage.copy(layers = layers)
+                    }
+                }
+                CoopKhqOpType.PANEL_SYNC -> {
+                    val obj = runCatching { org.json.JSONObject(delta.payloadJson) }.getOrNull() ?: return@update state
+                    val arr = obj.optJSONArray("panels") ?: return@update state
+                    val panels = (0 until arr.length()).mapNotNull { i ->
+                        arr.optJSONObject(i)?.let { com.example.model.VectorPanelFrame.fromJson(it) }
+                    }
+                    targetPage.copy(panels = panels)
+                }
+                CoopKhqOpType.BALLOON_SYNC -> {
+                    val obj = runCatching { org.json.JSONObject(delta.payloadJson) }.getOrNull() ?: return@update state
+                    val b = SpeechBalloon.fromJson(obj)
+                    if (targetPage.balloons.any { it.id == b.id }) targetPage else {
+                        targetPage.copy(balloons = targetPage.balloons + b)
+                    }
+                }
+                CoopKhqOpType.LAYER_SYNC -> {
+                    val obj = runCatching { org.json.JSONObject(delta.payloadJson) }.getOrNull() ?: return@update state
+                    val layer = FileImportExportManager.jsonToLayer(obj, 0, "Camada")
+                    if (targetPage.layers.any { it.id == layer.id }) targetPage else {
+                        targetPage.copy(layers = listOf(layer) + targetPage.layers)
+                    }
+                }
+                CoopKhqOpType.PAGE_SNAPSHOT -> {
+                    KhqStorageEngine.jsonToPage(delta.payloadJson, pageIdx)
+                }
+            }
+            val nextPages = proj.pages.toMutableList()
+            nextPages[pageIdx] = updatedPage
+            state.copy(activeMangaProject = proj.copy(pages = nextPages, updatedAt = System.currentTimeMillis()))
         }
     }
 }

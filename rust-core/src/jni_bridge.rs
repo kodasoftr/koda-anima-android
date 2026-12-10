@@ -1066,3 +1066,158 @@ pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeMixAudioTr
     })
 }
 
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeFloodFillCanonicalRgba8(
+    mut env: JNIEnv,
+    _cls: JClass,
+    argb_pixels: JIntArray,
+    width: jint,
+    height: jint,
+    start_x: jint,
+    start_y: jint,
+    fill_color_argb: jint,
+    tolerance: jint,
+    is_premultiplied: jboolean,
+) -> jboolean {
+    jni_catch(JNI_FALSE, || {
+        let w = width.max(0) as usize;
+        let h = height.max(0) as usize;
+        let Some(total) = w.checked_mul(h) else {
+            return JNI_FALSE;
+        };
+        if total == 0 {
+            return JNI_FALSE;
+        }
+        let mut raw = vec![0i32; total];
+        if env.get_int_array_region(&argb_pixels, 0, &mut raw).is_err() {
+            return JNI_FALSE;
+        }
+        let mut pixels_u32: Vec<u32> = raw.into_iter().map(|v| v as u32).collect();
+        let changed = crate::canvas_tools::flood_fill_canonical_rgba8(
+            &mut pixels_u32,
+            width,
+            height,
+            start_x,
+            start_y,
+            fill_color_argb as u32,
+            tolerance,
+            is_premultiplied == JNI_TRUE,
+        );
+        if !changed {
+            return JNI_FALSE;
+        }
+        let out_i32: Vec<jint> = pixels_u32.into_iter().map(|p| p as jint).collect();
+        if env.set_int_array_region(&argb_pixels, 0, &out_i32).is_err() {
+            return JNI_FALSE;
+        }
+        JNI_TRUE
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativePackKhqZip<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    manifest_json: JString<'local>,
+    pages_json: jni::objects::JObjectArray<'local>,
+    font_names: jni::objects::JObjectArray<'local>,
+    font_blobs: jni::objects::JObjectArray<'local>,
+) -> JByteArray<'local> {
+    jni_catch(JByteArray::default(), || {
+        let Ok(manifest) = env.get_string(&manifest_json) else {
+            return JByteArray::default();
+        };
+        let manifest_str: String = manifest.into();
+
+        let page_count = env.get_array_length(&pages_json).unwrap_or(0).max(0) as i32;
+        let mut pages = Vec::with_capacity(page_count as usize);
+        for i in 0..page_count {
+            let Ok(obj) = env.get_object_array_element(&pages_json, i) else {
+                return JByteArray::default();
+            };
+            let jstr = JString::from(obj);
+            let Ok(s) = env.get_string(&jstr) else {
+                return JByteArray::default();
+            };
+            pages.push(String::from(s));
+        }
+
+        let font_count = env.get_array_length(&font_names).unwrap_or(0).max(0) as i32;
+        let blob_count = env.get_array_length(&font_blobs).unwrap_or(0).max(0) as i32;
+        let pair_count = font_count.min(blob_count);
+        let mut owned_fonts: Vec<(String, Vec<u8>)> = Vec::with_capacity(pair_count as usize);
+        for i in 0..pair_count {
+            let Ok(name_obj) = env.get_object_array_element(&font_names, i) else {
+                continue;
+            };
+            let name_str = JString::from(name_obj);
+            let Ok(name_java) = env.get_string(&name_str) else {
+                continue;
+            };
+            let Ok(blob_obj) = env.get_object_array_element(&font_blobs, i) else {
+                continue;
+            };
+            let blob_arr = JByteArray::from(blob_obj);
+            let Ok(bytes) = env.convert_byte_array(&blob_arr) else {
+                continue;
+            };
+            owned_fonts.push((String::from(name_java), bytes));
+        }
+
+        let font_refs: Vec<(&str, &[u8])> = owned_fonts
+            .iter()
+            .map(|(n, b)| (n.as_str(), b.as_slice()))
+            .collect();
+
+        match crate::khq_format::pack_khq_zip(&manifest_str, &pages, &font_refs) {
+            Ok(zip_bytes) => env.byte_array_from_slice(&zip_bytes).unwrap_or_default(),
+            Err(_) => JByteArray::default(),
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeUnpackKhqZip<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    zip_bytes: JByteArray<'local>,
+) -> jni::objects::JObjectArray<'local> {
+    jni_catch(jni::objects::JObjectArray::default(), || {
+        let Ok(raw) = env.convert_byte_array(&zip_bytes) else {
+            return jni::objects::JObjectArray::default();
+        };
+        let Ok((manifest, pages)) = crate::khq_format::unpack_khq_zip(&raw) else {
+            return jni::objects::JObjectArray::default();
+        };
+        let Ok(str_cls) = env.find_class("java/lang/String") else {
+            return jni::objects::JObjectArray::default();
+        };
+        let total = 1 + pages.len();
+        let Ok(empty_str) = env.new_string("") else {
+            return jni::objects::JObjectArray::default();
+        };
+        let Ok(out_arr) = env.new_object_array(total as i32, &str_cls, &empty_str) else {
+            return jni::objects::JObjectArray::default();
+        };
+        let Ok(m_jstr) = env.new_string(&manifest) else {
+            return jni::objects::JObjectArray::default();
+        };
+        if env.set_object_array_element(&out_arr, 0, &m_jstr).is_err() {
+            return jni::objects::JObjectArray::default();
+        }
+        for (idx, p) in pages.iter().enumerate() {
+            let Ok(p_jstr) = env.new_string(p) else {
+                return jni::objects::JObjectArray::default();
+            };
+            if env
+                .set_object_array_element(&out_arr, (idx + 1) as i32, &p_jstr)
+                .is_err()
+            {
+                return jni::objects::JObjectArray::default();
+            }
+        }
+        out_arr
+    })
+}
+
+

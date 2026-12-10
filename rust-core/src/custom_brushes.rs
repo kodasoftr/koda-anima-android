@@ -537,8 +537,57 @@ fn stamp_bob_scenery_dab(
     }
 }
 
+pub const MAX_DABS_PER_FRAME: usize = 96;
+
+/// Bounded <= 32x32 local pixel readback average for wet pigment / smudge mixing.
+pub fn sample_local_mix_color_argb(
+    target: &[u32],
+    width: usize,
+    height: usize,
+    cx: f32,
+    cy: f32,
+    radius_px: f32,
+) -> Option<u32> {
+    if width == 0 || height == 0 || target.len() < width * height {
+        return None;
+    }
+    let half = radius_px.clamp(1.0, 15.0) as i32; // <= 31x31 window (strictly <= 32x32)
+    let x0 = (cx.round() as i32 - half).clamp(0, width as i32 - 1);
+    let x1 = (cx.round() as i32 + half).clamp(0, width as i32 - 1);
+    let y0 = (cy.round() as i32 - half).clamp(0, height as i32 - 1);
+    let y1 = (cy.round() as i32 + half).clamp(0, height as i32 - 1);
+    let mut sum_a = 0u64;
+    let mut sum_r = 0u64;
+    let mut sum_g = 0u64;
+    let mut sum_b = 0u64;
+    let mut cnt = 0u64;
+    for py in y0..=y1 {
+        let row = py as usize * width;
+        for px in x0..=x1 {
+            if let Some(&c) = target.get(row + px as usize) {
+                let a = (c >> 24) & 0xFF;
+                if a > 8 {
+                    sum_a += a as u64;
+                    sum_r += ((c >> 16) & 0xFF) as u64 * a as u64;
+                    sum_g += ((c >> 8) & 0xFF) as u64 * a as u64;
+                    sum_b += (c & 0xFF) as u64 * a as u64;
+                    cnt += 1;
+                }
+            }
+        }
+    }
+    if cnt == 0 || sum_a == 0 {
+        return None;
+    }
+    let avg_a = (sum_a / cnt).min(255) as u32;
+    let avg_r = (sum_r / sum_a).min(255) as u32;
+    let avg_g = (sum_g / sum_a).min(255) as u32;
+    let avg_b = (sum_b / sum_a).min(255) as u32;
+    Some((avg_a << 24) | (avg_r << 16) | (avg_g << 8) | avg_b)
+}
+
 /// Stamps one of the 6 Kodanima custom brushes (`lorico`, `tratico`, `goiaba`, `araca`, `troinha`, `bob`)
-/// onto an ARGB/RGBA `u32` buffer.
+/// onto an ARGB/RGBA `u32` buffer using arc-length resampling capped at [MAX_DABS_PER_FRAME].
 /// `points_5f` has 5 floats per point: `[x, y, pressure, tilt_x, orientation_rad]`.
 /// Returns `[min_x, min_y, max_x, max_y, changed_flag(0|1)]`.
 pub fn stamp_custom_brush_argb(
@@ -554,7 +603,22 @@ pub fn stamp_custom_brush_argb(
 
     let n_pts = points_5f.len() / 5;
     let mut dirty = [i32::MAX, i32::MAX, -1, -1];
-    let step_px = (spec.brush_size * spec.spacing.clamp(0.03, 1.0)).max(1.25);
+    let base_step_px = (spec.brush_size * spec.spacing.clamp(0.03, 1.0)).max(1.25);
+    let mut total_arc = 0.0f32;
+    for i in 1..n_pts {
+        let b0 = (i - 1) * 5;
+        let b1 = i * 5;
+        let dx = points_5f[b1] - points_5f[b0];
+        let dy = points_5f[b1 + 1] - points_5f[b0 + 1];
+        total_arc += (dx * dx + dy * dy).sqrt();
+    }
+    // Guarantee at most MAX_DABS_PER_FRAME dabs per batch by dynamically adjusting arc step
+    let step_px = if total_arc > base_step_px * (MAX_DABS_PER_FRAME as f32) {
+        total_arc / (MAX_DABS_PER_FRAME as f32)
+    } else {
+        base_step_px
+    };
+
     let mut dab_idx: usize = 0;
 
     let mut stamp_at = |x: f32, y: f32, press: f32, tilt_x: f32, orient: f32, seg_ang: f32, vel_norm: f32, progress: f32| {
@@ -604,7 +668,12 @@ pub fn stamp_custom_brush_argb(
                 let i0 = (pos.floor() as usize).min(cnt - 1);
                 let i1 = (i0 + 1).min(cnt - 1);
                 let frac = ((pos - pos.floor()) * mix_k).clamp(0.0, 1.0);
-                let col = lerp_argb(palette[i0], palette[i1], frac);
+                let mut col = lerp_argb(palette[i0], palette[i1], frac);
+                if dab_idx % 4 == 0 && mix_k > 0.15 {
+                    if let Some(local_bg) = sample_local_mix_color_argb(target, width, height, x, y, rad.min(12.0)) {
+                        col = lerp_argb(col, local_bg, (mix_k * 0.25).clamp(0.0, 0.35));
+                    }
+                }
 
                 let mechs = spec.troinha_mechanics;
                 let mut sx = x;
@@ -646,17 +715,25 @@ pub fn stamp_custom_brush_argb(
     if n_pts == 1 {
         stamp_at(points_5f[0], points_5f[1], points_5f[2], points_5f[3], points_5f[4], 0.0, 0.0, 0.5);
     } else {
-        let mut total_dabs_est = 0usize;
-        for i in 1..n_pts {
-            let b0 = (i - 1) * 5;
-            let b1 = i * 5;
-            let dist = ((points_5f[b1] - points_5f[b0]).powi(2) + (points_5f[b1 + 1] - points_5f[b0 + 1]).powi(2)).sqrt();
-            total_dabs_est += (dist / step_px).ceil().max(1.0) as usize;
-        }
-        let total_f = total_dabs_est.max(1) as f32;
-        let mut walked = 0usize;
+        // Resample along true arc-length with persistent accumulator and MAX_DABS_PER_FRAME ceiling
+        let mut accum_dist = 0.0f32;
+        let mut walked_arc = 0.0f32;
+        let safe_total_arc = total_arc.max(1.0);
+        let init_ang = match (points_5f.get(5), points_5f.get(6)) {
+            (Some(&nx), Some(&ny)) => (ny - points_5f[1]).atan2(nx - points_5f[0]),
+            _ => 0.0,
+        };
+        stamp_at(
+            points_5f[0], points_5f[1], points_5f[2], points_5f[3], points_5f[4],
+            init_ang,
+            0.0,
+            0.0,
+        );
 
         for i in 1..n_pts {
+            if dab_idx >= MAX_DABS_PER_FRAME {
+                break;
+            }
             let b0 = (i - 1) * 5;
             let b1 = i * 5;
             let x0 = points_5f[b0];
@@ -672,14 +749,16 @@ pub fn stamp_custom_brush_argb(
 
             let dx = x1 - x0;
             let dy = y1 - y0;
-            let dist = (dx * dx + dy * dy).sqrt();
+            let seg_len = (dx * dx + dy * dy).sqrt();
+            if seg_len < 1e-4 {
+                continue;
+            }
             let seg_ang = dy.atan2(dx);
-            let vel_norm = (dist / 45.0).clamp(0.0, 1.0);
-            let steps = (dist / step_px).ceil().clamp(1.0, 64.0) as usize;
-            let start_s = if i == 1 { 0 } else { 1 };
-            for s in start_s..=steps {
-                let u = s as f32 / steps as f32;
-                let prog = (walked as f32 / total_f).clamp(0.0, 1.0);
+            let vel_norm = (seg_len / 45.0).clamp(0.0, 1.0);
+            let mut cursor = step_px - accum_dist;
+            while cursor <= seg_len && dab_idx < MAX_DABS_PER_FRAME {
+                let u = (cursor / seg_len).clamp(0.0, 1.0);
+                let prog = ((walked_arc + cursor) / safe_total_arc).clamp(0.0, 1.0);
                 stamp_at(
                     x0 + dx * u,
                     y0 + dy * u,
@@ -690,8 +769,10 @@ pub fn stamp_custom_brush_argb(
                     vel_norm,
                     prog,
                 );
-                walked += 1;
+                cursor += step_px;
             }
+            accum_dist = (seg_len - (cursor - step_px)).clamp(0.0, step_px);
+            walked_arc += seg_len;
         }
     }
 

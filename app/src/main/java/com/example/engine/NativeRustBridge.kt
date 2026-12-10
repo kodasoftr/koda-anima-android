@@ -539,6 +539,30 @@ object NativeRustBridge {
         outDirtyRect: IntArray?
     ): Boolean
 
+    @JvmStatic
+    external fun nativeFloodFillCanonicalRgba8(
+        targetArgb: IntArray,
+        width: Int,
+        height: Int,
+        seedX: Int,
+        seedY: Int,
+        fillArgb: Int,
+        tolerance: Int,
+        isPremultipliedInput: Boolean,
+        outBounds: IntArray?
+    ): Boolean
+
+    @JvmStatic
+    external fun nativePackKhqZip(
+        manifestJson: String,
+        pagesJsonList: Array<String>,
+        fontNames: Array<String>,
+        fontBlobs: Array<ByteArray>
+    ): ByteArray?
+
+    @JvmStatic
+    external fun nativeUnpackKhqZip(zipBytes: ByteArray): Array<String>?
+
     /**
      * Task 1: Sutherland-Hodgman 3D near-plane clipper (`camZ >= nearZ`) across Rust JNI or pure-Kotlin math.
      * Prevents perspective sign-flips, bow-tie homographies, and duplicate ghost layers when zooming close.
@@ -2525,5 +2549,200 @@ object NativeRustBridge {
     fun exportStatus(): Int = if (isNativeAvailable()) runCatching { nativeExportStatus() }.getOrDefault(0) else 0
     fun exportRequestCancel() {
         if (isNativeAvailable()) runCatching { nativeExportRequestCancel() }
+    }
+
+    /**
+     * Canonical RGBA8 unpremultiplied/sRGB-safe flood fill (Mali-G52 / Adreno driver-consistent).
+     * Never relies on EGL framebuffer readback.
+     */
+    fun floodFillCanonicalRgba8(
+        targetArgb: IntArray,
+        width: Int,
+        height: Int,
+        seedX: Int,
+        seedY: Int,
+        fillArgb: Int,
+        tolerance: Int = 24,
+        isPremultipliedInput: Boolean = false,
+        outBounds: IntArray? = null
+    ): Boolean {
+        val total = width * height
+        if (width <= 0 || height <= 0 || targetArgb.size < total) return false
+        if (seedX !in 0 until width || seedY !in 0 until height) return false
+
+        if (isNativeAvailable()) {
+            try {
+                if (nativeFloodFillCanonicalRgba8(
+                        targetArgb, width, height, seedX, seedY,
+                        fillArgb, tolerance, isPremultipliedInput, outBounds
+                    )
+                ) {
+                    return true
+                }
+            } catch (_: Throwable) {}
+        }
+
+        val normalized = IntArray(total) { idx ->
+            val px = targetArgb[idx]
+            if (isPremultipliedInput) {
+                unpremultiplyArgbCanonical(px)
+            } else {
+                px
+            }
+        }
+        val bounds = IntArray(4)
+        val mask = floodFillBoundedKotlin(
+            refArgb = normalized,
+            width = width,
+            height = height,
+            seedX = seedX,
+            seedY = seedY,
+            tolerance = tolerance,
+            expandPx = 0,
+            closeGapsPx = 0,
+            outBounds = bounds
+        ) ?: return false
+
+        var anyFilled = false
+        for (i in 0 until total) {
+            if (mask[i].toInt() != 0) {
+                targetArgb[i] = fillArgb
+                anyFilled = true
+            }
+        }
+        if (outBounds != null && outBounds.size >= 4) {
+            outBounds[0] = bounds[0]
+            outBounds[1] = bounds[1]
+            outBounds[2] = bounds[2]
+            outBounds[3] = bounds[3]
+        }
+        return anyFilled
+    }
+
+    private fun unpremultiplyArgbCanonical(argb: Int): Int {
+        val a = (argb ushr 24) and 0xFF
+        if (a == 0) return 0
+        if (a == 255) return argb
+        val pr = (argb ushr 16) and 0xFF
+        val pg = (argb ushr 8) and 0xFF
+        val pb = argb and 0xFF
+        val r = ((pr * 255 + (a ushr 1)) / a).coerceIn(0, 255)
+        val g = ((pg * 255 + (a ushr 1)) / a).coerceIn(0, 255)
+        val b = ((pb * 255 + (a ushr 1)) / a).coerceIn(0, 255)
+        return (a shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
+    /**
+     * Encodes `.khq` Manga/HQ package as compressed DEFLATE ZIP using Rust (`khq_format.rs`)
+     * with pure-Kotlin ZipOutputStream fallback.
+     */
+    fun packKhqZip(
+        manifestJson: String,
+        pagesJsonList: List<String>,
+        fonts: Map<String, ByteArray> = emptyMap()
+    ): ByteArray {
+        val fontNames = fonts.keys.toTypedArray()
+        val fontBlobs = fontNames.map { fonts[it] ?: ByteArray(0) }.toTypedArray()
+        if (isNativeAvailable()) {
+            try {
+                val res = nativePackKhqZip(manifestJson, pagesJsonList.toTypedArray(), fontNames, fontBlobs)
+                if (res != null && res.isNotEmpty()) return res
+            } catch (_: Throwable) {}
+        }
+        val baos = java.io.ByteArrayOutputStream(manifestJson.length + 4096)
+        java.util.zip.ZipOutputStream(baos).use { zos ->
+            zos.setLevel(6)
+            zos.putNextEntry(java.util.zip.ZipEntry("manifest.json"))
+            zos.write(manifestJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+            pagesJsonList.forEachIndexed { idx, pageJson ->
+                zos.putNextEntry(java.util.zip.ZipEntry("pages/page_$idx/page.json"))
+                zos.write(pageJson.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+            fonts.forEach { (fontName, fontBytes) ->
+                val cleanName = normalizeArchivePath(fontName).ifBlank { "font.ttf" }
+                zos.putNextEntry(java.util.zip.ZipEntry("fonts/$cleanName"))
+                zos.write(fontBytes)
+                zos.closeEntry()
+            }
+        }
+        return baos.toByteArray()
+    }
+
+    /**
+     * Unpacks `.khq` compressed ZIP payload back into `(manifestJson, pagesJsonList, embeddedFonts)`.
+     */
+    data class UnpackedKhqArchive(
+        val manifestJson: String,
+        val pagesJsonList: List<String>,
+        val embeddedFonts: Map<String, ByteArray>
+    )
+
+    fun unpackKhqZip(zipBytes: ByteArray): UnpackedKhqArchive? {
+        if (zipBytes.size < 4) return null
+        if (isNativeAvailable()) {
+            try {
+                val nativeRes = nativeUnpackKhqZip(zipBytes)
+                if (nativeRes != null && nativeRes.isNotEmpty()) {
+                    val manifest = nativeRes[0]
+                    val pages = if (nativeRes.size > 1) nativeRes.drop(1) else emptyList()
+                    if (manifest.isNotBlank()) {
+                        // Read embedded fonts if any via fast stream scan when present
+                        val fonts = extractFontsFromKhqZipKotlin(zipBytes)
+                        return UnpackedKhqArchive(manifest, pages, fonts)
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+        return try {
+            var manifest: String? = null
+            val pageEntries = sortedMapOf<Int, String>()
+            val fonts = linkedMapOf<String, ByteArray>()
+            java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(zipBytes)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    val name = entry.name.replace('\\', '/')
+                    if (!entry.isDirectory) {
+                        val bytes = zis.readBytes()
+                        when {
+                            name == "manifest.json" -> manifest = bytes.toString(Charsets.UTF_8)
+                            name.startsWith("pages/page_") && name.endsWith("/page.json") -> {
+                                val idxStr = name.removePrefix("pages/page_").removeSuffix("/page.json")
+                                val idx = idxStr.toIntOrNull() ?: pageEntries.size
+                                pageEntries[idx] = bytes.toString(Charsets.UTF_8)
+                            }
+                            name.startsWith("fonts/") -> {
+                                val fName = name.removePrefix("fonts/")
+                                if (fName.isNotBlank()) fonts[fName] = bytes
+                            }
+                        }
+                    }
+                    entry = zis.nextEntry
+                }
+            }
+            val safeManifest = manifest ?: return null
+            UnpackedKhqArchive(safeManifest, pageEntries.values.toList(), fonts)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun extractFontsFromKhqZipKotlin(zipBytes: ByteArray): Map<String, ByteArray> {
+        val fonts = linkedMapOf<String, ByteArray>()
+        runCatching {
+            java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(zipBytes)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    val name = entry.name.replace('\\', '/')
+                    if (!entry.isDirectory && name.startsWith("fonts/")) {
+                        val fName = name.removePrefix("fonts/")
+                        if (fName.isNotBlank()) fonts[fName] = zis.readBytes()
+                    }
+                    entry = zis.nextEntry
+                }
+            }
+        }
+        return fonts
     }
 }

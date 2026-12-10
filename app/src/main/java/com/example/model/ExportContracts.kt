@@ -172,7 +172,8 @@ data class ExportSettings(
     val filters: ExportFilterSettings = ExportFilterSettings(),
     val audio: ExportAudioSettings = ExportAudioSettings(),
     val preferredBackend: VideoBackend = VideoBackend.ANDROID_MEDIACODEC,
-    val allowCppFallback: Boolean = true
+    val allowCppFallback: Boolean = true,
+    val align16pxForMp4: Boolean = false
 ) {
     companion object {
         fun safeDefaultsForProject(

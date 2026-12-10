@@ -5,8 +5,29 @@ import android.view.KeyEvent
 enum class AppScreen {
     HOME,
     EDITOR,
+    MANGA_EDITOR,
     SETTINGS,
     NETWORK_STUDIO
+}
+
+enum class RenderBackend(val id: String, val labelPt: String, val descPt: String) {
+    GPU_RUST(
+        id = "GPU_RUST",
+        labelPt = "GPU Rust (Renderizador Nativo)",
+        descPt = "Motor nativo em Rust/SIMD/Vulkan com fallback automático seguro para GPU Native."
+    ),
+    GPU_NATIVE(
+        id = "GPU_NATIVE",
+        labelPt = "GPU Native (Android OpenGL ES / Skia)",
+        descPt = "Renderização acelerada nativa do Android via Skia + OpenGL ES."
+    );
+
+    companion object {
+        fun fromId(raw: String?): RenderBackend = when (raw?.trim()?.uppercase()) {
+            "GPU_RUST", "RUST" -> GPU_RUST
+            else -> GPU_NATIVE
+        }
+    }
 }
 
 enum class AppUiMode(val labelPt: String, val descriptionPt: String) {
@@ -552,7 +573,10 @@ data class AppPreferences(
     val savedCameraTemplates: List<com.example.model.CameraPresetTemplate> = emptyList(),
     val universalExportTreeUri: String = "",
     val videoBackend: VideoBackend = VideoBackend.ANDROID_MEDIACODEC,
-    val allowCppFallback: Boolean = true
+    val allowCppFallback: Boolean = true,
+    val renderBackend: RenderBackend = RenderBackend.GPU_NATIVE,
+    val selectedX86GpuAdapter: String = "AUTO",
+    val enable16pxMp4Alignment: Boolean = false
 )
 
 data class ZenModeSettings(

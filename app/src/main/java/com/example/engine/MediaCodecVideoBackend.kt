@@ -37,6 +37,20 @@ object MediaCodecVideoBackend : VideoEncoderBackend {
 
     override val backendType: VideoBackend = VideoBackend.ANDROID_MEDIACODEC
 
+    internal const val WATCHDOG_TIMEOUT_MS = 4_500L
+    internal const val MAX_EMPTY_EOS_POLLS = 240
+    internal const val AUDIO_FORMAT_TIMEOUT_MS = 1_500L
+
+    internal fun computeMonotonicVideoPtsUs(frameIdx: Int, fps: Int, lastPtsUs: Long): Long {
+        val safeFps = fps.coerceIn(1, 240).toLong()
+        val nominal = (frameIdx.coerceAtLeast(0).toLong() * 1_000_000L) / safeFps
+        return if (lastPtsUs < 0L) nominal else maxOf(nominal, lastPtsUs + 1L)
+    }
+
+    internal fun clampMonotonicSamplePtsUs(rawPtsUs: Long, lastMuxedPtsUs: Long): Long {
+        return if (lastMuxedPtsUs < 0L) rawPtsUs.coerceAtLeast(0L) else maxOf(rawPtsUs, lastMuxedPtsUs + 1L)
+    }
+
     override fun supports(container: ExportContainer, codec: ExportCodec): Boolean {
         return when (container) {
             ExportContainer.MP4 -> codec == ExportCodec.H264 || codec == ExportCodec.HEVC || codec == ExportCodec.AV1
@@ -97,27 +111,42 @@ object MediaCodecVideoBackend : VideoEncoderBackend {
             try {
                 var lastErr: Throwable? = null
                 for (mime in mimeCandidates) {
-                    try {
-                        val enc = createPreferredEncoder(mime)
-                        val format = MediaFormat.createVideoFormat(mime, width, height).apply {
-                            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                            setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
-                            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                            runCatching {
-                                setInteger(
-                                    MediaFormat.KEY_BITRATE_MODE,
-                                    MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
-                                )
+                    val builders: List<() -> MediaCodec> = listOf(
+                        { createPreferredEncoder(mime) },
+                        { MediaCodec.createEncoderByType(mime) }
+                    )
+                    for (createFn in builders) {
+                        var candidateEnc: MediaCodec? = null
+                        var candidateSurface: Surface? = null
+                        try {
+                            candidateEnc = createFn()
+                            val format = MediaFormat.createVideoFormat(mime, width, height).apply {
+                                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                                setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
+                                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                                runCatching {
+                                    setInteger(
+                                        MediaFormat.KEY_BITRATE_MODE,
+                                        MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
+                                    )
+                                }
                             }
+                            candidateEnc.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                            candidateSurface = candidateEnc.createInputSurface()
+                            candidateEnc.start()
+                            encoder = candidateEnc
+                            inputSurface = candidateSurface
+                            selectedMime = mime
+                            break
+                        } catch (t: Throwable) {
+                            lastErr = t
+                            runCatching { candidateSurface?.release() }
+                            runCatching { candidateEnc?.stop() }
+                            runCatching { candidateEnc?.release() }
                         }
-                        enc.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                        encoder = enc
-                        selectedMime = mime
-                        break
-                    } catch (t: Throwable) {
-                        lastErr = t
                     }
+                    if (encoder != null) break
                 }
 
                 val activeEncoder = encoder ?: return@withContext VideoEncodeResult.Failure(
@@ -127,9 +156,6 @@ object MediaCodecVideoBackend : VideoEncoderBackend {
                         userMessage = "Codificador $selectedMime indisponível no dispositivo: ${lastErr?.localizedMessage ?: "erro desconhecido"}"
                     )
                 )
-
-                inputSurface = activeEncoder.createInputSurface()
-                activeEncoder.start()
 
                 val muxerFmt = if (container == ExportContainer.WEBM) {
                     MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
@@ -170,6 +196,10 @@ object MediaCodecVideoBackend : VideoEncoderBackend {
                 var audioTrackIndex = -1
                 var videoFormatReady = false
                 var audioFormatReady = (audioEncoder == null)
+                var lastSubmittedVideoPtsUs = -1L
+                var lastMuxedVideoPtsUs = -1L
+                var lastMuxedAudioPtsUs = -1L
+                val submittedVideoPtsQueue = ArrayDeque<Long>()
                 val videoInfo = MediaCodec.BufferInfo()
                 val audioInfo = MediaCodec.BufferInfo()
                 val pendingAudioSamples = ArrayList<Pair<ByteArray, MediaCodec.BufferInfo>>()
@@ -193,25 +223,54 @@ object MediaCodecVideoBackend : VideoEncoderBackend {
                     }
                 }
 
+                fun abortAudioTrackGracefully() {
+                    if (audioEncoder != null || !audioFormatReady) {
+                        runCatching { audioEncoder?.stop() }
+                        runCatching { audioEncoder?.release() }
+                        audioEncoder = null
+                        audioTrackIndex = -1
+                        pendingAudioSamples.clear()
+                        audioFormatReady = true
+                        maybeStartMuxer()
+                    }
+                }
+
                 fun drainVideo(endOfStream: Boolean) {
                     val mx = muxer ?: return
                     val timeoutUs = if (endOfStream) 10_000L else 1_000L
+                    val drainStartMs = System.currentTimeMillis()
+                    var emptyPolls = 0
                     while (true) {
+                        if (request.isCancelled()) break
                         val status = activeEncoder.dequeueOutputBuffer(videoInfo, timeoutUs)
                         if (status == MediaCodec.INFO_TRY_AGAIN_LATER) {
                             if (!endOfStream) break
+                            emptyPolls++
+                            if (emptyPolls >= MAX_EMPTY_EOS_POLLS ||
+                                (System.currentTimeMillis() - drainStartMs) > WATCHDOG_TIMEOUT_MS
+                            ) {
+                                throw IllegalStateException("Watchdog timeout aguardando EOS do encoder de vídeo.")
+                            }
                         } else if (status == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                            emptyPolls = 0
                             if (!videoFormatReady) {
                                 videoTrackIndex = mx.addTrack(activeEncoder.outputFormat)
                                 videoFormatReady = true
                                 maybeStartMuxer()
                             }
                         } else if (status >= 0) {
+                            emptyPolls = 0
                             val buf = activeEncoder.getOutputBuffer(status)
                             if ((videoInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
                                 videoInfo.size = 0
                             }
                             if (buf != null && videoInfo.size > 0) {
+                                val expectedPts = submittedVideoPtsQueue.removeFirstOrNull()
+                                    ?: videoInfo.presentationTimeUs
+                                val monoPts = clampMonotonicSamplePtsUs(expectedPts, lastMuxedVideoPtsUs)
+                                lastMuxedVideoPtsUs = monoPts
+                                videoInfo.presentationTimeUs = monoPts
+
                                 buf.position(videoInfo.offset)
                                 buf.limit(videoInfo.offset + videoInfo.size)
                                 if (muxerStarted) {
@@ -220,7 +279,7 @@ object MediaCodecVideoBackend : VideoEncoderBackend {
                                     val copy = ByteArray(videoInfo.size)
                                     buf.get(copy)
                                     val cloneInfo = MediaCodec.BufferInfo().apply {
-                                        set(0, copy.size, videoInfo.presentationTimeUs, videoInfo.flags)
+                                        set(0, copy.size, monoPts, videoInfo.flags)
                                     }
                                     pendingVideoSamples.add(copy to cloneInfo)
                                 }
@@ -235,22 +294,42 @@ object MediaCodecVideoBackend : VideoEncoderBackend {
                     val aEnc = audioEncoder ?: return
                     val mx = muxer ?: return
                     val timeoutUs = if (endOfStream) 8_000L else 500L
+                    val drainStartMs = System.currentTimeMillis()
+                    var emptyPolls = 0
                     while (true) {
+                        if (request.isCancelled()) break
                         val status = aEnc.dequeueOutputBuffer(audioInfo, timeoutUs)
                         if (status == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                            if (!audioFormatReady && (System.currentTimeMillis() - drainStartMs) > AUDIO_FORMAT_TIMEOUT_MS) {
+                                abortAudioTrackGracefully()
+                                break
+                            }
                             if (!endOfStream) break
+                            emptyPolls++
+                            if (emptyPolls >= MAX_EMPTY_EOS_POLLS ||
+                                (System.currentTimeMillis() - drainStartMs) > WATCHDOG_TIMEOUT_MS
+                            ) {
+                                if (!audioFormatReady) abortAudioTrackGracefully()
+                                break
+                            }
                         } else if (status == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                            emptyPolls = 0
                             if (!audioFormatReady) {
                                 audioTrackIndex = mx.addTrack(aEnc.outputFormat)
                                 audioFormatReady = true
                                 maybeStartMuxer()
                             }
                         } else if (status >= 0) {
+                            emptyPolls = 0
                             val buf = aEnc.getOutputBuffer(status)
                             if ((audioInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
                                 audioInfo.size = 0
                             }
                             if (buf != null && audioInfo.size > 0) {
+                                val monoAudioPts = clampMonotonicSamplePtsUs(audioInfo.presentationTimeUs, lastMuxedAudioPtsUs)
+                                lastMuxedAudioPtsUs = monoAudioPts
+                                audioInfo.presentationTimeUs = monoAudioPts
+
                                 buf.position(audioInfo.offset)
                                 buf.limit(audioInfo.offset + audioInfo.size)
                                 if (muxerStarted && audioTrackIndex >= 0) {
@@ -259,7 +338,7 @@ object MediaCodecVideoBackend : VideoEncoderBackend {
                                     val copy = ByteArray(audioInfo.size)
                                     buf.get(copy)
                                     val cloneInfo = MediaCodec.BufferInfo().apply {
-                                        set(0, copy.size, audioInfo.presentationTimeUs, audioInfo.flags)
+                                        set(0, copy.size, monoAudioPts, audioInfo.flags)
                                     }
                                     pendingAudioSamples.add(copy to cloneInfo)
                                 }
@@ -284,6 +363,9 @@ object MediaCodecVideoBackend : VideoEncoderBackend {
                 fun submitBitmapToSurface(bmp: Bitmap) {
                     drainVideo(false)
                     val surface = inputSurface ?: return
+                    val nextPtsUs = computeMonotonicVideoPtsUs(outFrameIdx, fps, lastSubmittedVideoPtsUs)
+                    lastSubmittedVideoPtsUs = nextPtsUs
+                    submittedVideoPtsQueue.addLast(nextPtsUs)
                     val canvas: Canvas = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         try {
                             surface.lockHardwareCanvas()
@@ -371,37 +453,54 @@ object MediaCodecVideoBackend : VideoEncoderBackend {
                     return@withContext VideoEncodeResult.Failure(ExportFailureReason.Cancelled())
                 }
 
-                // Feed mixed PCM audio into AAC/Opus encoder if present
+                // Feed mixed PCM audio into AAC/Opus encoder if present (never stalls if no audio)
                 audioEncoder?.let { aEnc ->
-                    val pcm = request.mixedAudio.stereoPcmI16
-                    val chunkSamples = 2048 // 1024 stereo frames per packet
-                    var offset = 0
-                    while (offset < pcm.size && !request.isCancelled()) {
-                        val inIdx = aEnc.dequeueInputBuffer(5_000L)
-                        if (inIdx >= 0) {
-                            val inBuf = aEnc.getInputBuffer(inIdx)
-                            if (inBuf != null) {
-                                val count = min(chunkSamples, pcm.size - offset)
-                                val byteCount = count * 2
-                                val tmpBytes = ByteArray(byteCount)
-                                ByteBuffer.wrap(tmpBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(pcm, offset, count)
-                                inBuf.clear()
-                                inBuf.put(tmpBytes)
-                                val frameOffset = offset / request.mixedAudio.channels
-                                val ptsUs = (frameOffset.toLong() * 1_000_000L) / request.mixedAudio.sampleRateHz
-                                aEnc.queueInputBuffer(inIdx, 0, byteCount, ptsUs, 0)
-                                offset += count
+                    runCatching {
+                        val pcm = request.mixedAudio.stereoPcmI16
+                        val chunkSamples = 2048 // 1024 stereo frames per packet
+                        var offset = 0
+                        var audioSpinCount = 0
+                        while (offset < pcm.size && !request.isCancelled()) {
+                            val inIdx = aEnc.dequeueInputBuffer(5_000L)
+                            if (inIdx >= 0) {
+                                audioSpinCount = 0
+                                val inBuf = aEnc.getInputBuffer(inIdx)
+                                if (inBuf != null) {
+                                    val count = min(chunkSamples, pcm.size - offset)
+                                    val byteCount = count * 2
+                                    val tmpBytes = ByteArray(byteCount)
+                                    ByteBuffer.wrap(tmpBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(pcm, offset, count)
+                                    inBuf.clear()
+                                    inBuf.put(tmpBytes)
+                                    val frameOffset = offset / request.mixedAudio.channels
+                                    val ptsUs = (frameOffset.toLong() * 1_000_000L) / request.mixedAudio.sampleRateHz
+                                    aEnc.queueInputBuffer(inIdx, 0, byteCount, ptsUs, 0)
+                                    offset += count
+                                }
+                            } else {
+                                audioSpinCount++
+                                if (audioSpinCount > MAX_EMPTY_EOS_POLLS) {
+                                    abortAudioTrackGracefully()
+                                    break
+                                }
                             }
+                            drainAudio(false)
                         }
-                        drainAudio(false)
+                        if (audioEncoder != null) {
+                            val eosIdx = aEnc.dequeueInputBuffer(5_000L)
+                            if (eosIdx >= 0) {
+                                val totalAudioFrames = pcm.size / request.mixedAudio.channels
+                                val eosPtsUs = (totalAudioFrames.toLong() * 1_000_000L) / request.mixedAudio.sampleRateHz
+                                aEnc.queueInputBuffer(eosIdx, 0, 0, eosPtsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            }
+                            drainAudio(true)
+                        }
+                    }.onFailure {
+                        abortAudioTrackGracefully()
                     }
-                    val eosIdx = aEnc.dequeueInputBuffer(5_000L)
-                    if (eosIdx >= 0) {
-                        val totalAudioFrames = pcm.size / request.mixedAudio.channels
-                        val eosPtsUs = (totalAudioFrames.toLong() * 1_000_000L) / request.mixedAudio.sampleRateHz
-                        aEnc.queueInputBuffer(eosIdx, 0, 0, eosPtsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                    }
-                    drainAudio(true)
+                }
+                if (!audioFormatReady) {
+                    abortAudioTrackGracefully()
                 }
 
                 request.onProgress(

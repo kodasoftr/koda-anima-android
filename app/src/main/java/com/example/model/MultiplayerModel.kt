@@ -126,7 +126,39 @@ data class RemoteLiveStroke(
     val layerIndex: Int,
     val stroke: DrawingStroke,
     val lastUpdate: Long = System.currentTimeMillis(),
-    val isLocalLayer: Boolean = false
+    val isLocalLayer: Boolean = false,
+    val opSeq: Long = 0L,
+    val pageId: String = ""
+)
+
+/**
+ * Canonical confirmed stroke operation ordered by (pageId, peerId, opSeq)
+ * for flicker-free collaborative state promotion.
+ */
+data class ConfirmedStrokeOp(
+    val peerId: String,
+    val opSeq: Long,
+    val pageId: String = "",
+    val frameIndex: Int = 0,
+    val layerIndex: Int = 0,
+    val isLocalLayer: Boolean = false,
+    val stroke: DrawingStroke
+)
+
+enum class CoopKhqOpType {
+    STROKE_END,
+    LAYER_SYNC,
+    PANEL_SYNC,
+    BALLOON_SYNC,
+    PAGE_SNAPSHOT
+}
+
+data class CoopKhqDelta(
+    val pageId: String,
+    val peerId: String,
+    val opSeq: Long,
+    val opType: CoopKhqOpType,
+    val payloadJson: String
 )
 
 /**

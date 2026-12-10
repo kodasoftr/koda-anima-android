@@ -11,6 +11,7 @@ pub mod hardware_backend;
 pub mod hybrid_renderer;
 pub mod i18n;
 pub mod jni_bridge;
+pub mod khq_format;
 pub mod krita_brush_engine;
 pub mod lan_network;
 pub mod lan_vault;

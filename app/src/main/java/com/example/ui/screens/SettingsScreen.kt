@@ -90,6 +90,7 @@ import com.example.model.LocalAppStrings
 import com.example.model.NetworkTransportMode
 import com.example.model.PressureCurve
 import com.example.model.PressureMode
+import com.example.model.RenderBackend
 import com.example.model.RustPowerProfile
 import com.example.model.RustPowerSubMode
 import androidx.compose.material.icons.filled.VideoFile
@@ -1207,6 +1208,161 @@ fun SettingsScreen(
                         onCheckedChange = { viewModel.setAllowCppFallback(it) },
                         modifier = Modifier.testTag("allow_cpp_fallback_switch")
                     )
+
+                    SettingToggleRow(
+                        title = "Alinhar MP4 em múltiplos de 16px",
+                        subtitle = "Padding seguro de macroblocos (16px) para encoders antigos sem cortar o quadro",
+                        checked = prefs.enable16pxMp4Alignment,
+                        onCheckedChange = { viewModel.setEnable16pxMp4Alignment(it) },
+                        modifier = Modifier.testTag("enable_16px_mp4_align_switch")
+                    )
+                }
+            }
+
+            // Section 7B: GPU Backend (GPU Rust vs GPU Native), x86-Only Adapter Selector & Diagnostics
+            val diag = uiState.gpuDiagnostics
+            SectionHeader(
+                title = "Backend Gráfico & Diagnóstico",
+                subtitle = "Seleção entre GPU Rust (fallback automático) e GPU Native, com telemetria real de driver"
+            )
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(14.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("gpu_backend_diagnostics_section")
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    RenderBackend.entries.forEach { rBackend ->
+                        val isSel = prefs.renderBackend == rBackend
+                        val isActive = diag.activeBackend == rBackend
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .border(
+                                    width = if (isSel) 2.dp else 1.dp,
+                                    color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                .clickable { viewModel.setRenderBackend(rBackend) }
+                                .testTag("render_backend_${rBackend.id}"),
+                            color = if (isSel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (isActive) "${rBackend.labelPt} (Ativo)" else rBackend.labelPt,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = if (rBackend == RenderBackend.GPU_RUST)
+                                            "Pipeline nativo Rust + fallback automático seguro para GPU Native em caso de falha."
+                                        else
+                                            "Pipeline nativo Android GLES/Vulkan direto (compatibilidade universal).",
+                                        fontSize = 10.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (isSel) {
+                                    Icon(
+                                        Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // CRITICAL: Render "Seleção de GPU (x86)" ONLY on x86/x86_64 ABIs; strictly hidden on ARM
+                    if (diag.isX86 && diag.x86Adapters.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("x86_gpu_adapter_selector"),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Seleção de GPU (x86)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = OrangeAccent
+                            )
+                            diag.x86Adapters.forEach { adapter ->
+                                val selAdapter = prefs.selectedX86GpuAdapter == adapter.id
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { viewModel.setSelectedX86GpuAdapter(adapter.id) }
+                                        .testTag("x86_adapter_${adapter.id}"),
+                                    color = if (selAdapter) OrangeAccent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        1.dp,
+                                        if (selAdapter) OrangeAccent else MaterialTheme.colorScheme.outlineVariant
+                                    )
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(adapter.name, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                            Text("${adapter.kind.labelPt} • ${adapter.driverHint}", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        if (selAdapter) {
+                                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = OrangeAccent, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Live Diagnostics Telemetry Box
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .testTag("gpu_diagnostics_log_box"),
+                        color = MaterialTheme.colorScheme.surfaceVariant
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Diagnóstico em Tempo Real",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text("ABI: ${diag.abiName} • Backend Ativo: ${diag.activeBackend.labelPt}", fontSize = 10.5.sp)
+                            Text("Vendor/GPU: ${diag.gpuVendor} • ${diag.gpuRenderer} (${diag.gpuFamilyLabel})", fontSize = 10.5.sp)
+                            Text("API / Driver: ${diag.graphicsApi} • ${diag.driverVersion}", fontSize = 10.5.sp)
+                            Text(diag.hybridComputeNotice, fontSize = 10.sp, color = OrangeAccent)
+                            if (diag.lastError.isNotBlank()) {
+                                Text(
+                                    text = "Último erro/fallback: ${diag.lastError}",
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

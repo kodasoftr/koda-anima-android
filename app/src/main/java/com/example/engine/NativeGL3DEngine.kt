@@ -13,8 +13,6 @@ import com.example.model.ShaderNodeKind
 import com.example.model.StageShadingMode
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.FloatBuffer
-import java.nio.ShortBuffer
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -22,21 +20,25 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * Hardware-accelerated OpenGL ES 2.0 / EGL14 3D renderer running on a persistent offscreen GL context.
  *
- * Automatically probes native EGL/GLES20 support once and falls back cleanly when unavailable
- * (e.g. headless JVM unit tests), keeping projection, shader modes, ShaderNodeGraph parameters,
- * UV textures, transparent alpha cutout/blending, and Contorno outlines in exact parity with
- * [Camera3DEngine.renderSceneObjectsSoftware3D].
+ * Upgraded architecture:
+ * - Persistent static GPU VBO + IBO buffers (`GL_STATIC_DRAW`) keyed strictly by
+ *   `(meshAssetPath, subMeshIndex, animBucket, uvSlotSig, isWireframe)` — moving/orbiting/zooming
+ *   the camera NEVER re-uploads vertex, UV, or texture data, updating ONLY matrix/light uniforms.
+ * - Object-space AABB + bounding sphere cached per submesh for O(1) ProjectedObjectBounds and
+ *   frustum culling prior to draw submission.
+ * - `GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)` enforced prior to every texture upload.
  */
 object NativeGL3DEngine {
 
     private const val MAX_CACHED_TEXTURES = 24
+    private const val MAX_CACHED_MESH_BUFFERS = 64
     private const val DEFAULT_CONTORNO_COLOR = 0xFF10131CL
 
     private val glExecutor = Executors.newSingleThreadExecutor { r ->
@@ -48,6 +50,10 @@ object NativeGL3DEngine {
 
     @Volatile
     private var hardwareSupported = false
+
+    @Volatile
+    var lastFrustumCulledCount: Int = 0
+        private set
 
     private var eglDisplay: EGLDisplay? = null
     private var eglContext: EGLContext? = null
@@ -72,16 +78,53 @@ object NativeGL3DEngine {
     private var readbackCapBytes = 0
     private var texUploadBytes = ByteArray(0)
     private var texUploadBuf: ByteBuffer? = null
-    private var pooledVertexRawBuf: ByteBuffer? = null
-    private var pooledVertexCapBytes = 0
-    private var pooledIndexRawBuf: ByteBuffer? = null
-    private var pooledIndexCapBytes = 0
 
     private data class CachedGlTexture(val texId: Int, val w: Int, val h: Int)
     private val textureCache = object : LinkedHashMap<String, CachedGlTexture>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedGlTexture>?): Boolean {
             if (size > MAX_CACHED_TEXTURES && eldest != null) {
                 GLES20.glDeleteTextures(1, intArrayOf(eldest.value.texId), 0)
+                return true
+            }
+            return false
+        }
+    }
+
+    /**
+     * Static GPU mesh cache key independent of camera yaw, pitch, roll, pan, zoom, and viewport.
+     */
+    data class StaticMeshBufferKey(
+        val meshAssetPath: String,
+        val subMeshIndex: Int,
+        val animBucket: Int,
+        val uvSlotSignature: Int,
+        val useWireframe: Boolean,
+        val vertexCount: Int,
+        val indexCount: Int
+    )
+
+    private data class CachedGlMeshBuffer(
+        val vboId: Int,
+        val iboId: Int,
+        val indexCount: Int,
+        val strideFloats: Int,
+        val useWireframe: Boolean,
+        val minX: Float,
+        val minY: Float,
+        val minZ: Float,
+        val maxX: Float,
+        val maxY: Float,
+        val maxZ: Float,
+        val centerX: Float,
+        val centerY: Float,
+        val centerZ: Float,
+        val radius: Float
+    )
+
+    private val meshBufferCache = object : LinkedHashMap<StaticMeshBufferKey, CachedGlMeshBuffer>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<StaticMeshBufferKey, CachedGlMeshBuffer>?): Boolean {
+            if (size > MAX_CACHED_MESH_BUFFERS && eldest != null) {
+                GLES20.glDeleteBuffers(2, intArrayOf(eldest.value.vboId, eldest.value.iboId), 0)
                 return true
             }
             return false
@@ -95,9 +138,26 @@ object NativeGL3DEngine {
     )
 
     private data class GlSubMeshCall(
-        val vboData: FloatArray,
-        val indices: ShortArray,
-        val vCount: Int,
+        val meshBuf: CachedGlMeshBuffer,
+        val objRotMat3: FloatArray, // column-major 3x3 rotation*scale (obj->world)
+        val normMat3: FloatArray,   // column-major 3x3 normalized rotation (obj->world)
+        val objTranslateMinusPanX: Float,
+        val objTranslateMinusPanY: Float,
+        val objTranslateZ: Float,
+        val camYawSin: Float,
+        val camYawCos: Float,
+        val camPitchSin: Float,
+        val camPitchCos: Float,
+        val camRollSin: Float,
+        val camRollCos: Float,
+        val camDist: Float,
+        val vpCx: Float,
+        val vpCy: Float,
+        val outW: Float,
+        val outH: Float,
+        val lightDirX: Float,
+        val lightDirY: Float,
+        val lightDirZ: Float,
         val effShader: Int,
         val hasTex: Boolean,
         val texId: Int,
@@ -121,8 +181,76 @@ object NativeGL3DEngine {
         val noiseAmt: Float,
         val noiseScale: Float,
         val isSelected: Boolean,
-        val isWireframeDots: Boolean
+        val isWireframeDots: Boolean,
+        val zFilterActive: Boolean,
+        val zNearLimit: Float,
+        val zFarLimit: Float
     )
+
+    fun computeStaticMeshBufferKey(
+        meshAssetPath: String,
+        subMeshIndex: Int,
+        animTimeSec: Float,
+        uvSlotSignature: Int,
+        useWireframe: Boolean,
+        vertexCount: Int,
+        indexCount: Int
+    ): StaticMeshBufferKey {
+        val animBucket = (animTimeSec * 20f).roundToInt()
+        return StaticMeshBufferKey(
+            meshAssetPath = meshAssetPath,
+            subMeshIndex = subMeshIndex,
+            animBucket = animBucket,
+            uvSlotSignature = uvSlotSignature,
+            useWireframe = useWireframe,
+            vertexCount = vertexCount,
+            indexCount = indexCount
+        )
+    }
+
+    /**
+     * Pure world-to-camera frustum culling check on bounding sphere.
+     * Callable directly from unit tests without GL context.
+     */
+    fun isSphereInsideFrustum(
+        worldCenterX: Float,
+        worldCenterY: Float,
+        worldCenterZ: Float,
+        worldRadius: Float,
+        camYawDeg: Float,
+        camPitchDeg: Float,
+        camPanX: Float,
+        camPanY: Float,
+        camDist: Float,
+        vpCx: Float,
+        vpCy: Float,
+        outW: Int,
+        outH: Int
+    ): Boolean {
+        val yawRad = Math.toRadians(camYawDeg.toDouble())
+        val pitchRad = Math.toRadians(camPitchDeg.toDouble())
+        val cosY = cos(yawRad).toFloat(); val sinY = sin(yawRad).toFloat()
+        val cosP = cos(pitchRad).toFloat(); val sinP = sin(pitchRad).toFloat()
+
+        val wx = worldCenterX - camPanX
+        val wy = worldCenterY - camPanY
+        val wz = worldCenterZ
+
+        val rx = wx * cosY - wz * sinY
+        val rz = wx * sinY + wz * cosY
+        val ry = wy * cosP - rz * sinP
+        val rz2 = wy * sinP + rz * cosP
+
+        val safeRadius = worldRadius.coerceAtLeast(0f)
+        val centerClipZ = camDist + rz2
+        if (centerClipZ + safeRadius < 24f) return false
+
+        val effDepth = max(24f, centerClipZ - safeRadius)
+        val maxSpanHalf = (max(outW, outH) * 0.85f) + abs(vpCx - outW * 0.5f) + abs(vpCy - outH * 0.5f)
+        val maxProjOffset = (maxSpanHalf * effDepth) / camDist.coerceAtLeast(1f) + safeRadius * 1.414f
+        if (abs(rx) > maxProjOffset || abs(ry) > maxProjOffset) return false
+        return true
+    }
 
     fun isHardwareAvailable(): Boolean {
         if (probed) return hardwareSupported
@@ -194,6 +322,136 @@ object NativeGL3DEngine {
         }
     }
 
+    private fun getOrUploadStaticMeshBuffer(
+        key: StaticMeshBufferKey,
+        verts: FloatArray,
+        norms: FloatArray,
+        uvs: FloatArray,
+        indices: IntArray,
+        vCount: Int,
+        useWire: Boolean
+    ): CachedGlMeshBuffer? {
+        meshBufferCache[key]?.let { return it }
+
+        var minX = Float.MAX_VALUE; var minY = Float.MAX_VALUE; var minZ = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE; var maxZ = -Float.MAX_VALUE
+        for (vi in 0 until vCount) {
+            val vo = vi * 3
+            val vx = verts[vo]; val vy = verts[vo + 1]; val vz = verts[vo + 2]
+            if (vx < minX) minX = vx; if (vx > maxX) maxX = vx
+            if (vy < minY) minY = vy; if (vy > maxY) maxY = vy
+            if (vz < minZ) minZ = vz; if (vz > maxZ) maxZ = vz
+        }
+        val cx = (minX + maxX) * 0.5f
+        val cy = (minY + maxY) * 0.5f
+        val cz = (minZ + maxZ) * 0.5f
+        var maxR2 = 0f
+        for (vi in 0 until vCount) {
+            val vo = vi * 3
+            val dx = verts[vo] - cx; val dy = verts[vo + 1] - cy; val dz = verts[vo + 2] - cz
+            val r2 = dx * dx + dy * dy + dz * dz
+            if (r2 > maxR2) maxR2 = r2
+        }
+        val radius = sqrt(maxR2).coerceAtLeast(0.001f)
+
+        val validIndices = ArrayList<Short>(indices.size)
+        var t = 0
+        while (t + 2 < indices.size) {
+            val i0 = indices[t]; val i1 = indices[t + 1]; val i2 = indices[t + 2]
+            t += 3
+            if (i0 in 0 until vCount && i1 in 0 until vCount && i2 in 0 until vCount) {
+                validIndices.add(i0.toShort())
+                validIndices.add(i1.toShort())
+                validIndices.add(i2.toShort())
+            }
+        }
+        if (validIndices.isEmpty()) return null
+
+        val hasNorms = norms.size >= vCount * 3
+        val uvsSize = uvs.size
+        val strideFloats = if (useWire) 11 else 8
+        val vboFloatArr: FloatArray
+        val iboShortArr: ShortArray
+
+        if (useWire) {
+            val triCount = validIndices.size / 3
+            val expandedVCount = triCount * 3
+            vboFloatArr = FloatArray(expandedVCount * strideFloats)
+            iboShortArr = ShortArray(expandedVCount) { it.toShort() }
+            for (k in 0 until expandedVCount) {
+                val vi = validIndices[k].toInt()
+                val vo = vi * 3
+                val uvo = vi * 2
+                val dst = k * strideFloats
+                vboFloatArr[dst] = verts[vo]
+                vboFloatArr[dst + 1] = verts[vo + 1]
+                vboFloatArr[dst + 2] = verts[vo + 2]
+                vboFloatArr[dst + 3] = if (hasNorms) norms[vo] else 0f
+                vboFloatArr[dst + 4] = if (hasNorms) norms[vo + 1] else -1f
+                vboFloatArr[dst + 5] = if (hasNorms) norms[vo + 2] else 0f
+                vboFloatArr[dst + 6] = if (uvo < uvsSize) uvs[uvo] else 0f
+                vboFloatArr[dst + 7] = if (uvo + 1 < uvsSize) uvs[uvo + 1] else 0f
+                val corner = k % 3
+                vboFloatArr[dst + 8] = if (corner == 0) 1f else 0f
+                vboFloatArr[dst + 9] = if (corner == 1) 1f else 0f
+                vboFloatArr[dst + 10] = if (corner == 2) 1f else 0f
+            }
+        } else {
+            vboFloatArr = FloatArray(vCount * strideFloats)
+            iboShortArr = validIndices.toShortArray()
+            for (vi in 0 until vCount) {
+                val vo = vi * 3
+                val uvo = vi * 2
+                val dst = vi * strideFloats
+                vboFloatArr[dst] = verts[vo]
+                vboFloatArr[dst + 1] = verts[vo + 1]
+                vboFloatArr[dst + 2] = verts[vo + 2]
+                vboFloatArr[dst + 3] = if (hasNorms) norms[vo] else 0f
+                vboFloatArr[dst + 4] = if (hasNorms) norms[vo + 1] else -1f
+                vboFloatArr[dst + 5] = if (hasNorms) norms[vo + 2] else 0f
+                vboFloatArr[dst + 6] = if (uvo < uvsSize) uvs[uvo] else 0f
+                vboFloatArr[dst + 7] = if (uvo + 1 < uvsSize) uvs[uvo + 1] else 0f
+            }
+        }
+
+        val ids = IntArray(2)
+        GLES20.glGenBuffers(2, ids, 0)
+        val vboId = ids[0]
+        val iboId = ids[1]
+        if (vboId == 0 || iboId == 0) {
+            if (vboId != 0) GLES20.glDeleteBuffers(1, intArrayOf(vboId), 0)
+            if (iboId != 0) GLES20.glDeleteBuffers(1, intArrayOf(iboId), 0)
+            return null
+        }
+
+        val vByteBuf = ByteBuffer.allocateDirect(vboFloatArr.size * 4).order(ByteOrder.nativeOrder())
+        vByteBuf.asFloatBuffer().apply { put(vboFloatArr); position(0) }
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboId)
+        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, vboFloatArr.size * 4, vByteBuf, GLES20.GL_STATIC_DRAW)
+
+        val iByteBuf = ByteBuffer.allocateDirect(iboShortArr.size * 2).order(ByteOrder.nativeOrder())
+        iByteBuf.asShortBuffer().apply { put(iboShortArr); position(0) }
+        GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, iboId)
+        GLES20.glBufferData(GLES20.GL_ELEMENT_ARRAY_BUFFER, iboShortArr.size * 2, iByteBuf, GLES20.GL_STATIC_DRAW)
+
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
+        GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, 0)
+
+        val cached = CachedGlMeshBuffer(
+            vboId = vboId,
+            iboId = iboId,
+            indexCount = iboShortArr.size,
+            strideFloats = strideFloats,
+            useWireframe = useWire,
+            minX = minX, minY = minY, minZ = minZ,
+            maxX = maxX, maxY = maxY, maxZ = maxZ,
+            centerX = cx, centerY = cy, centerZ = cz,
+            radius = radius
+        )
+        meshBufferCache[key] = cached
+        return cached
+    }
+
     private fun renderOnGlThread(
         outW: Int,
         outH: Int,
@@ -231,6 +489,7 @@ object NativeGL3DEngine {
         val allDrawCalls = ArrayList<GlSubMeshCall>(visibleObjs.size * 2)
         val outlineJobs = ArrayList<GlOutlineJob>(visibleObjs.size)
         val zFilterActive = zNearLimit > -1e20f || zFarLimit < 1e20f
+        var culledCount = 0
 
         for (obj in visibleObjs) {
             val meshData = Mesh3DImporter.getOrLoadMesh(obj.meshAssetPath) ?: continue
@@ -310,7 +569,7 @@ object NativeGL3DEngine {
                 if (obj.outline.enabled && outlineNode.paramA == 2.0f && obj.outline.width > 2.0f) obj.outline.width else outlineNode.paramA
             } else obj.outline.width
             val effOutlineColor = if (ng.enabled && outlineNode != null) {
-                if (obj.outline.enabled && outlineNode.colorArgb == DEFAULT_CONTORNO_COLOR && obj.outline.colorArgb != DEFAULT_CONTORNO_COLOR) {
+                if (obj.outline.enabled && outlineNode.colorArgb == DEFAULT_CONTORNO_COLOR && outlineNode.colorArgb != obj.outline.colorArgb) {
                     obj.outline.colorArgb.toInt()
                 } else {
                     outlineNode.colorArgb.toInt()
@@ -330,6 +589,29 @@ object NativeGL3DEngine {
             val sx = objTf.scaleX * worldUnitScale
             val sy = objTf.scaleY * worldUnitScale
             val sz = objTf.scaleZ * worldUnitScale
+            val maxAxisScale = max(abs(sx), max(abs(sy), abs(sz)))
+
+            // Column-major 3x3 normal rotation matrix R = Rz * Ry * Rx
+            val r00 = coz * coy
+            val r01 = coz * soy * sox - soz * cox
+            val r02 = coz * soy * cox + soz * sox
+            val r10 = soz * coy
+            val r11 = soz * soy * sox + coz * cox
+            val r12 = soz * soy * cox - coz * sox
+            val r20 = -soy
+            val r21 = coy * sox
+            val r22 = coy * cox
+
+            val normMat3 = floatArrayOf(
+                r00, r10, r20, // col 0
+                r01, r11, r21, // col 1
+                r02, r12, r22  // col 2
+            )
+            val objRotMat3 = floatArrayOf(
+                r00 * sx, r10 * sx, r20 * sx,
+                r01 * sy, r11 * sy, r21 * sy,
+                r02 * sz, r12 * sz, r22 * sz
+            )
 
             val tintA = objTf.opacity.coerceIn(0f, 1f)
             val tintR = ((obj.colorTint ushr 16) and 0xFF) / 255f
@@ -351,144 +633,84 @@ object NativeGL3DEngine {
                     subMeshVertOffset += vCount
                     continue
                 }
-                val verts = sm.vertices
-                val norms = sm.normals
-                val hasNorms = norms.size >= vCount * 3
-                val uvs = Studio3DPaintEngine.generateUVsForProjection(verts, sm.uvs, effSlot, subMeshVertOffset)
-                subMeshVertOffset += vCount
-                val uvsSize = uvs.size
-
-                // Transform vertices into world & camera space on CPU so exact bounds + GL clip positions match 1:1
-                // Layout per vertex (11 floats): clipX, clipY, clipZOut, depth, rawClipZ, uvU, uvV, shade, rim, bary (packed in tri mode if ARAMADO)
-                // Simpler: always expand indexed triangles only for ARAMADO or zFilter; otherwise use indexed ShortArray directly!
                 val useWire = effShaderEnum == ObjectShaderMode.ARAMADO
-                val triIndicesList = ArrayList<Short>(sm.indices.size)
-                val worldZArr = if (zFilterActive) FloatArray(vCount) else null
-                val clipZArr = FloatArray(vCount)
+                val slotSig = effSlot.hashCode()
+                val bufKey = computeStaticMeshBufferKey(
+                    meshAssetPath = obj.meshAssetPath,
+                    subMeshIndex = smIdx,
+                    animTimeSec = animTimeSec,
+                    uvSlotSignature = slotSig,
+                    useWireframe = useWire,
+                    vertexCount = vCount,
+                    indexCount = sm.indices.size
+                )
 
-                // Interleaved vertex buffer: posClip(4), rawClipZ(1), uv(2), shade(1), rim(1), bary(3) = 12 floats if expanded or 9 floats indexed
-                val strideFloats = if (useWire) 12 else 9
-                val tempVerts = FloatArray(vCount * 9)
+                val cachedBuf = meshBufferCache[bufKey] ?: run {
+                    val uvs = Studio3DPaintEngine.generateUVsForProjection(sm.vertices, sm.uvs, effSlot, subMeshVertOffset)
+                    getOrUploadStaticMeshBuffer(
+                        key = bufKey,
+                        verts = sm.vertices,
+                        norms = sm.normals,
+                        uvs = uvs,
+                        indices = sm.indices,
+                        vCount = vCount,
+                        useWire = useWire
+                    )
+                }
+                subMeshVertOffset += vCount
+                if (cachedBuf == null) continue
 
-                for (vi in 0 until vCount) {
-                    val vOff = vi * 3
-                    val vx0 = verts[vOff] * sx
-                    val vy0 = verts[vOff + 1] * sy
-                    val vz0 = verts[vOff + 2] * sz
+                // World-space bounding sphere frustum culling
+                val worldCenterX = posX + objRotMat3[0] * cachedBuf.centerX + objRotMat3[3] * cachedBuf.centerY + objRotMat3[6] * cachedBuf.centerZ
+                val worldCenterY = posY + objRotMat3[1] * cachedBuf.centerX + objRotMat3[4] * cachedBuf.centerY + objRotMat3[7] * cachedBuf.centerZ
+                val worldCenterZ = posZ + objRotMat3[2] * cachedBuf.centerX + objRotMat3[5] * cachedBuf.centerY + objRotMat3[8] * cachedBuf.centerZ
+                val worldRadius = cachedBuf.radius * maxAxisScale
 
-                    val vy1 = vy0 * cox - vz0 * sox
-                    val vz1 = vy0 * sox + vz0 * cox
-                    val vx2 = vx0 * coy + vz1 * soy
-                    val vz2 = -vx0 * soy + vz1 * coy
-                    val vx3 = vx2 * coz - vy1 * soz
-                    val vy3 = vx2 * soz + vy1 * coz
+                if (!isSphereInsideFrustum(
+                        worldCenterX = worldCenterX,
+                        worldCenterY = worldCenterY,
+                        worldCenterZ = worldCenterZ,
+                        worldRadius = worldRadius,
+                        camYawDeg = camYawDeg,
+                        camPitchDeg = camPitchDeg,
+                        camPanX = camPanX,
+                        camPanY = camPanY,
+                        camDist = camDist,
+                        vpCx = vpCx,
+                        vpCy = vpCy,
+                        outW = outW,
+                        outH = outH
+                    )
+                ) {
+                    culledCount++
+                    continue
+                }
 
-                    val wx = vx3 + posX - camPanX
-                    val wy = vy3 + posY - camPanY
-                    val wz = vz2 + posZ
-                    if (worldZArr != null) worldZArr[vi] = wz
-
-                    val nx0 = if (hasNorms) norms[vOff] else 0f
-                    val ny0 = if (hasNorms) norms[vOff + 1] else -1f
-                    val nz0 = if (hasNorms) norms[vOff + 2] else 0f
-                    val ny1 = ny0 * cox - nz0 * sox
-                    val nz1 = ny0 * sox + nz0 * cox
-                    val nx2 = nx0 * coy + nz1 * soy
-                    val nz2 = -nx0 * soy + nz1 * coy
-                    val nx3 = nx2 * coz - ny1 * soz
-                    val ny3 = nx2 * soz + ny1 * coz
-
-                    val dotKey = nx3 * lightDirX + ny3 * lightDirY + nz2 * lightDirZ
-                    val viewRz = nx3 * sinY + nz2 * cosY
-                    val viewNz = (ny3 * sinP + viewRz * cosP).coerceIn(-1f, 1f)
-                    val rimVal = (1f - abs(viewNz)).coerceIn(0f, 1f).pow(2.2f) * effRim
-                    val hemi = ((-ny3) * 0.5f + 0.5f).coerceIn(0f, 1f)
-                    val shadeVal = (effAmbient + hemi * 0.14f + max(0f, dotKey) * 0.62f * effLightIntensity + effEmissive * 0.55f)
-                        .coerceIn(0.12f, 1.35f)
-
+                // O(1) projected bounds from cached 8 AABB corners
+                val xs = floatArrayOf(cachedBuf.minX, cachedBuf.maxX)
+                val ys = floatArrayOf(cachedBuf.minY, cachedBuf.maxY)
+                val zs = floatArrayOf(cachedBuf.minZ, cachedBuf.maxZ)
+                for (lx in xs) for (ly in ys) for (lz in zs) {
+                    val wx = (posX - camPanX) + objRotMat3[0] * lx + objRotMat3[3] * ly + objRotMat3[6] * lz
+                    val wy = (posY - camPanY) + objRotMat3[1] * lx + objRotMat3[4] * ly + objRotMat3[7] * lz
+                    val wz = posZ + objRotMat3[2] * lx + objRotMat3[5] * ly + objRotMat3[8] * lz
                     val rx = wx * cosY - wz * sinY
                     val rz = wx * sinY + wz * cosY
                     val ry = wy * cosP - rz * sinP
                     val rz2 = wy * sinP + rz * cosP
-
                     val rawClipZ = camDist + rz2
-                    clipZArr[vi] = rawClipZ
-                    val depth = rawClipZ.coerceAtLeast(24f)
-                    val invZ = 1f / depth
-                    val pScale = camDist * invZ
-                    val sx2d = rx * pScale
-                    val sy2d = ry * pScale
-                    val finalX = vpCx + (sx2d * cosR - sy2d * sinR)
-                    val finalY = vpCy + (sx2d * sinR + sy2d * cosR)
-
                     if (rawClipZ >= 24f) {
+                        val depth = rawClipZ.coerceAtLeast(24f)
+                        val pScale = camDist / depth
+                        val sx2d = rx * pScale
+                        val sy2d = ry * pScale
+                        val finalX = vpCx + (sx2d * cosR - sy2d * sinR)
+                        val finalY = vpCy + (sx2d * sinR + sy2d * cosR)
                         if (finalX < bMinX) bMinX = finalX; if (finalX > bMaxX) bMaxX = finalX
                         if (finalY < bMinY) bMinY = finalY; if (finalY > bMaxY) bMaxY = finalY
                         depthSum += depth
                         depthCount++
                     }
-
-                    // Perspective-correct clip-space coordinates (w = depth)
-                    val ndcX = (finalX * 2f / outW) - 1f
-                    val ndcY = (finalY * 2f / outH) - 1f
-                    val near = 24f
-                    val far = 24000f
-                    val clipZOut = (depth * (far + near) - (2f * far * near)) / (far - near)
-
-                    val uvOff = vi * 2
-                    val u = if (uvOff < uvsSize) uvs[uvOff] else 0f
-                    val v = if (uvOff + 1 < uvsSize) uvs[uvOff + 1] else 0f
-
-                    val o = vi * 9
-                    tempVerts[o] = ndcX * depth
-                    tempVerts[o + 1] = ndcY * depth
-                    tempVerts[o + 2] = clipZOut
-                    tempVerts[o + 3] = depth
-                    tempVerts[o + 4] = rawClipZ
-                    tempVerts[o + 5] = u
-                    tempVerts[o + 6] = v
-                    tempVerts[o + 7] = shadeVal
-                    tempVerts[o + 8] = rimVal
-                }
-
-                val indices = sm.indices
-                var t = 0
-                while (t + 2 < indices.size) {
-                    val i0 = indices[t]; val i1 = indices[t + 1]; val i2 = indices[t + 2]
-                    t += 3
-                    if (i0 < 0 || i0 >= vCount || i1 < 0 || i1 >= vCount || i2 < 0 || i2 >= vCount) continue
-                    if (clipZArr[i0] < 24f || clipZArr[i1] < 24f || clipZArr[i2] < 24f) continue
-                    if (worldZArr != null) {
-                        val avgWorldZ = (worldZArr[i0] + worldZArr[i1] + worldZArr[i2]) * (1f / 3f)
-                        if (avgWorldZ < zNearLimit || avgWorldZ > zFarLimit) continue
-                    }
-                    triIndicesList.add(i0.toShort())
-                    triIndicesList.add(i1.toShort())
-                    triIndicesList.add(i2.toShort())
-                }
-                if (triIndicesList.isEmpty()) continue
-
-                val finalVerts: FloatArray
-                val finalIndices: ShortArray
-                val finalVCount: Int
-                if (useWire) {
-                    val triCount = triIndicesList.size / 3
-                    finalVCount = triCount * 3
-                    finalVerts = FloatArray(finalVCount * strideFloats)
-                    finalIndices = ShortArray(finalVCount) { it.toShort() }
-                    for (k in 0 until finalVCount) {
-                        val srcIdx = triIndicesList[k].toInt() * 9
-                        val dstIdx = k * 12
-                        System.arraycopy(tempVerts, srcIdx, finalVerts, dstIdx, 9)
-                        val corner = k % 3
-                        finalVerts[dstIdx + 9] = if (corner == 0) 1f else 0f
-                        finalVerts[dstIdx + 10] = if (corner == 1) 1f else 0f
-                        finalVerts[dstIdx + 11] = if (corner == 2) 1f else 0f
-                    }
-                } else {
-                    finalVerts = tempVerts
-                    finalIndices = triIndicesList.toShortArray()
-                    finalVCount = vCount
                 }
 
                 val useTexture = shadingMode == StageShadingMode.TEXTURE || shadingMode == StageShadingMode.RENDERED
@@ -519,9 +741,26 @@ object NativeGL3DEngine {
                 val baseB = (sm.baseColorArgb and 0xFF) / 255f
 
                 val call = GlSubMeshCall(
-                    vboData = finalVerts,
-                    indices = finalIndices,
-                    vCount = finalVCount,
+                    meshBuf = cachedBuf,
+                    objRotMat3 = objRotMat3,
+                    normMat3 = normMat3,
+                    objTranslateMinusPanX = posX - camPanX,
+                    objTranslateMinusPanY = posY - camPanY,
+                    objTranslateZ = posZ,
+                    camYawSin = sinY,
+                    camYawCos = cosY,
+                    camPitchSin = sinP,
+                    camPitchCos = cosP,
+                    camRollSin = sinR,
+                    camRollCos = cosR,
+                    camDist = camDist,
+                    vpCx = vpCx,
+                    vpCy = vpCy,
+                    outW = outW.toFloat(),
+                    outH = outH.toFloat(),
+                    lightDirX = lightDirX,
+                    lightDirY = lightDirY,
+                    lightDirZ = lightDirZ,
                     effShader = effShaderInt,
                     hasTex = hasTex && glTexId != 0,
                     texId = glTexId,
@@ -545,7 +784,10 @@ object NativeGL3DEngine {
                     noiseAmt = noiseAmt,
                     noiseScale = noiseScale,
                     isSelected = isSel,
-                    isWireframeDots = shadingMode == StageShadingMode.WIREFRAME
+                    isWireframeDots = shadingMode == StageShadingMode.WIREFRAME,
+                    zFilterActive = zFilterActive,
+                    zNearLimit = zNearLimit,
+                    zFarLimit = zFarLimit
                 )
                 allDrawCalls.add(call)
                 objDrawCalls.add(call)
@@ -575,8 +817,9 @@ object NativeGL3DEngine {
                 }
             }
         }
+        lastFrustumCulledCount = culledCount
 
-        // Pass 1: Render 3D Geometry to mainFbo
+        // Pass 1: Render 3D Geometry to mainFbo using persistent cached GPU VBOs/IBOs
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mainFbo)
         GLES20.glViewport(0, 0, outW, outH)
         GLES20.glDisable(GLES20.GL_CULL_FACE)
@@ -646,87 +889,94 @@ object NativeGL3DEngine {
 
     private fun drawSubMeshOnGl(call: GlSubMeshCall, isMaskPass: Boolean) {
         val prog = if (isMaskPass) maskProgram else meshProgram
-        val useWire = call.effShader == ObjectShaderMode.ARAMADO.ordinal
-        val strideFloats = if (useWire) 12 else 9
-        val strideBytes = strideFloats * 4
+        val buf = call.meshBuf
+        val strideBytes = buf.strideFloats * 4
 
-        val vBytesNeeded = call.vboData.size * 4
-        if (pooledVertexRawBuf == null || pooledVertexCapBytes < vBytesNeeded) {
-            pooledVertexRawBuf = ByteBuffer.allocateDirect(vBytesNeeded).order(ByteOrder.nativeOrder())
-            pooledVertexCapBytes = vBytesNeeded
-        }
-        val vRaw = pooledVertexRawBuf!!
-        vRaw.clear()
-        val vBuf: FloatBuffer = vRaw.asFloatBuffer().apply {
-            put(call.vboData)
-            position(0)
-        }
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, buf.vboId)
+        GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, buf.iboId)
 
-        val iBytesNeeded = call.indices.size * 2
-        if (pooledIndexRawBuf == null || pooledIndexCapBytes < iBytesNeeded) {
-            pooledIndexRawBuf = ByteBuffer.allocateDirect(iBytesNeeded).order(ByteOrder.nativeOrder())
-            pooledIndexCapBytes = iBytesNeeded
-        }
-        val iRaw = pooledIndexRawBuf!!
-        iRaw.clear()
-        val iBuf: ShortBuffer = iRaw.asShortBuffer().apply {
-            put(call.indices)
-            position(0)
-        }
-
-        val aPos = GLES20.glGetAttribLocation(prog, "aPos")
-        GLES20.glEnableVertexAttribArray(aPos)
-        vBuf.position(0)
-        GLES20.glVertexAttribPointer(aPos, 4, GLES20.GL_FLOAT, false, strideBytes, vBuf)
-
-        val aClipZ = GLES20.glGetAttribLocation(prog, "aRawClipZ")
-        if (aClipZ >= 0) {
-            GLES20.glEnableVertexAttribArray(aClipZ)
-            vBuf.position(4)
-            GLES20.glVertexAttribPointer(aClipZ, 1, GLES20.GL_FLOAT, false, strideBytes, vBuf)
-        }
+        val aObjPos = GLES20.glGetAttribLocation(prog, "aObjPos")
+        GLES20.glEnableVertexAttribArray(aObjPos)
+        GLES20.glVertexAttribPointer(aObjPos, 3, GLES20.GL_FLOAT, false, strideBytes, 0)
 
         val aUv = GLES20.glGetAttribLocation(prog, "aUv")
         if (aUv >= 0) {
             GLES20.glEnableVertexAttribArray(aUv)
-            vBuf.position(5)
-            GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, strideBytes, vBuf)
+            GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, strideBytes, 6 * 4)
         }
 
+        // Camera & object matrix uniforms (only lightweight matrices updated per frame)
+        GLES20.glUniformMatrix3fv(GLES20.glGetUniformLocation(prog, "uObjRotScale"), 1, false, call.objRotMat3, 0)
+        GLES20.glUniform3f(
+            GLES20.glGetUniformLocation(prog, "uObjTransMinusPan"),
+            call.objTranslateMinusPanX,
+            call.objTranslateMinusPanY,
+            call.objTranslateZ
+        )
+        GLES20.glUniform4f(
+            GLES20.glGetUniformLocation(prog, "uCamTrig"),
+            call.camYawSin,
+            call.camYawCos,
+            call.camPitchSin,
+            call.camPitchCos
+        )
+        GLES20.glUniform4f(
+            GLES20.glGetUniformLocation(prog, "uCamRollDist"),
+            call.camRollSin,
+            call.camRollCos,
+            call.camDist,
+            0f
+        )
+        GLES20.glUniform4f(
+            GLES20.glGetUniformLocation(prog, "uViewport"),
+            call.vpCx,
+            call.vpCy,
+            call.outW,
+            call.outH
+        )
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(prog, "uZFilterActive"), if (call.zFilterActive) 1 else 0)
+        GLES20.glUniform2f(GLES20.glGetUniformLocation(prog, "uZLimits"), call.zNearLimit, call.zFarLimit)
+
         if (!isMaskPass) {
-            val aShade = GLES20.glGetAttribLocation(prog, "aShade")
-            val aRim = GLES20.glGetAttribLocation(prog, "aRim")
+            val aObjNorm = GLES20.glGetAttribLocation(prog, "aObjNorm")
+            if (aObjNorm >= 0) {
+                GLES20.glEnableVertexAttribArray(aObjNorm)
+                GLES20.glVertexAttribPointer(aObjNorm, 3, GLES20.GL_FLOAT, false, strideBytes, 3 * 4)
+            }
             val aBary = GLES20.glGetAttribLocation(prog, "aBary")
-            if (aShade >= 0) {
-                GLES20.glEnableVertexAttribArray(aShade)
-                vBuf.position(7)
-                GLES20.glVertexAttribPointer(aShade, 1, GLES20.GL_FLOAT, false, strideBytes, vBuf)
-            }
-            if (aRim >= 0) {
-                GLES20.glEnableVertexAttribArray(aRim)
-                vBuf.position(8)
-                GLES20.glVertexAttribPointer(aRim, 1, GLES20.GL_FLOAT, false, strideBytes, vBuf)
-            }
             if (aBary >= 0) {
-                if (useWire) {
+                if (buf.useWireframe) {
                     GLES20.glEnableVertexAttribArray(aBary)
-                    vBuf.position(9)
-                    GLES20.glVertexAttribPointer(aBary, 3, GLES20.GL_FLOAT, false, strideBytes, vBuf)
+                    GLES20.glVertexAttribPointer(aBary, 3, GLES20.GL_FLOAT, false, strideBytes, 8 * 4)
                 } else {
                     GLES20.glDisableVertexAttribArray(aBary)
                     GLES20.glVertexAttrib3f(aBary, 0.5f, 0.5f, 0.5f)
                 }
             }
+
+            GLES20.glUniformMatrix3fv(GLES20.glGetUniformLocation(prog, "uNormMat"), 1, false, call.normMat3, 0)
+            GLES20.glUniform3f(GLES20.glGetUniformLocation(prog, "uLightDir"), call.lightDirX, call.lightDirY, call.lightDirZ)
+            GLES20.glUniform4f(
+                GLES20.glGetUniformLocation(prog, "uLightParams"),
+                call.effAmbient,
+                call.effLightIntensity,
+                call.effEmissive,
+                call.effRim
+            )
             GLES20.glUniform1i(GLES20.glGetUniformLocation(prog, "uShaderMode"), call.effShader)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(prog, "uHasTex"), if (call.hasTex) 1 else 0)
-            GLES20.glUniform3f(GLES20.glGetUniformLocation(prog, "uSolidColor"),
+            GLES20.glUniform3f(
+                GLES20.glGetUniformLocation(prog, "uSolidColor"),
                 call.baseColorR * call.tintR * call.lightR,
                 call.baseColorG * call.tintG * call.lightG,
-                call.baseColorB * call.tintB * call.lightB)
-            GLES20.glUniform3f(GLES20.glGetUniformLocation(prog, "uTintLight"),
+                call.baseColorB * call.tintB * call.lightB
+            )
+            GLES20.glUniform3f(
+                GLES20.glGetUniformLocation(prog, "uTintLight"),
                 call.tintR * call.lightR,
                 call.tintG * call.lightG,
-                call.tintB * call.lightB)
+                call.tintB * call.lightB
+            )
             GLES20.glUniform1f(GLES20.glGetUniformLocation(prog, "uTintAlpha"), call.tintA)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(prog, "uEmissive"), call.effEmissive)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(prog, "uCelSteps"), call.celSteps)
@@ -750,7 +1000,9 @@ object NativeGL3DEngine {
             }
         }
 
-        GLES20.glDrawElements(GLES20.GL_TRIANGLES, call.indices.size, GLES20.GL_UNSIGNED_SHORT, iBuf)
+        GLES20.glDrawElements(GLES20.GL_TRIANGLES, buf.indexCount, GLES20.GL_UNSIGNED_SHORT, 0)
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
+        GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, 0)
     }
 
     private fun drawOutlineQuad(outW: Int, outH: Int, radiusPx: Int, colorInt: Int) {
@@ -801,6 +1053,7 @@ object NativeGL3DEngine {
         buf.position(0)
 
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_REPEAT)
@@ -828,6 +1081,7 @@ object NativeGL3DEngine {
                     if (eglContext != null && eglContext != EGL14.EGL_NO_CONTEXT) {
                         EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
                         clearTextureCacheOnGlThread()
+                        clearMeshBufferCacheOnGlThread()
                     }
                 }.get(400, TimeUnit.MILLISECONDS)
             } catch (_: Throwable) {}
@@ -844,12 +1098,28 @@ object NativeGL3DEngine {
         }
     }
 
+    private fun clearMeshBufferCacheOnGlThread() {
+        if (meshBufferCache.isNotEmpty()) {
+            val ids = IntArray(meshBufferCache.size * 2)
+            var idx = 0
+            for (b in meshBufferCache.values) {
+                ids[idx++] = b.vboId
+                ids[idx++] = b.iboId
+            }
+            if (ids.isNotEmpty()) {
+                GLES20.glDeleteBuffers(ids.size, ids, 0)
+            }
+            meshBufferCache.clear()
+        }
+    }
+
     private fun cleanupGlOnGlThread() {
         try {
             if (eglDisplay != null && eglDisplay != EGL14.EGL_NO_DISPLAY) {
                 if (eglContext != null && eglContext != EGL14.EGL_NO_CONTEXT && eglSurface != null && eglSurface != EGL14.EGL_NO_SURFACE) {
                     EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
                     clearTextureCacheOnGlThread()
+                    clearMeshBufferCacheOnGlThread()
                     if (mainFbo != 0) {
                         GLES20.glDeleteFramebuffers(2, intArrayOf(mainFbo, maskFbo), 0)
                         GLES20.glDeleteTextures(2, intArrayOf(mainColorTex, maskColorTex), 0)
@@ -876,8 +1146,6 @@ object NativeGL3DEngine {
             quadVbo = 0; fboWidth = 0; fboHeight = 0
             readbackByteBuf = null; readbackCapBytes = 0
             texUploadBuf = null; texUploadBytes = ByteArray(0)
-            pooledVertexRawBuf = null; pooledVertexCapBytes = 0
-            pooledIndexRawBuf = null; pooledIndexCapBytes = 0
         }
     }
 
@@ -901,6 +1169,7 @@ object NativeGL3DEngine {
 
         for (i in 0..1) {
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texs[i])
+            GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
@@ -972,12 +1241,12 @@ object NativeGL3DEngine {
             return false
         }
 
-        // Probe real FBO pixel clear/readback (Robolectric shadow GLES returns zeroed bytes or empty renderer)
         val probeTex = IntArray(1)
         val probeFbo = IntArray(1)
         GLES20.glGenTextures(1, probeTex, 0)
         GLES20.glGenFramebuffers(1, probeFbo, 0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, probeTex[0])
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
         GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, 1, 1, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, probeFbo[0])
         GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, probeTex[0], 0)
@@ -1056,23 +1325,60 @@ object NativeGL3DEngine {
     }
 
     private const val MESH_VERT_SHADER = """
-        attribute vec4 aPos;
-        attribute float aRawClipZ;
+        attribute vec3 aObjPos;
+        attribute vec3 aObjNorm;
         attribute vec2 aUv;
-        attribute float aShade;
-        attribute float aRim;
         attribute vec3 aBary;
+        uniform mat3 uObjRotScale;
+        uniform mat3 uNormMat;
+        uniform vec3 uObjTransMinusPan;
+        uniform vec4 uCamTrig;
+        uniform vec4 uCamRollDist;
+        uniform vec4 uViewport;
+        uniform vec3 uLightDir;
+        uniform vec4 uLightParams;
         varying float vClipZ;
+        varying float vWorldZ;
         varying vec2 vUv;
         varying float vShade;
         varying float vRim;
         varying vec3 vBary;
         void main() {
-            gl_Position = aPos;
-            vClipZ = aRawClipZ;
+            vec3 w = (uObjRotScale * aObjPos) + uObjTransMinusPan;
+            vWorldZ = w.z;
+            vec3 nw = uNormMat * aObjNorm;
+            float sinY = uCamTrig.x;
+            float cosY = uCamTrig.y;
+            float sinP = uCamTrig.z;
+            float cosP = uCamTrig.w;
+            float rx = w.x * cosY - w.z * sinY;
+            float rz = w.x * sinY + w.z * cosY;
+            float ry = w.y * cosP - rz * sinP;
+            float rz2 = w.y * sinP + rz * cosP;
+            float camDist = uCamRollDist.z;
+            float rawClipZ = camDist + rz2;
+            float depth = max(rawClipZ, 24.0);
+            float pScale = camDist / depth;
+            float sx2d = rx * pScale;
+            float sy2d = ry * pScale;
+            float sinR = uCamRollDist.x;
+            float cosR = uCamRollDist.y;
+            float finalX = uViewport.x + (sx2d * cosR - sy2d * sinR);
+            float finalY = uViewport.y + (sx2d * sinR + sy2d * cosR);
+            float ndcX = (finalX * 2.0 / uViewport.z) - 1.0;
+            float ndcY = (finalY * 2.0 / uViewport.w) - 1.0;
+            float nearZ = 24.0;
+            float farZ = 24000.0;
+            float clipZOut = (depth * (farZ + nearZ) - (2.0 * farZ * nearZ)) / (farZ - nearZ);
+            gl_Position = vec4(ndcX * depth, ndcY * depth, clipZOut, depth);
+            vClipZ = rawClipZ;
             vUv = aUv;
-            vShade = aShade;
-            vRim = aRim;
+            float dotKey = dot(nw, uLightDir);
+            float viewRz = nw.x * sinY + nw.z * cosY;
+            float viewNz = clamp(nw.y * sinP + viewRz * cosP, -1.0, 1.0);
+            vRim = pow(clamp(1.0 - abs(viewNz), 0.0, 1.0), 2.2) * uLightParams.w;
+            float hemi = clamp((-nw.y) * 0.5 + 0.5, 0.0, 1.0);
+            vShade = clamp(uLightParams.x + hemi * 0.14 + max(0.0, dotKey) * 0.62 * uLightParams.y + uLightParams.z * 0.55, 0.12, 1.35);
             vBary = aBary;
         }
     """
@@ -1080,10 +1386,13 @@ object NativeGL3DEngine {
     private const val MESH_FRAG_SHADER = """
         precision mediump float;
         varying float vClipZ;
+        varying float vWorldZ;
         varying vec2 vUv;
         varying float vShade;
         varying float vRim;
         varying vec3 vBary;
+        uniform int uZFilterActive;
+        uniform vec2 uZLimits;
         uniform int uShaderMode;
         uniform int uHasTex;
         uniform sampler2D uTexture;
@@ -1100,6 +1409,7 @@ object NativeGL3DEngine {
         uniform int uWireDots;
         void main() {
             if (vClipZ < 24.0) discard;
+            if (uZFilterActive == 1 && (vWorldZ < uZLimits.x || vWorldZ > uZLimits.y)) discard;
             float shadeVal = 1.0;
             if (uShaderMode == 3) {
                 shadeVal = 1.0;
@@ -1155,14 +1465,44 @@ object NativeGL3DEngine {
     """
 
     private const val MASK_VERT_SHADER = """
-        attribute vec4 aPos;
-        attribute float aRawClipZ;
+        attribute vec3 aObjPos;
         attribute vec2 aUv;
+        uniform mat3 uObjRotScale;
+        uniform vec3 uObjTransMinusPan;
+        uniform vec4 uCamTrig;
+        uniform vec4 uCamRollDist;
+        uniform vec4 uViewport;
         varying float vClipZ;
+        varying float vWorldZ;
         varying vec2 vUv;
         void main() {
-            gl_Position = aPos;
-            vClipZ = aRawClipZ;
+            vec3 w = (uObjRotScale * aObjPos) + uObjTransMinusPan;
+            vWorldZ = w.z;
+            float sinY = uCamTrig.x;
+            float cosY = uCamTrig.y;
+            float sinP = uCamTrig.z;
+            float cosP = uCamTrig.w;
+            float rx = w.x * cosY - w.z * sinY;
+            float rz = w.x * sinY + w.z * cosY;
+            float ry = w.y * cosP - rz * sinP;
+            float rz2 = w.y * sinP + rz * cosP;
+            float camDist = uCamRollDist.z;
+            float rawClipZ = camDist + rz2;
+            float depth = max(rawClipZ, 24.0);
+            float pScale = camDist / depth;
+            float sx2d = rx * pScale;
+            float sy2d = ry * pScale;
+            float sinR = uCamRollDist.x;
+            float cosR = uCamRollDist.y;
+            float finalX = uViewport.x + (sx2d * cosR - sy2d * sinR);
+            float finalY = uViewport.y + (sx2d * sinR + sy2d * cosR);
+            float ndcX = (finalX * 2.0 / uViewport.z) - 1.0;
+            float ndcY = (finalY * 2.0 / uViewport.w) - 1.0;
+            float nearZ = 24.0;
+            float farZ = 24000.0;
+            float clipZOut = (depth * (farZ + nearZ) - (2.0 * farZ * nearZ)) / (farZ - nearZ);
+            gl_Position = vec4(ndcX * depth, ndcY * depth, clipZOut, depth);
+            vClipZ = rawClipZ;
             vUv = aUv;
         }
     """
@@ -1170,11 +1510,15 @@ object NativeGL3DEngine {
     private const val MASK_FRAG_SHADER = """
         precision mediump float;
         varying float vClipZ;
+        varying float vWorldZ;
         varying vec2 vUv;
+        uniform int uZFilterActive;
+        uniform vec2 uZLimits;
         uniform int uHasTex;
         uniform sampler2D uTexture;
         void main() {
             if (vClipZ < 24.0) discard;
+            if (uZFilterActive == 1 && (vWorldZ < uZLimits.x || vWorldZ > uZLimits.y)) discard;
             if (uHasTex == 1) {
                 if (texture2D(uTexture, fract(vUv)).a * 255.0 <= 5.0) discard;
             }

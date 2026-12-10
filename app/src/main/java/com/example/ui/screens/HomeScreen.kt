@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -122,8 +123,11 @@ fun HomeScreen(
     val uiState by viewModel.uiState.collectAsState()
     val strings = LocalAppStrings.current
     val context = LocalContext.current
+    var showNewProjectSelector by remember { mutableStateOf(false) }
     var showCreateDialog by remember { mutableStateOf(false) }
+    var showMangaCreatorDialog by remember { mutableStateOf(false) }
     var projectToDelete by remember { mutableStateOf<AnimationProject?>(null) }
+    var khqToDelete by remember { mutableStateOf<com.example.engine.KhqSavedProjectEntry?>(null) }
     var showKeyboardShortcutTrigger by remember { mutableStateOf(false) }
     var showShortcutsDialog by remember { mutableStateOf(false) }
     var showTouchGesturesDialog by remember { mutableStateOf(false) }
@@ -139,20 +143,27 @@ fun HomeScreen(
     ) { uri: Uri? ->
         if (uri != null) {
             try {
-                val isKoda2d = uri.toString().endsWith(".koda2d", ignoreCase = true) ||
-                        (context.contentResolver.getType(uri)?.contains("zip") == true)
-                if (isKoda2d) {
+                val uriStr = uri.toString()
+                val isKhq = uriStr.endsWith(".khq", ignoreCase = true)
+                val isKoda2d = uriStr.endsWith(".koda2d", ignoreCase = true) ||
+                    (context.contentResolver.getType(uri)?.contains("zip") == true)
+                if (isKhq) {
+                    viewModel.importKhqFromUri(context, uri)
+                } else if (isKoda2d) {
                     viewModel.importKoda2dFromUri(context, uri)
                     Toast.makeText(context, "Pacote .koda2d importado com sucesso!", Toast.LENGTH_SHORT).show()
                 } else {
-                    // Try JSON
-                    val jsonText = context.contentResolver.openInputStream(uri)?.use { inputStream ->
-                        BufferedReader(InputStreamReader(inputStream)).use { it.readText() }
-                    } ?: ""
-                    if (jsonText.isBlank()) throw IllegalArgumentException("Arquivo vazio")
-                    viewModel.importProjectFromJson(jsonText)
-                    viewModel.saveCurrentProject(context)
-                    Toast.makeText(context, "Projeto importado e salvo!", Toast.LENGTH_SHORT).show()
+                    // Try .khq ZIP first, then JSON / .koda2d
+                    val importedKhq = viewModel.tryImportKhqFromUriSync(context, uri)
+                    if (importedKhq == null) {
+                        val jsonText = context.contentResolver.openInputStream(uri)?.use { inputStream ->
+                            BufferedReader(InputStreamReader(inputStream)).use { it.readText() }
+                        } ?: ""
+                        if (jsonText.isBlank()) throw IllegalArgumentException("Arquivo vazio")
+                        viewModel.importProjectFromJson(jsonText)
+                        viewModel.saveCurrentProject(context)
+                        Toast.makeText(context, "Projeto importado e salvo!", Toast.LENGTH_SHORT).show()
+                    }
                 }
             } catch (e: Exception) {
                 try {
@@ -334,9 +345,9 @@ fun HomeScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Big Create Project Button
+                // Big Create Project Button -> Opens Video vs Manga (.khq) selector modal
                 Button(
-                    onClick = { showCreateDialog = true },
+                    onClick = { showNewProjectSelector = true },
                     modifier = Modifier
                         .weight(1.3f)
                         .height(52.dp)
@@ -633,6 +644,138 @@ fun HomeScreen(
                     }
                 }
             }
+            // Saved Manga / HQ (.khq) quick section
+            if (uiState.savedKhqProjects.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "Mangás & HQs (.khq)",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = OrangeAccent
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    uiState.savedKhqProjects.forEach { khqEntry ->
+                        Surface(
+                            modifier = Modifier
+                                .width(190.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .border(1.dp, OrangeAccent.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                                .clickable { viewModel.openKhqProjectEntry(context, khqEntry) }
+                                .testTag("home_khq_card_${khqEntry.project.id}"),
+                            color = MaterialTheme.colorScheme.surface
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = OrangeAccent.copy(alpha = 0.2f)
+                                    ) {
+                                        Text(
+                                            text = "MANGÁ .KHQ",
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = OrangeAccent,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { khqToDelete = khqEntry },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Delete,
+                                            contentDescription = "Excluir Mangá",
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = khqEntry.project.name,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = "${khqEntry.pageCount} pág(s) • ${khqEntry.project.dpi}DPI • ${khqEntry.formattedSize}",
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            }
+        }
+    }
+
+    if (showNewProjectSelector) {
+        com.example.ui.components.NewProjectSelectorDialog(
+            onSelectVideoAnimation = {
+                showNewProjectSelector = false
+                showCreateDialog = true
+            },
+            onSelectMangaStudio = {
+                showNewProjectSelector = false
+                showMangaCreatorDialog = true
+            },
+            onDismiss = { showNewProjectSelector = false }
+        )
+    }
+
+    if (showMangaCreatorDialog) {
+        com.example.ui.components.MangaCreatorDialog(
+            savedCustomPresets = uiState.mangaCustomPresets,
+            onSavePreset = { preset -> viewModel.saveCustomMangaPreset(context, preset) },
+            onDeletePreset = { presetId -> viewModel.deleteCustomMangaPreset(context, presetId) },
+            onCreateProject = { mangaProject ->
+                viewModel.createAndOpenMangaProject(context, mangaProject)
+                showMangaCreatorDialog = false
+            },
+            onDismiss = { showMangaCreatorDialog = false }
+        )
+    }
+
+    if (khqToDelete != null) {
+        val target = khqToDelete!!
+        Dialog(onDismissRequest = { khqToDelete = null }) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth().padding(16.dp)
+            ) {
+                Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Excluir Mangá (.khq)?", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Text("Deseja excluir '${target.project.name}' permanentemente?", fontSize = 12.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { khqToDelete = null }, modifier = Modifier.weight(1f)) {
+                            Text("Cancelar")
+                        }
+                        Button(
+                            onClick = {
+                                viewModel.deleteKhqProject(context, target.project.id)
+                                khqToDelete = null
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Excluir")
+                        }
+                    }
+                }
             }
         }
     }

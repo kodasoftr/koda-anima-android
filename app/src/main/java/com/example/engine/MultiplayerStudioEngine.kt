@@ -392,6 +392,9 @@ class MultiplayerStudioEngine(
         bakedTextureBase64: String?
     ) -> Unit)? = null
     var onScene3DAssetReceived: ((senderId: String, objectId: String, fileName: String, assetBytesBase64: String) -> Unit)? = null
+    var onKhqDeltaReceived: ((com.example.model.CoopKhqDelta) -> Unit)? = null
+
+    val coopStateCoordinator = CoopStateCoordinator()
 
     @Volatile
     var adaptiveLanTickHz: Int = 60
@@ -441,6 +444,7 @@ class MultiplayerStudioEngine(
         onCamera3DSyncReceived = null
         onObject3DTexSyncReceived = null
         onScene3DAssetReceived = null
+        onKhqDeltaReceived = null
     }
 
     private data class PendingClient(
@@ -508,7 +512,9 @@ class MultiplayerStudioEngine(
         val frameIndex: Int,
         val layerIndex: Int,
         val stroke: DrawingStroke?,
-        val isLocalLayer: Boolean
+        val isLocalLayer: Boolean,
+        val opSeq: Long = 0L,
+        val pageId: String = ""
     )
 
     private val committedStrokeIds = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
@@ -1928,16 +1934,40 @@ class MultiplayerStudioEngine(
                         val frameIndex = packet.getInt("frameIndex")
                         val layerIndex = packet.getInt("layerIndex")
                         val isLocalLayer = packet.optBoolean("isLocalLayer", false)
+                        val opSeq = packet.optLong("opSeq", System.nanoTime())
+                        val pageId = packet.optString("pageId", "frame_$frameIndex")
                         val stroke = parseStrokeFromJson(packet.getJSONObject("stroke"))
+                        val peerId = stroke.authorId.ifBlank { connId }
                         committedStrokeIds.add(stroke.id)
                         if (committedStrokeIds.size > 4096) committedStrokeIds.clear()
                         if (stroke.authorId.isNotBlank()) {
                             pendingIncomingLiveStrokes.remove(stroke.authorId)
                         }
-                        withContext(Dispatchers.Main) {
-                            onStrokeReceived?.invoke(frameIndex, layerIndex, stroke, isLocalLayer)
+                        val newlyPromoted = coopStateCoordinator.promoteOnStrokeEnd(
+                            com.example.model.ConfirmedStrokeOp(
+                                pageId = pageId,
+                                peerId = peerId,
+                                opSeq = opSeq,
+                                layerIndex = layerIndex,
+                                isLocalLayer = isLocalLayer,
+                                stroke = stroke
+                            )
+                        )
+                        if (newlyPromoted) {
+                            withContext(Dispatchers.Main) {
+                                onStrokeReceived?.invoke(frameIndex, layerIndex, stroke, isLocalLayer)
+                            }
                         }
                         broadcastToOtherPeers(connId, line, "STROKE")
+                    }
+                    "KHQ_DELTA" -> {
+                        val delta = parseKhqDelta(packet)
+                        if (delta != null && coopStateCoordinator.recordKhqDelta(delta)) {
+                            withContext(Dispatchers.Main) {
+                                onKhqDeltaReceived?.invoke(delta)
+                            }
+                            broadcastToOtherPeers(connId, line, "KHQ_DELTA")
+                        }
                     }
                     "CLEAR_FRAME" -> {
                         val frameIndex = packet.getInt("frameIndex")
@@ -2019,22 +2049,41 @@ class MultiplayerStudioEngine(
                         val layerIndex = packet.optInt("layerIndex", 0)
                         val isLocalLayer = packet.optBoolean("isLocalLayer", false)
                         val seq = packet.optLong("seq", 0L)
+                        val pageId = packet.optString("pageId", "frame_$frameIndex")
                         val strokeObj = packet.optJSONObject("stroke")
                         val stroke = strokeObj?.let { parseStrokeFromJson(it) }
                         if (peerId.isNotBlank()) {
                             val prevSeq = lastPeerPreviewSeq[peerId] ?: 0L
                             val isOutOfOrder = seq > 0L && seq < prevSeq
-                            val isAlreadyCommitted = stroke != null && stroke.id in committedStrokeIds
+                            val isAlreadyCommitted = stroke != null &&
+                                (stroke.id in committedStrokeIds || coopStateCoordinator.isStrokeConfirmed(stroke.id))
                             if (!isOutOfOrder && !isAlreadyCommitted) {
                                 if (seq > 0L) lastPeerPreviewSeq[peerId] = seq
                                 val smoothedStroke = smoothRemotePreviewStrokeIfNeeded(peerId, seq, stroke)
+                                if (smoothedStroke != null) {
+                                    coopStateCoordinator.upsertInFlightLiveStroke(
+                                        RemoteLiveStroke(
+                                            peerId = peerId,
+                                            frameIndex = frameIndex,
+                                            layerIndex = layerIndex,
+                                            stroke = smoothedStroke,
+                                            isLocalLayer = isLocalLayer,
+                                            opSeq = seq,
+                                            pageId = pageId
+                                        )
+                                    )
+                                } else {
+                                    coopStateCoordinator.clearPeerInFlight(peerId)
+                                }
                                 ensureIncomingCoalescerStarted()
                                 pendingIncomingLiveStrokes[peerId] = IncomingLiveStroke(
                                     peerId = peerId,
                                     frameIndex = frameIndex,
                                     layerIndex = layerIndex,
                                     stroke = smoothedStroke,
-                                    isLocalLayer = isLocalLayer
+                                    isLocalLayer = isLocalLayer,
+                                    opSeq = seq,
+                                    pageId = pageId
                                 )
                                 incomingCoalesceSignal.trySend(Unit)
                             }
@@ -2476,6 +2525,41 @@ class MultiplayerStudioEngine(
                     isHost = true
                 )
 
+                val rebuiltConfirmed = mutableListOf<com.example.model.ConfirmedStrokeOp>()
+                var seqCounter = 1L
+                project.frames.forEachIndexed { fIdx, frame ->
+                    val pageKey = "frame_$fIdx"
+                    frame.layers.forEachIndexed { lIdx, layer ->
+                        layer.strokes.forEach { st ->
+                            rebuiltConfirmed.add(
+                                com.example.model.ConfirmedStrokeOp(
+                                    pageId = pageKey,
+                                    peerId = st.authorId.ifBlank { "host" },
+                                    opSeq = seqCounter++,
+                                    layerIndex = lIdx,
+                                    isLocalLayer = false,
+                                    stroke = st
+                                )
+                            )
+                        }
+                    }
+                    frame.localLayers.forEachIndexed { lIdx, layer ->
+                        layer.strokes.forEach { st ->
+                            rebuiltConfirmed.add(
+                                com.example.model.ConfirmedStrokeOp(
+                                    pageId = pageKey,
+                                    peerId = st.authorId.ifBlank { "host" },
+                                    opSeq = seqCounter++,
+                                    layerIndex = lIdx,
+                                    isLocalLayer = true,
+                                    stroke = st
+                                )
+                            )
+                        }
+                    }
+                }
+                coopStateCoordinator.atomicReconnectSwap(rebuiltConfirmed)
+
                 withContext(Dispatchers.Main) {
                     onFriendConnected?.invoke(hostFriend)
                     onConnectedPeersUpdated?.invoke(listOf(hostFriend))
@@ -2580,14 +2664,37 @@ class MultiplayerStudioEngine(
                 val frameIndex = packet.getInt("frameIndex")
                 val layerIndex = packet.getInt("layerIndex")
                 val isLocalLayer = packet.optBoolean("isLocalLayer", false)
+                val opSeq = packet.optLong("opSeq", System.nanoTime())
+                val pageId = packet.optString("pageId", "frame_$frameIndex")
                 val stroke = parseStrokeFromJson(packet.getJSONObject("stroke"))
+                val peerId = stroke.authorId.ifBlank { "remote" }
                 committedStrokeIds.add(stroke.id)
                 if (committedStrokeIds.size > 4096) committedStrokeIds.clear()
                 if (stroke.authorId.isNotBlank()) {
                     pendingIncomingLiveStrokes.remove(stroke.authorId)
                 }
-                withContext(Dispatchers.Main) {
-                    onStrokeReceived?.invoke(frameIndex, layerIndex, stroke, isLocalLayer)
+                val newlyPromoted = coopStateCoordinator.promoteOnStrokeEnd(
+                    com.example.model.ConfirmedStrokeOp(
+                        pageId = pageId,
+                        peerId = peerId,
+                        opSeq = opSeq,
+                        layerIndex = layerIndex,
+                        isLocalLayer = isLocalLayer,
+                        stroke = stroke
+                    )
+                )
+                if (newlyPromoted) {
+                    withContext(Dispatchers.Main) {
+                        onStrokeReceived?.invoke(frameIndex, layerIndex, stroke, isLocalLayer)
+                    }
+                }
+            }
+            "KHQ_DELTA" -> {
+                val delta = parseKhqDelta(packet)
+                if (delta != null && coopStateCoordinator.recordKhqDelta(delta)) {
+                    withContext(Dispatchers.Main) {
+                        onKhqDeltaReceived?.invoke(delta)
+                    }
                 }
             }
             "CLEAR_FRAME" -> {
@@ -2663,22 +2770,41 @@ class MultiplayerStudioEngine(
                 val layerIndex = packet.optInt("layerIndex", 0)
                 val isLocalLayer = packet.optBoolean("isLocalLayer", false)
                 val seq = packet.optLong("seq", 0L)
+                val pageId = packet.optString("pageId", "frame_$frameIndex")
                 val strokeObj = packet.optJSONObject("stroke")
                 val stroke = strokeObj?.let { parseStrokeFromJson(it) }
                 if (peerId.isNotBlank()) {
                     val prevSeq = lastPeerPreviewSeq[peerId] ?: 0L
                     val isOutOfOrder = seq > 0L && seq < prevSeq
-                    val isAlreadyCommitted = stroke != null && stroke.id in committedStrokeIds
+                    val isAlreadyCommitted = stroke != null &&
+                        (stroke.id in committedStrokeIds || coopStateCoordinator.isStrokeConfirmed(stroke.id))
                     if (!isOutOfOrder && !isAlreadyCommitted) {
                         if (seq > 0L) lastPeerPreviewSeq[peerId] = seq
                         val smoothedStroke = smoothRemotePreviewStrokeIfNeeded(peerId, seq, stroke)
+                        if (smoothedStroke != null) {
+                            coopStateCoordinator.upsertInFlightLiveStroke(
+                                RemoteLiveStroke(
+                                    peerId = peerId,
+                                    frameIndex = frameIndex,
+                                    layerIndex = layerIndex,
+                                    stroke = smoothedStroke,
+                                    isLocalLayer = isLocalLayer,
+                                    opSeq = seq,
+                                    pageId = pageId
+                                )
+                            )
+                        } else {
+                            coopStateCoordinator.clearPeerInFlight(peerId)
+                        }
                         ensureIncomingCoalescerStarted()
                         pendingIncomingLiveStrokes[peerId] = IncomingLiveStroke(
                             peerId = peerId,
                             frameIndex = frameIndex,
                             layerIndex = layerIndex,
                             stroke = smoothedStroke,
-                            isLocalLayer = isLocalLayer
+                            isLocalLayer = isLocalLayer,
+                            opSeq = seq,
+                            pageId = pageId
                         )
                         incomingCoalesceSignal.trySend(Unit)
                     }
@@ -2869,15 +2995,69 @@ class MultiplayerStudioEngine(
         }
     }
 
-    fun sendStroke(frameIndex: Int, layerIndex: Int, stroke: DrawingStroke, isLocalLayer: Boolean = false) {
+    fun sendStroke(
+        frameIndex: Int,
+        layerIndex: Int,
+        stroke: DrawingStroke,
+        isLocalLayer: Boolean = false,
+        pageId: String = "frame_$frameIndex"
+    ) {
+        val opSeq = coopStateCoordinator.nextLocalOpSeq()
+        coopStateCoordinator.promoteOnStrokeEnd(
+            com.example.model.ConfirmedStrokeOp(
+                pageId = pageId,
+                peerId = stroke.authorId.ifBlank { localUser.id },
+                opSeq = opSeq,
+                layerIndex = layerIndex,
+                isLocalLayer = isLocalLayer,
+                stroke = stroke
+            )
+        )
         val packet = JSONObject().apply {
             put("type", "STROKE")
             put("frameIndex", frameIndex)
             put("layerIndex", layerIndex)
+            put("pageId", pageId)
+            put("opSeq", opSeq)
             if (isLocalLayer) put("isLocalLayer", true)
             put("stroke", strokeToJson(stroke))
         }.toString()
         broadcastSessionPacket(packet, "STROKE")
+    }
+
+    fun sendKhqDelta(delta: com.example.model.CoopKhqDelta) {
+        if (clientWriter == null && hostClientWriters.isEmpty()) return
+        val opSeq = if (delta.opSeq > 0L) delta.opSeq else coopStateCoordinator.nextLocalOpSeq()
+        val withSeq = delta.copy(opSeq = opSeq)
+        coopStateCoordinator.recordKhqDelta(withSeq)
+        val packet = JSONObject().apply {
+            put("type", "KHQ_DELTA")
+            put("pageId", withSeq.pageId)
+            put("peerId", withSeq.peerId)
+            put("opSeq", withSeq.opSeq)
+            put("opType", withSeq.opType.name)
+            put("payloadJson", withSeq.payloadJson)
+        }.toString()
+        broadcastSessionPacket(packet, "KHQ_DELTA")
+    }
+
+    private fun parseKhqDelta(packet: JSONObject): com.example.model.CoopKhqDelta? {
+        val pageId = packet.optString("pageId", "")
+        val peerId = packet.optString("peerId", "")
+        val opSeq = packet.optLong("opSeq", 0L)
+        val opTypeName = packet.optString("opType", "")
+        val payload = packet.optString("payloadJson", "")
+        if (pageId.isBlank() || peerId.isBlank() || opTypeName.isBlank()) return null
+        val opType = runCatching {
+            com.example.model.CoopKhqOpType.valueOf(opTypeName)
+        }.getOrNull() ?: return null
+        return com.example.model.CoopKhqDelta(
+            pageId = pageId,
+            peerId = peerId,
+            opSeq = opSeq,
+            opType = opType,
+            payloadJson = payload
+        )
     }
 
     fun sendClearFrame(frameIndex: Int) {

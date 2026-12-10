@@ -50,6 +50,10 @@ object PreferencesStorageManager {
     private const val KEY_APP_LANGUAGE = "pref_app_language"
     private const val KEY_VIDEO_BACKEND = "pref_video_backend"
     private const val KEY_ALLOW_CPP_FALLBACK = "pref_allow_cpp_fallback"
+    private const val KEY_RENDER_BACKEND = "pref_render_backend"
+    private const val KEY_SELECTED_X86_ADAPTER = "pref_selected_x86_gpu_adapter"
+    private const val KEY_ENABLE_16PX_MP4_ALIGN = "pref_enable_16px_mp4_align"
+    private const val KEY_CUSTOM_MANGA_PRESETS_JSON = "pref_custom_manga_presets_json"
 
     // Tablet Keys
     private const val KEY_TAB_CURVE = "pref_tab_curve"
@@ -183,7 +187,12 @@ object PreferencesStorageManager {
             savedCameraTemplates = decodeCameraTemplates(sp.getString(KEY_CAMERA_TEMPLATES_JSON, null)),
             universalExportTreeUri = sp.getString(KEY_UNIVERSAL_EXPORT_TREE_URI, "") ?: "",
             videoBackend = VideoBackend.fromId(sp.getString(KEY_VIDEO_BACKEND, VideoBackend.ANDROID_MEDIACODEC.id)),
-            allowCppFallback = sp.getBoolean(KEY_ALLOW_CPP_FALLBACK, true)
+            allowCppFallback = sp.getBoolean(KEY_ALLOW_CPP_FALLBACK, true),
+            renderBackend = com.example.model.RenderBackend.fromId(
+                sp.getString(KEY_RENDER_BACKEND, com.example.model.RenderBackend.GPU_NATIVE.id)
+            ),
+            selectedX86GpuAdapter = sp.getString(KEY_SELECTED_X86_ADAPTER, "AUTO") ?: "AUTO",
+            enable16pxMp4Alignment = sp.getBoolean(KEY_ENABLE_16PX_MP4_ALIGN, false)
         )
     }
 
@@ -476,6 +485,9 @@ object PreferencesStorageManager {
             .putString(KEY_APP_LANGUAGE, preferences.appLanguage)
             .putString(KEY_VIDEO_BACKEND, preferences.videoBackend.id)
             .putBoolean(KEY_ALLOW_CPP_FALLBACK, preferences.allowCppFallback)
+            .putString(KEY_RENDER_BACKEND, preferences.renderBackend.id)
+            .putString(KEY_SELECTED_X86_ADAPTER, preferences.selectedX86GpuAdapter)
+            .putBoolean(KEY_ENABLE_16PX_MP4_ALIGN, preferences.enable16pxMp4Alignment)
             .apply()
     }
 
@@ -711,5 +723,27 @@ object PreferencesStorageManager {
             presets.take(com.example.model.BobCustomPreset.MAX_PRESETS).forEach { arr.put(it.toJson()) }
             sp.edit().putString(KEY_BOB_PRESETS_JSON, arr.toString()).apply()
         } catch (_: Exception) {}
+    }
+
+    fun loadCustomMangaPresets(context: Context): List<com.example.model.MangaPreset> {
+        val sp = getPrefs(context)
+        return MangaPresetStorageHelper.decodePresetsJson(sp.getString(KEY_CUSTOM_MANGA_PRESETS_JSON, null))
+    }
+
+    fun saveCustomMangaPreset(context: Context, preset: com.example.model.MangaPreset): List<com.example.model.MangaPreset> {
+        val existing = loadCustomMangaPresets(context).filterNot { it.id == preset.id }
+        val updated = existing + preset.copy(isBuiltIn = false)
+        getPrefs(context).edit()
+            .putString(KEY_CUSTOM_MANGA_PRESETS_JSON, MangaPresetStorageHelper.encodePresetsJson(updated))
+            .apply()
+        return updated
+    }
+
+    fun deleteCustomMangaPreset(context: Context, presetId: String): List<com.example.model.MangaPreset> {
+        val updated = loadCustomMangaPresets(context).filterNot { it.id == presetId }
+        getPrefs(context).edit()
+            .putString(KEY_CUSTOM_MANGA_PRESETS_JSON, MangaPresetStorageHelper.encodePresetsJson(updated))
+            .apply()
+        return updated
     }
 }

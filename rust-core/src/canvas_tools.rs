@@ -24,25 +24,111 @@ pub fn is_flood_fill_cancelled() -> bool {
 }
 
 #[inline]
-fn channel_diff_ok(a: u32, b: u32, tol: i32) -> bool {
-    let aa = ((a >> 24) & 0xFF) as i32;
-    let ar = ((a >> 16) & 0xFF) as i32;
-    let ag = ((a >> 8) & 0xFF) as i32;
-    let ab = (a & 0xFF) as i32;
-    let ba = ((b >> 24) & 0xFF) as i32;
-    let br = ((b >> 16) & 0xFF) as i32;
-    let bg = ((b >> 8) & 0xFF) as i32;
-    let bb = (b & 0xFF) as i32;
+pub fn unpremultiply_argb_to_canonical_rgba8(argb: u32) -> [u8; 4] {
+    let a = ((argb >> 24) & 0xFF) as u32;
+    if a == 0 {
+        return [0, 0, 0, 0];
+    }
+    let pr = ((argb >> 16) & 0xFF) as u32;
+    let pg = ((argb >> 8) & 0xFF) as u32;
+    let pb = (argb & 0xFF) as u32;
+    if a == 255 {
+        return [pr as u8, pg as u8, pb as u8, 255];
+    }
+    // Recover straight unpremultiplied sRGB channels cleanly when GPU/driver premultiplied pixels arrive
+    let r = ((pr.saturating_mul(255) + (a >> 1)) / a).min(255) as u8;
+    let g = ((pg.saturating_mul(255) + (a >> 1)) / a).min(255) as u8;
+    let b = ((pb.saturating_mul(255) + (a >> 1)) / a).min(255) as u8;
+    [r, g, b, a as u8]
+}
+
+#[inline]
+pub fn argb_to_canonical_rgba8(argb: u32) -> [u8; 4] {
+    let a = ((argb >> 24) & 0xFF) as u8;
+    let r = ((argb >> 16) & 0xFF) as u8;
+    let g = ((argb >> 8) & 0xFF) as u8;
+    let b = (argb & 0xFF) as u8;
+    [r, g, b, a]
+}
+
+#[inline]
+fn canonical_rgba8_diff_ok(pa: [u8; 4], pb: [u8; 4], tol: i32) -> bool {
+    let aa = pa[3] as i32;
+    let ba = pb[3] as i32;
     if aa <= 12 && ba <= 12 {
         return true;
     }
     if (aa - ba).abs() > tol + 32 {
         return false;
     }
-    let dr = (ar - br).abs();
-    let dg = (ag - bg).abs();
-    let db = (ab - bb).abs();
+    let dr = (pa[0] as i32 - pb[0] as i32).abs();
+    let dg = (pa[1] as i32 - pb[1] as i32).abs();
+    let db = (pa[2] as i32 - pb[2] as i32).abs();
     dr.max(dg).max(db) <= tol
+}
+
+#[inline]
+fn channel_diff_ok(a: u32, b: u32, tol: i32) -> bool {
+    canonical_rgba8_diff_ok(argb_to_canonical_rgba8(a), argb_to_canonical_rgba8(b), tol)
+}
+
+/// Canonical RGBA8 flood fill (Mali-G52 / Adreno driver-independent, unpremultiplied-safe).
+/// Returns filled ARGB pixel buffer with `(min_x, min_y, max_x, max_y)`.
+#[allow(clippy::too_many_arguments)]
+pub fn flood_fill_canonical_rgba8(
+    target_argb: &mut [u32],
+    width: usize,
+    height: usize,
+    seed_x: i32,
+    seed_y: i32,
+    fill_argb: u32,
+    tolerance: i32,
+    is_premultiplied_input: bool,
+) -> Result<(usize, usize, usize, usize), CanvasToolsError> {
+    if width == 0 || height == 0 {
+        return Err(CanvasToolsError::InvalidDimensions);
+    }
+    let Some(total) = width.checked_mul(height) else {
+        return Err(CanvasToolsError::InvalidDimensions);
+    };
+    if target_argb.len() < total {
+        return Err(CanvasToolsError::InvalidDimensions);
+    }
+    if seed_x < 0 || seed_y < 0 || seed_x as usize >= width || seed_y as usize >= height {
+        return Err(CanvasToolsError::OutOfCanvasBounds);
+    }
+
+    let mut mask = Vec::new();
+    let mut normalized = Vec::with_capacity(total);
+    for &px in target_argb.iter().take(total) {
+        let [r, g, b, a] = if is_premultiplied_input {
+            unpremultiply_argb_to_canonical_rgba8(px)
+        } else {
+            argb_to_canonical_rgba8(px)
+        };
+        normalized.push(((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32));
+    }
+
+    let bounds = flood_fill_bounded(
+        &normalized,
+        width,
+        height,
+        seed_x,
+        seed_y,
+        tolerance,
+        0,
+        0,
+        &mut mask,
+    )?;
+
+    for (idx, &m) in mask.iter().enumerate().take(total) {
+        if m != 0 {
+            if let Some(slot) = target_argb.get_mut(idx) {
+                *slot = fill_argb;
+            }
+        }
+    }
+    Ok(bounds)
 }
 
 /// Strictly canvas-bounded, undo-cancellable scanline flood fill + clamped morphological gap/expand pass.

@@ -87,21 +87,22 @@ object ResolutionResolver {
             }
         }
 
-        // Video codecs (YUV420) require even width & height: NEVER crop pixels with (w and 1.inv());
-        // explicitly pad 1px edge-extended border when odd and surface a transparent notice.
+        // Video codecs (YUV420 / H.264 macroblocks) require even (or optional 16px aligned) width & height:
+        // NEVER crop pixels with (w and 1.inv()); explicitly pad edge-extended border upward.
         val encW: Int
         val encH: Int
         val padRight: Int
         val padBottom: Int
         val padded: Boolean
 
-        if (container.isVideo && ((outW and 1) != 0 || (outH and 1) != 0)) {
-            encW = (outW + 1) and 1.inv()
-            encH = (outH + 1) and 1.inv()
+        val requiredMultiple = if (container.isVideo && settings.align16pxForMp4) 16 else if (container.isVideo) 2 else 1
+        if (requiredMultiple > 1 && ((outW % requiredMultiple) != 0 || (outH % requiredMultiple) != 0)) {
+            encW = ((outW + requiredMultiple - 1) / requiredMultiple) * requiredMultiple
+            encH = ((outH + requiredMultiple - 1) / requiredMultiple) * requiredMultiple
             padRight = encW - outW
             padBottom = encH - outH
             padded = true
-            val padNote = "Dimensão ímpar (${outW}x${outH}) ajustada com padding explícito de borda (+${padRight}x+${padBottom}px) para YUV420 sem corte."
+            val padNote = "Dimensão (${outW}x${outH}) alinhada para múltiplo de ${requiredMultiple}px (+${padRight}x+${padBottom}px) sem corte."
             warning = if (warning.isNullOrBlank()) padNote else "$warning $padNote"
         } else {
             encW = outW
@@ -127,4 +128,22 @@ object ResolutionResolver {
             warningMessage = warning
         )
     }
+
+    fun resolveWith16pxAlignment(
+        canvasWidth: Int,
+        canvasHeight: Int,
+        cameraEnabled: Boolean,
+        cameraWidth: Int,
+        cameraHeight: Int,
+        settings: ExportSettings,
+        container: ExportContainer = settings.container
+    ): ResolvedExportDimensions = resolveRaw(
+        canvasWidth = canvasWidth,
+        canvasHeight = canvasHeight,
+        cameraEnabled = cameraEnabled,
+        cameraWidth = cameraWidth,
+        cameraHeight = cameraHeight,
+        settings = settings.copy(align16pxForMp4 = true),
+        container = container
+    )
 }

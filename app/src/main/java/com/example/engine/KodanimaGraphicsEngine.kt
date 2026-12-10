@@ -100,6 +100,99 @@ object KodanimaGraphicsEngine {
     )
 
     private val backdropBitmapCache = object : LruCache<BackdropCacheKey, Bitmap>(4) {}
+    private val goiabaStampCache = object : LruCache<String, Bitmap>(56) {}
+    internal const val MAX_CUSTOM_BRUSH_DABS_PER_FRAME = 96
+
+    /**
+     * Quantized cached Goiaba 2-layer bitmap eliminating per-dab offscreen saveLayer allocations.
+     */
+    private fun resolveGoiabaStampBitmap(
+        primaryRgb: Int,
+        secRgb: Int,
+        biteNorm: Float,
+        radiusBucketPx: Int
+    ): Bitmap {
+        val qRadius = radiusBucketPx.coerceIn(12, 96)
+        val qBite = (biteNorm * 20f).roundToInt().coerceIn(3, 16)
+        val key = "$primaryRgb:$secRgb:$qBite:$qRadius"
+        goiabaStampCache.get(key)?.takeIf { !it.isRecycled }?.let { return it }
+
+        val size = qRadius * 2 + 4
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val cx = size * 0.5f
+        val cy = size * 0.5f
+        val fillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.FILL
+        }
+        val cutPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.FILL
+            color = 0xFF000000.toInt()
+            xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR)
+        }
+
+        // Layer Bottom (smaller bite, secondary color) rendered into clean offscreen stamp once per quantized key
+        val botBmp = KodanimaBitmapPool.acquire(size, size, Bitmap.Config.ARGB_8888, 0)
+        val topBmp = KodanimaBitmapPool.acquire(size, size, Bitmap.Config.ARGB_8888, 0)
+        try {
+            val botCanvas = Canvas(botBmp)
+            val botR = qRadius * 1.0f
+            fillPaint.color = 0xEB000000.toInt() or secRgb
+            botCanvas.drawCircle(cx, cy, botR, fillPaint)
+            botCanvas.drawCircle(cx - botR * 0.62f, cy + botR * 0.35f, botR * biteNorm * 0.56f, cutPaint)
+            c.drawBitmap(botBmp, 0f, 0f, null)
+
+            val topCanvas = Canvas(topBmp)
+            val topR = qRadius * 0.87f
+            fillPaint.color = 0xFF000000.toInt() or primaryRgb
+            topCanvas.drawCircle(cx, cy, topR, fillPaint)
+            topCanvas.drawCircle(cx + topR * 0.54f, cy - topR * 0.28f, topR * biteNorm * 0.92f, cutPaint)
+            c.drawBitmap(topBmp, 0f, 0f, null)
+        } finally {
+            KodanimaBitmapPool.release(botBmp)
+            KodanimaBitmapPool.release(topBmp)
+        }
+        goiabaStampCache.put(key, bmp)
+        return bmp
+    }
+
+    /**
+     * Bounded <= 32x32 local readback color sampler for smooth pigment mixing/smudge.
+     */
+    fun sampleLocalMixRgb(
+        bitmap: Bitmap?,
+        cx: Float,
+        cy: Float,
+        radiusPx: Float = 10f
+    ): Int? {
+        if (bitmap == null || bitmap.isRecycled) return null
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) return null
+        val half = radiusPx.roundToInt().coerceIn(1, 15) // strictly <= 31x31 (<= 32x32)
+        val x0 = (cx.roundToInt() - half).coerceIn(0, w - 1)
+        val y0 = (cy.roundToInt() - half).coerceIn(0, h - 1)
+        val rw = ((cx.roundToInt() + half).coerceIn(x0, w - 1) - x0 + 1).coerceIn(1, 32)
+        val rh = ((cy.roundToInt() + half).coerceIn(y0, h - 1) - y0 + 1).coerceIn(1, 32)
+        val region = IntArray(rw * rh)
+        bitmap.getPixels(region, 0, rw, x0, y0, rw, rh)
+        var sumA = 0L; var sumR = 0L; var sumG = 0L; var sumB = 0L; var cnt = 0L
+        for (c in region) {
+            val a = (c ushr 24) and 0xFF
+            if (a > 8) {
+                sumA += a
+                sumR += ((c ushr 16) and 0xFF).toLong() * a
+                sumG += ((c ushr 8) and 0xFF).toLong() * a
+                sumB += (c and 0xFF).toLong() * a
+                cnt++
+            }
+        }
+        if (cnt == 0L || sumA == 0L) return null
+        val r = (sumR / sumA).toInt().coerceIn(0, 255)
+        val g = (sumG / sumA).toInt().coerceIn(0, 255)
+        val b = (sumB / sumA).toInt().coerceIn(0, 255)
+        return (r shl 16) or (g shl 8) or b
+    }
 
     fun registerBucketTextureBitmap(uriString: String, bitmap: Bitmap) {
         if (uriString.isBlank() || bitmap.isRecycled) return
@@ -2673,53 +2766,21 @@ object KodanimaGraphicsEngine {
                     }
                 }
                 "goiaba" -> {
-                    // 2 simultaneous round layers: bottom = smaller bite + secondary color, top = larger bite + primary color
                     val biteNorm = params.biteSize.coerceIn(0.18f, 0.78f)
+                    val radiusBucket = ((halfR * 1.1f).roundToInt() / 8 * 8).coerceIn(16, 96)
+                    val stampBmp = resolveGoiabaStampBitmap(primaryRgb, secRgb, biteNorm, radiusBucket)
+                    val drawR = halfR * 1.10f
                     canvas.save()
                     canvas.translate(cx, cy)
                     canvas.rotate(segDirDeg + params.angleDeg)
                     try {
-                        // Layer Bottom (smaller bite, secondary color)
-                        val botR = halfR * 1.08f
-                        val botSave = canvas.saveLayer(-botR * 1.2f, -botR * 1.2f, botR * 1.2f, botR * 1.2f, null)
-                        try {
-                            val botPaint = scratch.fillPaint.apply {
-                                color = ((effectiveOrigAlpha * 0.92f).toInt().coerceIn(8, 255) shl 24) or secRgb
-                                colorFilter = colorFilterOverride
-                                xfermode = null
-                            }
-                            canvas.drawCircle(0f, 0f, botR, botPaint)
-                            val cutPaint = scratch.fillPaint.apply {
-                                color = 0xFF000000.toInt()
-                                colorFilter = null
-                                xfermode = CLEAR_XFERMODE
-                            }
-                            canvas.drawCircle(-botR * 0.62f, botR * 0.35f, botR * biteNorm * 0.56f, cutPaint)
-                            cutPaint.xfermode = null
-                        } finally {
-                            canvas.restoreToCount(botSave)
-                        }
-
-                        // Layer Top (larger bite, primary color)
-                        val topR = halfR * 0.94f
-                        val topSave = canvas.saveLayer(-topR * 1.2f, -topR * 1.2f, topR * 1.2f, topR * 1.2f, null)
-                        try {
-                            val topPaint = scratch.fillPaint.apply {
-                                color = (effectiveOrigAlpha shl 24) or primaryRgb
-                                colorFilter = colorFilterOverride
-                                xfermode = null
-                            }
-                            canvas.drawCircle(0f, 0f, topR, topPaint)
-                            val cutPaint = scratch.fillPaint.apply {
-                                color = 0xFF000000.toInt()
-                                colorFilter = null
-                                xfermode = CLEAR_XFERMODE
-                            }
-                            canvas.drawCircle(topR * 0.54f, -topR * 0.28f, topR * biteNorm * 0.92f, cutPaint)
-                            cutPaint.xfermode = null
-                        } finally {
-                            canvas.restoreToCount(topSave)
-                        }
+                        val stampPaint = scratch.layerAlphaPaint
+                        stampPaint.alpha = effectiveOrigAlpha
+                        stampPaint.colorFilter = colorFilterOverride
+                        stampPaint.xfermode = null
+                        scratch.rectF.set(-drawR, -drawR, drawR, drawR)
+                        canvas.drawBitmap(stampBmp, null, scratch.rectF, stampPaint)
+                        stampPaint.colorFilter = null
                     } finally {
                         canvas.restore()
                     }
@@ -3048,10 +3109,17 @@ object KodanimaGraphicsEngine {
             totalLen += hypot2(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y)
         }
         val safeTotal = max(0.01f, totalLen)
-        var accum = minStep
+        // Resample along arc length with per-frame dab cap to guarantee zero lag on rapid "goiaba"/"troinha" strokes
+        val effectiveStep = if (safeTotal > minStep * MAX_CUSTOM_BRUSH_DABS_PER_FRAME) {
+            safeTotal / MAX_CUSTOM_BRUSH_DABS_PER_FRAME.toFloat()
+        } else {
+            minStep
+        }
+        var accum = effectiveStep
         var dabIdx = 0
         var distSoFar = 0f
         for (i in 1 until points.size) {
+            if (dabIdx >= MAX_CUSTOM_BRUSH_DABS_PER_FRAME) break
             val p0 = points[i - 1]
             val p1 = points[i]
             val dx = p1.x - p0.x
@@ -3062,8 +3130,8 @@ object KodanimaGraphicsEngine {
             val velNorm = (segLen / max(1f, baseWidth * 1.4f)).coerceIn(0f, 1f)
             val invSeg = 1f / segLen
             var walked = 0f
-            while (walked < segLen) {
-                val needed = minStep - accum
+            while (walked < segLen && dabIdx < MAX_CUSTOM_BRUSH_DABS_PER_FRAME) {
+                val needed = effectiveStep - accum
                 if (walked + needed <= segLen) {
                     walked += needed
                     val t = (walked * invSeg).coerceIn(0f, 1f)
@@ -4148,6 +4216,11 @@ object KodanimaGraphicsEngine {
     /**
      * 4-way flood fill using zero-boxing PrimitiveIntQueue.
      */
+    /**
+     * Canonical RGBA8 flood fill using Rust (`canvas_tools::flood_fill_canonical_rgba8`) with
+     * Kotlin scanline fallback. Works purely in memory with unpremultiplied/sRGB-consistent delta
+     * (never reads fragile EGL/GLES framebuffers on Mali-G52 / Galaxy A06).
+     */
     fun floodFill(
         bitmap: Bitmap,
         startX: Int,
@@ -4159,67 +4232,52 @@ object KodanimaGraphicsEngine {
         val height = bitmap.height
         if (startX !in 0 until width || startY !in 0 until height) return false
 
-        val targetColor = bitmap.getPixel(startX, startY)
-        if (colorMatch(targetColor, fillColor, 0)) return false
-
         val pixels = IntArray(width * height)
         bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+        val isPremul = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) bitmap.isPremultiplied else false
 
-        val queue = PrimitiveIntQueue(4096)
-        val visited = BooleanArray(width * height)
-
-        val startIdx = startY * width + startX
-        visited[startIdx] = true
-        queue.add(startX or (startY shl 16))
-
-        while (!queue.isEmpty) {
-            val packed = queue.removeFirst()
-            val x = packed and 0xFFFF
-            val y = packed ushr 16
-            val index = y * width + x
-
-            if (colorMatch(pixels[index], targetColor, tolerance)) {
-                pixels[index] = fillColor
-
-                if (x > 0) {
-                    val n = index - 1
-                    if (!visited[n]) { visited[n] = true; queue.add((x - 1) or (y shl 16)) }
-                }
-                if (x < width - 1) {
-                    val n = index + 1
-                    if (!visited[n]) { visited[n] = true; queue.add((x + 1) or (y shl 16)) }
-                }
-                if (y > 0) {
-                    val n = index - width
-                    if (!visited[n]) { visited[n] = true; queue.add(x or ((y - 1) shl 16)) }
-                }
-                if (y < height - 1) {
-                    val n = index + width
-                    if (!visited[n]) { visited[n] = true; queue.add(x or ((y + 1) shl 16)) }
-                }
-            }
-        }
-
+        val filled = NativeRustBridge.floodFillCanonicalRgba8(
+            targetArgb = pixels,
+            width = width,
+            height = height,
+            seedX = startX,
+            seedY = startY,
+            fillArgb = fillColor,
+            tolerance = tolerance,
+            isPremultipliedInput = isPremul
+        )
+        if (!filled) return false
         bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
         return true
     }
 
+    private fun canonicalChannelVal(c: Int): Int {
+        val a = (c ushr 24) and 0xFF
+        if (a <= 0 || a == 255) return c
+        val r = ((((c ushr 16) and 0xFF) * 255 + (a ushr 1)) / a).coerceIn(0, 255)
+        val g = ((((c ushr 8) and 0xFF) * 255 + (a ushr 1)) / a).coerceIn(0, 255)
+        val b = (((c and 0xFF) * 255 + (a ushr 1)) / a).coerceIn(0, 255)
+        return (a shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
     private fun colorMatch(c1: Int, c2: Int, tolerance: Int): Boolean {
         if (c1 == c2) return true
-        val a1 = (c1 ushr 24) and 0xFF
-        val a2 = (c2 ushr 24) and 0xFF
-        if (a1 == 0 && a2 == 0) return true
-        if (tolerance == 0) return false
+        val n1 = canonicalChannelVal(c1)
+        val n2 = canonicalChannelVal(c2)
+        val a1 = (n1 ushr 24) and 0xFF
+        val a2 = (n2 ushr 24) and 0xFF
+        if (a1 <= 12 && a2 <= 12) return true
+        if (tolerance == 0) return n1 == n2
 
-        val r1 = (c1 ushr 16) and 0xFF
-        val g1 = (c1 ushr 8) and 0xFF
-        val b1 = c1 and 0xFF
+        val r1 = (n1 ushr 16) and 0xFF
+        val g1 = (n1 ushr 8) and 0xFF
+        val b1 = n1 and 0xFF
 
-        val r2 = (c2 ushr 16) and 0xFF
-        val g2 = (c2 ushr 8) and 0xFF
-        val b2 = c2 and 0xFF
+        val r2 = (n2 ushr 16) and 0xFF
+        val g2 = (n2 ushr 8) and 0xFF
+        val b2 = n2 and 0xFF
 
-        return abs(a1 - a2) <= tolerance &&
+        return abs(a1 - a2) <= tolerance + 32 &&
             abs(r1 - r2) <= tolerance &&
             abs(g1 - g2) <= tolerance &&
             abs(b1 - b2) <= tolerance

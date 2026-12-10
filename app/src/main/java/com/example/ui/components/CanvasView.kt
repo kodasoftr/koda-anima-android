@@ -3150,8 +3150,22 @@ fun CanvasView(
                                     }
                                 }
                                 if (isDraggingStage3DCam && curIsSideView3D) {
-                                    val dx = motionEvent.x - lastOrbitTouchPos.x
-                                    val dy = motionEvent.y - lastOrbitTouchPos.y
+                                    // Coalesce high-rate touch/stylus history samples and clamp abrupt jumps
+                                    var totalDx = 0f
+                                    var totalDy = 0f
+                                    var prevHx = lastOrbitTouchPos.x
+                                    var prevHy = lastOrbitTouchPos.y
+                                    val hCount = motionEvent.historySize
+                                    for (hi in 0 until hCount) {
+                                        val hx = motionEvent.getHistoricalX(hi)
+                                        val hy = motionEvent.getHistoricalY(hi)
+                                        totalDx += (hx - prevHx).coerceIn(-120f, 120f)
+                                        totalDy += (hy - prevHy).coerceIn(-120f, 120f)
+                                        prevHx = hx
+                                        prevHy = hy
+                                    }
+                                    val dx = (totalDx + (motionEvent.x - prevHx)).coerceIn(-160f, 160f)
+                                    val dy = (totalDy + (motionEvent.y - prevHy)).coerceIn(-160f, 160f)
                                     val projStepScale = (projWidth / max(boxW, 300f) / view3DZoom.coerceAtLeast(0.35f)).coerceIn(0.4f, 4.5f)
                                     val isCamTarget = curStageSelection.type == StageTargetType.CAMERA || curStage3DMode == Stage3DInteractionMode.CAMERA_POV
                                     if (isCamTarget && curOnCameraDelta != null) {
@@ -3228,8 +3242,21 @@ fun CanvasView(
                                     return@pointerInteropFilter true
                                 }
                                 if (isOrbiting3D && curIsSideView3D) {
-                                    val dx = motionEvent.x - lastOrbitTouchPos.x
-                                    val dy = motionEvent.y - lastOrbitTouchPos.y
+                                    var totalDx = 0f
+                                    var totalDy = 0f
+                                    var prevHx = lastOrbitTouchPos.x
+                                    var prevHy = lastOrbitTouchPos.y
+                                    val hCount = motionEvent.historySize
+                                    for (hi in 0 until hCount) {
+                                        val hx = motionEvent.getHistoricalX(hi)
+                                        val hy = motionEvent.getHistoricalY(hi)
+                                        totalDx += (hx - prevHx).coerceIn(-120f, 120f)
+                                        totalDy += (hy - prevHy).coerceIn(-120f, 120f)
+                                        prevHx = hx
+                                        prevHy = hy
+                                    }
+                                    val dx = (totalDx + (motionEvent.x - prevHx)).coerceIn(-160f, 160f)
+                                    val dy = (totalDy + (motionEvent.y - prevHy)).coerceIn(-160f, 160f)
                                     if (isShiftHeld || isMiddleMouse) {
                                         view3DPanX += dx
                                         view3DPanY += dy
@@ -3263,8 +3290,21 @@ fun CanvasView(
                                     return@pointerInteropFilter true
                                 }
                                 if (isDraggingCameraTool && curIsCameraMode && curOnCameraDelta != null) {
-                                    val dx = motionEvent.x - lastCameraDragPos.x
-                                    val dy = motionEvent.y - lastCameraDragPos.y
+                                    var totalDx = 0f
+                                    var totalDy = 0f
+                                    var prevHx = lastCameraDragPos.x
+                                    var prevHy = lastCameraDragPos.y
+                                    val hCount = motionEvent.historySize
+                                    for (hi in 0 until hCount) {
+                                        val hx = motionEvent.getHistoricalX(hi)
+                                        val hy = motionEvent.getHistoricalY(hi)
+                                        totalDx += (hx - prevHx).coerceIn(-120f, 120f)
+                                        totalDy += (hy - prevHy).coerceIn(-120f, 120f)
+                                        prevHx = hx
+                                        prevHy = hy
+                                    }
+                                    val dx = (totalDx + (motionEvent.x - prevHx)).coerceIn(-160f, 160f)
+                                    val dy = (totalDy + (motionEvent.y - prevHy)).coerceIn(-160f, 160f)
                                     val scaleProj = projWidth / (boxW * liveTf.zoom.coerceAtLeast(0.05f))
                                     when (curCameraToolAction) {
                                         CameraToolAction.PAN_2D -> {

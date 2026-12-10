@@ -637,6 +637,8 @@ class CanvasTileCache(
         private const val QUARANTINE_MS = 550L
 
         fun defaultBudgetBytes(): Int {
+            val dynamicCap = CanvasTileEngine.configuredMaxBudgetBytes
+            if (dynamicCap > 0) return dynamicCap
             val poolCap = HardwareCapabilitiesEngine.currentProfile.bitmapPoolMaxBytes
             return (poolCap * 0.85f).roundToInt().coerceIn(24 * 1024 * 1024, 96 * 1024 * 1024)
         }
@@ -1541,6 +1543,14 @@ class CanvasTileEngine(
         const val DEFAULT_TILE_SIZE_PX = 256
         const val MIN_LOD_LEVEL = -3
         const val MAX_LOD_LEVEL = 2
+
+        @Volatile
+        var configuredMaxBudgetBytes: Int = 0
+            private set
+
+        fun configureCacheBudget(bytes: Int) {
+            configuredMaxBudgetBytes = bytes.coerceIn(10 * 1024 * 1024, 128 * 1024 * 1024)
+        }
 
         fun selectLodLevel(screenPxPerProjPx: Float): Int {
             val safe = screenPxPerProjPx.coerceIn(0.05f, 16f)
