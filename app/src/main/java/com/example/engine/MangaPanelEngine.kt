@@ -1,18 +1,24 @@
 package com.example.engine
 
 import android.graphics.Path
+import android.graphics.RectF
+import com.example.model.KomaDrawTool
+import com.example.model.KomaShapeKind
 import com.example.model.MangaGuides
 import com.example.model.PanelTemplateKind
 import com.example.model.VectorPanelFrame
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Vector Panel Frame Engine (Koma / Quadros Vetoriais):
  * - Template generators respecting trim/safe guides & configurable gutter X/Y
- * - Horizontal, Vertical, and Diagonal knife cutting splitting any convex polygon into 2 child panels
- * - Exact point-in-polygon & Android `Path` clipping so strokes drawn inside a panel stay clipped cleanly.
+ * - Freeform panel drawing on canvas: RECT, OVAL, slanted POLYGON, RDP-simplified LASSO
+ * - Anytime vertex handle dragging, translation, lock enforcement, and diagonal knife cutting
+ * - Exact point-in-panel & Android `Path` clipping (including ovals).
  */
 object MangaPanelEngine {
 
@@ -82,10 +88,175 @@ object MangaPanelEngine {
         }
     }
 
-    /**
-     * Cuts a convex panel polygon along arbitrary line `(x1, y1) -> (x2, y2)` (H/V/Diagonal),
-     * creating two child polygons separated by configurable gutter width along the cut normal.
-     */
+    fun buildFreeformPanelFromGesture(
+        drawTool: KomaDrawTool,
+        points: List<Pair<Float, Float>>,
+        borderWidth: Float = 5f,
+        borderColor: Long = 0xFF101218L,
+        namePrefix: String = "Koma"
+    ): VectorPanelFrame? {
+        if (points.size < 2) return null
+        val first = points.first()
+        val last = points.last()
+        val minX = min(first.first, last.first)
+        val maxX = max(first.first, last.first)
+        val minY = min(first.second, last.second)
+        val maxY = max(first.second, last.second)
+
+        return when (drawTool) {
+            KomaDrawTool.RECT -> {
+                if (maxX - minX < 36f || maxY - minY < 36f) return null
+                VectorPanelFrame.rect(
+                    left = minX,
+                    top = minY,
+                    right = maxX,
+                    bottom = maxY,
+                    borderWidth = borderWidth,
+                    borderColor = borderColor,
+                    name = "$namePrefix Ret"
+                )
+            }
+            KomaDrawTool.OVAL -> {
+                if (maxX - minX < 36f || maxY - minY < 36f) return null
+                VectorPanelFrame.oval(
+                    left = minX,
+                    top = minY,
+                    right = maxX,
+                    bottom = maxY,
+                    borderWidth = borderWidth,
+                    borderColor = borderColor,
+                    name = "$namePrefix Oval"
+                )
+            }
+            KomaDrawTool.POLYGON -> {
+                if (maxX - minX < 36f || maxY - minY < 36f) return null
+                val slant = (maxX - minX) * 0.14f
+                VectorPanelFrame(
+                    pointsX = listOf(minX + slant, maxX, maxX - slant, minX),
+                    pointsY = listOf(minY, minY, maxY, maxY),
+                    borderWidth = borderWidth,
+                    borderColor = borderColor,
+                    name = "$namePrefix Inclinado"
+                )
+            }
+            KomaDrawTool.LASSO -> {
+                val simplified = simplifyPolygonRdp(points, epsilon = 14f)
+                if (simplified.size < 3 || polygonArea(simplified) < 900f) return null
+                VectorPanelFrame(
+                    pointsX = simplified.map { it.first },
+                    pointsY = simplified.map { it.second },
+                    borderWidth = borderWidth,
+                    borderColor = borderColor,
+                    name = "$namePrefix Laço"
+                )
+            }
+        }
+    }
+
+    private fun simplifyPolygonRdp(pts: List<Pair<Float, Float>>, epsilon: Float): List<Pair<Float, Float>> {
+        if (pts.size <= 4) return pts
+        var maxDist = 0f
+        var index = 0
+        val start = pts.first()
+        val end = pts.last()
+        for (i in 1 until pts.lastIndex) {
+            val d = pointLineDist(pts[i], start, end)
+            if (d > maxDist) {
+                maxDist = d
+                index = i
+            }
+        }
+        return if (maxDist > epsilon) {
+            val left = simplifyPolygonRdp(pts.subList(0, index + 1), epsilon)
+            val right = simplifyPolygonRdp(pts.subList(index, pts.size), epsilon)
+            left.dropLast(1) + right
+        } else {
+            listOf(start, end)
+        }
+    }
+
+    private fun pointLineDist(p: Pair<Float, Float>, a: Pair<Float, Float>, b: Pair<Float, Float>): Float {
+        val dx = b.first - a.first
+        val dy = b.second - a.second
+        val len = hypot(dx, dy)
+        if (len < 1e-4f) return hypot(p.first - a.first, p.second - a.second)
+        return abs(dy * p.first - dx * p.second + b.first * a.second - b.second * a.first) / len
+    }
+
+    fun findVertexHandle(
+        panel: VectorPanelFrame,
+        worldX: Float,
+        worldY: Float,
+        hitRadiusPx: Float = 36f
+    ): Int {
+        if (panel.isLocked) return -1
+        if (panel.shapeKind == KomaShapeKind.OVAL) {
+            val cornersX = listOf(panel.minX, panel.maxX, panel.maxX, panel.minX)
+            val cornersY = listOf(panel.minY, panel.minY, panel.maxY, panel.maxY)
+            for (i in 0..3) {
+                if (hypot(worldX - cornersX[i], worldY - cornersY[i]) <= hitRadiusPx) return i
+            }
+            return -1
+        }
+        val n = minOf(panel.pointsX.size, panel.pointsY.size)
+        var bestIdx = -1
+        var bestDist = hitRadiusPx
+        for (i in 0 until n) {
+            val d = hypot(worldX - panel.pointsX[i], worldY - panel.pointsY[i])
+            if (d <= bestDist) {
+                bestDist = d
+                bestIdx = i
+            }
+        }
+        return bestIdx
+    }
+
+    fun moveVertex(
+        panel: VectorPanelFrame,
+        vertexIndex: Int,
+        newX: Float,
+        newY: Float
+    ): VectorPanelFrame {
+        if (panel.isLocked) return panel
+        if (panel.shapeKind == KomaShapeKind.OVAL) {
+            var left = panel.minX
+            var top = panel.minY
+            var right = panel.maxX
+            var bottom = panel.maxY
+            when (vertexIndex) {
+                0 -> { left = min(newX, right - 40f); top = min(newY, bottom - 40f) }
+                1 -> { right = max(newX, left + 40f); top = min(newY, bottom - 40f) }
+                2 -> { right = max(newX, left + 40f); bottom = max(newY, top + 40f) }
+                3 -> { left = min(newX, right - 40f); bottom = max(newY, top + 40f) }
+                else -> return panel
+            }
+            return VectorPanelFrame.oval(
+                left = left,
+                top = top,
+                right = right,
+                bottom = bottom,
+                borderWidth = panel.borderWidth,
+                borderColor = panel.borderColor,
+                name = panel.name,
+                isLocked = panel.isLocked
+            ).copy(id = panel.id, clipStrokesInside = panel.clipStrokesInside)
+        }
+        if (vertexIndex !in panel.pointsX.indices || vertexIndex !in panel.pointsY.indices) return panel
+        val nx = panel.pointsX.toMutableList()
+        val ny = panel.pointsY.toMutableList()
+        nx[vertexIndex] = newX
+        ny[vertexIndex] = newY
+        return panel.copy(pointsX = nx, pointsY = ny)
+    }
+
+    fun translatePanel(panel: VectorPanelFrame, dx: Float, dy: Float): VectorPanelFrame {
+        if (panel.isLocked) return panel
+        return panel.copy(
+            pointsX = panel.pointsX.map { it + dx },
+            pointsY = panel.pointsY.map { it + dy }
+        )
+    }
+
     fun knifeCutPanel(
         panel: VectorPanelFrame,
         x1: Float,
@@ -94,6 +265,7 @@ object MangaPanelEngine {
         y2: Float,
         gutterOverride: Float? = null
     ): Pair<VectorPanelFrame, VectorPanelFrame>? {
+        if (panel.isLocked) return null
         val count = minOf(panel.pointsX.size, panel.pointsY.size)
         if (count < 3) return null
         val dx = x2 - x1
@@ -130,12 +302,14 @@ object MangaPanelEngine {
         val first = panel.copy(
             id = UUID.randomUUID().toString(),
             name = "${panel.name} A",
+            shapeKind = KomaShapeKind.POLYGON,
             pointsX = polyPos.map { it.first },
             pointsY = polyPos.map { it.second }
         )
         val second = panel.copy(
             id = UUID.randomUUID().toString(),
             name = "${panel.name} B",
+            shapeKind = KomaShapeKind.POLYGON,
             pointsX = polyNeg.map { it.first },
             pointsY = polyNeg.map { it.second }
         )
@@ -190,6 +364,10 @@ object MangaPanelEngine {
 
     fun buildPanelPath(panel: VectorPanelFrame): Path {
         val path = Path()
+        if (panel.shapeKind == KomaShapeKind.OVAL) {
+            path.addOval(RectF(panel.minX, panel.minY, panel.maxX, panel.maxY), Path.Direction.CW)
+            return path
+        }
         val n = minOf(panel.pointsX.size, panel.pointsY.size)
         if (n == 0) return path
         path.moveTo(panel.pointsX[0], panel.pointsY[0])

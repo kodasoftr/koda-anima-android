@@ -112,9 +112,11 @@ fun MangaQuickSizePopover(
     sizePx: Float,
     opacity: Float,
     oneBitInk: Boolean,
+    stabilizerLevel: Int = 4,
     theme: KodanimaTheme,
     onChangeSize: (Float) -> Unit,
     onChangeOpacity: (Float) -> Unit,
+    onChangeStabilizer: (Int) -> Unit = {},
     onToggleOneBit: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
@@ -130,7 +132,7 @@ fun MangaQuickSizePopover(
         val textColor = Color(theme.text)
         Surface(
             modifier = Modifier
-                .width(210.dp)
+                .width(214.dp)
                 .shadow(12.dp, RoundedCornerShape(16.dp))
                 .border(1.dp, accentColor.copy(alpha = 0.45f), RoundedCornerShape(16.dp)),
             shape = RoundedCornerShape(16.dp),
@@ -173,6 +175,19 @@ fun MangaQuickSizePopover(
                     valueRange = 0.05f..1f,
                     modifier = Modifier.height(26.dp),
                     colors = SliderDefaults.colors(thumbColor = OrangeAccent, activeTrackColor = OrangeAccent)
+                )
+                Text(
+                    text = "Estabilizador • $stabilizerLevel",
+                    fontSize = 10.sp,
+                    color = textColor.copy(alpha = 0.78f)
+                )
+                Slider(
+                    value = stabilizerLevel.coerceIn(0, 10).toFloat(),
+                    onValueChange = { onChangeStabilizer(it.roundToInt()) },
+                    valueRange = 0f..10f,
+                    steps = 9,
+                    modifier = Modifier.height(26.dp).testTag("manga_stabilizer_slider"),
+                    colors = SliderDefaults.colors(thumbColor = NeonGreen, activeTrackColor = NeonGreen)
                 )
                 Surface(
                     modifier = Modifier
@@ -379,6 +394,7 @@ fun MangaExtraToolsMenu(
     onToggleZenMode: () -> Unit,
     onClearPanels: () -> Unit,
     onSaveProject: () -> Unit,
+    onOpenSaveShare: () -> Unit = onSaveProject,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -493,6 +509,10 @@ fun MangaExtraToolsMenu(
                     }
                 }
                 HorizontalDivider(color = textColor.copy(alpha = 0.12f), modifier = Modifier.padding(vertical = 2.dp))
+                MangaMenuItem(Icons.Default.Save, "Exportar & Compartilhar", accentColor, accentColor) {
+                    onDismiss()
+                    onOpenSaveShare()
+                }
                 MangaMenuItem(Icons.Default.Save, "Salvar Projeto (.khq)", NeonGreen, NeonGreen) {
                     onDismiss()
                     onSaveProject()

@@ -150,7 +150,12 @@ enum class CoopKhqOpType {
     LAYER_SYNC,
     PANEL_SYNC,
     BALLOON_SYNC,
-    PAGE_SNAPSHOT
+    PAGE_SNAPSHOT,
+    TEXT_SYNC,
+    LAYER_EXTRAS_SYNC,
+    FONT_CHUNK_META,
+    FONT_CHUNK_DATA,
+    FONT_REQUEST
 }
 
 data class CoopKhqDelta(

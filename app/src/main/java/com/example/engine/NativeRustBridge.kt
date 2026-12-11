@@ -563,6 +563,47 @@ object NativeRustBridge {
     @JvmStatic
     external fun nativeUnpackKhqZip(zipBytes: ByteArray): Array<String>?
 
+    @JvmStatic
+    external fun nativeMangaSmoothStrokeXYP(
+        pointsXyp: FloatArray,
+        stabilizer: Int,
+        brushId: Int
+    ): FloatArray?
+
+    @JvmStatic
+    external fun nativeMangaRenderStrokeArgb(
+        targetArgb: IntArray,
+        width: Int,
+        height: Int,
+        pointsXyp: FloatArray,
+        argbColor: Int,
+        brushSize: Float,
+        opacity: Float,
+        brushId: Int,
+        oneBit: Boolean,
+        outDirtyRect: IntArray?
+    ): Boolean
+
+    @JvmStatic
+    external fun nativeMangaComposeLayerArgb(
+        dstArgb: IntArray,
+        srcArgb: IntArray,
+        blendId: Int,
+        layerAlpha: Float,
+        maskBelowArgb: IntArray?
+    ): Boolean
+
+    @JvmStatic
+    external fun nativeMangaApplyHslBlurArgb(
+        pixelsArgb: IntArray,
+        width: Int,
+        height: Int,
+        hueDeg: Float,
+        satDelta: Float,
+        lumDelta: Float,
+        blurRadius: Float
+    ): Boolean
+
     /**
      * Task 1: Sutherland-Hodgman 3D near-plane clipper (`camZ >= nearZ`) across Rust JNI or pure-Kotlin math.
      * Prevents perspective sign-flips, bow-tie homographies, and duplicate ghost layers when zooming close.
@@ -2744,5 +2785,69 @@ object NativeRustBridge {
             }
         }
         return fonts
+    }
+
+    fun mangaSmoothStrokeOrNull(pointsXyp: FloatArray, stabilizer: Int, brushId: Int): FloatArray? {
+        if (!isNativeAvailable() || pointsXyp.size < 3) return null
+        return try {
+            nativeMangaSmoothStrokeXYP(pointsXyp, stabilizer, brushId)?.takeIf { it.isNotEmpty() }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun mangaRenderStrokeOrFalse(
+        targetArgb: IntArray,
+        width: Int,
+        height: Int,
+        pointsXyp: FloatArray,
+        argbColor: Int,
+        brushSize: Float,
+        opacity: Float,
+        brushId: Int,
+        oneBit: Boolean,
+        outDirtyRect: IntArray? = null
+    ): Boolean {
+        if (!isNativeAvailable()) return false
+        return try {
+            nativeMangaRenderStrokeArgb(
+                targetArgb, width, height, pointsXyp, argbColor,
+                brushSize, opacity, brushId, oneBit, outDirtyRect
+            )
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun mangaComposeLayerOrFalse(
+        dstArgb: IntArray,
+        srcArgb: IntArray,
+        blendId: Int,
+        layerAlpha: Float,
+        maskBelowArgb: IntArray?
+    ): Boolean {
+        if (!isNativeAvailable()) return false
+        return try {
+            nativeMangaComposeLayerArgb(dstArgb, srcArgb, blendId, layerAlpha, maskBelowArgb)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun mangaApplyHslBlurOrFalse(
+        pixelsArgb: IntArray,
+        width: Int,
+        height: Int,
+        hueDeg: Float,
+        satDelta: Float,
+        lumDelta: Float,
+        blurRadius: Float
+    ): Boolean {
+        if (!isNativeAvailable()) return false
+        return try {
+            nativeMangaApplyHslBlurArgb(pixelsArgb, width, height, hueDeg, satDelta, lumDelta, blurRadius)
+        } catch (_: Throwable) {
+            false
+        }
     }
 }

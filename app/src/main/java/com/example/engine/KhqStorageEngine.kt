@@ -6,8 +6,11 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
 import com.example.model.Layer
+import com.example.model.MangaBrushType
 import com.example.model.MangaFontAsset
 import com.example.model.MangaGuides
+import com.example.model.MangaLayerExtras
+import com.example.model.MangaLooseText
 import com.example.model.MangaOrientation
 import com.example.model.MangaPage
 import com.example.model.MangaPageMode
@@ -15,7 +18,6 @@ import com.example.model.MangaPaperStyle
 import com.example.model.MangaProject
 import com.example.model.MangaReadingDirection
 import com.example.model.MangaUnit
-import com.example.model.MangaBrushType
 import com.example.model.ProjectType
 import com.example.model.SpeechBalloon
 import com.example.model.VectorPanelFrame
@@ -87,6 +89,7 @@ object KhqStorageEngine {
         root.put("hatchSpacingPx", project.hatchSpacingPx.toDouble())
         root.put("speedLineCenterX", project.speedLineCenterX.toDouble())
         root.put("speedLineCenterY", project.speedLineCenterY.toDouble())
+        root.put("stabilizerLevel", project.stabilizerLevel)
         root.put("createdAt", project.createdAt)
         root.put("updatedAt", project.updatedAt)
         root.put("pageIds", JSONArray(project.pages.map { it.id }))
@@ -118,6 +121,14 @@ object KhqStorageEngine {
         val balloonsArr = JSONArray()
         page.balloons.forEach { balloonsArr.put(it.toJson()) }
         obj.put("balloons", balloonsArr)
+
+        val looseArr = JSONArray()
+        page.looseTexts.forEach { looseArr.put(it.toJson()) }
+        obj.put("looseTexts", looseArr)
+
+        val extrasArr = JSONArray()
+        page.layerExtras.values.forEach { extrasArr.put(it.toJson()) }
+        obj.put("layerExtras", extrasArr)
 
         return obj.toString()
     }
@@ -155,6 +166,27 @@ object KhqStorageEngine {
             }
         }
 
+        val looseTexts = ArrayList<MangaLooseText>()
+        val ltArr = obj.optJSONArray("looseTexts")
+        if (ltArr != null) {
+            for (i in 0 until ltArr.length()) {
+                val lto = ltArr.optJSONObject(i) ?: continue
+                looseTexts.add(MangaLooseText.fromJson(lto))
+            }
+        }
+
+        val layerExtras = LinkedHashMap<String, MangaLayerExtras>()
+        val exArr = obj.optJSONArray("layerExtras")
+        if (exArr != null) {
+            for (i in 0 until exArr.length()) {
+                val exo = exArr.optJSONObject(i) ?: continue
+                val parsed = MangaLayerExtras.fromJson(exo)
+                if (parsed.layerId.isNotBlank()) {
+                    layerExtras[parsed.layerId] = parsed
+                }
+            }
+        }
+
         return MangaPage(
             id = obj.optString("id", UUID.randomUUID().toString()),
             pageNumber = obj.optInt("pageNumber", fallbackIdx + 1),
@@ -163,7 +195,9 @@ object KhqStorageEngine {
             layers = layers,
             panels = panels,
             balloons = balloons,
-            activeLayerIndex = obj.optInt("activeLayerIndex", 0).coerceIn(0, (layers.size - 1).coerceAtLeast(0))
+            activeLayerIndex = obj.optInt("activeLayerIndex", 0).coerceIn(0, (layers.size - 1).coerceAtLeast(0)),
+            looseTexts = looseTexts,
+            layerExtras = layerExtras
         )
     }
 
@@ -227,6 +261,7 @@ object KhqStorageEngine {
                 hatchSpacingPx = root.optDouble("hatchSpacingPx", 10.0).toFloat(),
                 speedLineCenterX = root.optDouble("speedLineCenterX", 0.5).toFloat(),
                 speedLineCenterY = root.optDouble("speedLineCenterY", 0.5).toFloat(),
+                stabilizerLevel = root.optInt("stabilizerLevel", 4).coerceIn(0, 10),
                 createdAt = root.optLong("createdAt", System.currentTimeMillis()),
                 updatedAt = root.optLong("updatedAt", System.currentTimeMillis())
             )
@@ -394,16 +429,37 @@ class MangaPageManager(
 
     fun duplicatePage(project: MangaProject, pageIndex: Int): MangaProject {
         val src = project.pages.getOrNull(pageIndex) ?: return project
+        val layerIdRemap = LinkedHashMap<String, String>()
+        val newLayers = src.layers.map { layer ->
+            val newId = UUID.randomUUID().toString()
+            layerIdRemap[layer.id] = newId
+            layer.copy(
+                id = newId,
+                strokes = layer.strokes.map { it.copy(id = UUID.randomUUID().toString()) }
+            )
+        }
+        val panelIdRemap = LinkedHashMap<String, String>()
+        val newPanels = src.panels.map { p ->
+            val newPid = UUID.randomUUID().toString()
+            panelIdRemap[p.id] = newPid
+            p.copy(id = newPid)
+        }
+        val newExtras = LinkedHashMap<String, MangaLayerExtras>()
+        src.layerExtras.forEach { (oldLayerId, extras) ->
+            val remappedLayerId = layerIdRemap[oldLayerId] ?: oldLayerId
+            newExtras[remappedLayerId] = extras.copy(
+                layerId = remappedLayerId,
+                parentFolderId = extras.parentFolderId?.let { layerIdRemap[it] ?: it },
+                ownerPanelId = extras.ownerPanelId?.let { panelIdRemap[it] ?: it }
+            )
+        }
         val dup = src.copy(
             id = UUID.randomUUID().toString(),
-            layers = src.layers.map { layer ->
-                layer.copy(
-                    id = UUID.randomUUID().toString(),
-                    strokes = layer.strokes.map { it.copy(id = UUID.randomUUID().toString()) }
-                )
-            },
-            panels = src.panels.map { it.copy(id = UUID.randomUUID().toString()) },
-            balloons = src.balloons.map { it.copy(id = UUID.randomUUID().toString()) }
+            layers = newLayers,
+            panels = newPanels,
+            balloons = src.balloons.map { it.copy(id = UUID.randomUUID().toString()) },
+            looseTexts = src.looseTexts.map { it.copy(id = UUID.randomUUID().toString()) },
+            layerExtras = newExtras
         )
         val mutable = project.pages.toMutableList()
         val insertAt = (pageIndex + 1).coerceIn(0, mutable.size)

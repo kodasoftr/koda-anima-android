@@ -4,7 +4,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.RectF
 import com.example.model.MangaBrushType
 import com.example.model.StrokePoint
 import kotlin.math.abs
@@ -15,31 +14,22 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Dedicated Manga & Ink Brush Engine:
- * - G-Pen, Maru-Pen, Kabura, Fude
- * - Non-Photo Blue Sketch Pencil
+ * Dedicated Manga & Ink Brush Engine (strictly isolated to Manga Studio Mode):
+ * - Sub-pixel anti-aliased Catmull-Rom + Stabilizer (0..10) + tapered filled ink ribbon
+ * - G-Pen, Maru-Pen, Kabura, Fude (with organic bristle edges), Non-Photo Blue Sketch (graphite grain)
  * - Parallel Hatching (`HACHURA_PARALELA`)
- * - Page-locked Screen Tone (`RETICULA_LPI`): dots computed on deterministic page-world coordinates
- *   so halftone patterns NEVER swim when panning or zooming the canvas!
- * - Parallel & Radial Speed Lines (`LINHAS_VELOCIDADE_PARALELA`, `LINHAS_VELOCIDADE_RADIAL`)
- * - True 1-bit crisp monochrome ink mode (`oneBitInk = true` disables AA and snaps color/alpha).
+ * - Page-locked Screen Tone (`RETICULA_LPI`) with AA dots
+ * - Parallel & Radial Speed Lines
+ * - True 1-bit crisp monochrome ink mode (`oneBitInk = true`).
  */
 object MangaBrushEngine {
 
-    /**
-     * Resolves deterministic world-locked halftone dot spacing in page pixels from LPI & DPI.
-     */
     fun halftoneCellSpacingPx(lpi: Float, pageDpi: Int = 300): Float {
         val safeLpi = lpi.coerceIn(15f, 120f)
         val safeDpi = pageDpi.coerceIn(72, 1200)
         return (safeDpi.toFloat() / safeLpi).coerceIn(4f, 48f)
     }
 
-    /**
-     * Checks whether a page-space point `(worldX, worldY)` hits a page-locked 45-degree rotated
-     * halftone screen tone dot with given density `[0.05..0.95]`.
-     * Pure deterministic world math: immune to camera zoom or pan!
-     */
     fun isWorldHalftoneDot(
         worldX: Float,
         worldY: Float,
@@ -48,7 +38,6 @@ object MangaBrushEngine {
         pageDpi: Int = 300
     ): Boolean {
         val spacing = halftoneCellSpacingPx(lpi, pageDpi)
-        // Rotate by 45 deg into screen-tone lattice coordinates
         val invSqrt2 = 0.70710677f
         val u = (worldX + worldY) * invSqrt2
         val v = (-worldX + worldY) * invSqrt2
@@ -86,17 +75,28 @@ object MangaBrushEngine {
         opacity: Float,
         oneBitInk: Boolean = false,
         halftoneLpi: Float = 60f,
-        pageDpi: Int = 300
+        pageDpi: Int = 300,
+        stabilizerLevel: Int = 4
     ) {
         if (points.isEmpty()) return
         val inkColor = resolveEffectiveInkColor(brush, baseColorArgb, oneBitInk)
+        val smoothPts = when (brush) {
+            MangaBrushType.G_PEN,
+            MangaBrushType.MARU_PEN,
+            MangaBrushType.KABURA,
+            MangaBrushType.FUDE,
+            MangaBrushType.NON_PHOTO_BLUE -> MangaPixelOps.smoothAndTaperStroke(points, stabilizerLevel, brush)
+            else -> points
+        }
+
         val paint = Paint().apply {
-            isAntiAlias = !oneBitInk && brush != MangaBrushType.RETICULA_LPI
+            isAntiAlias = !oneBitInk
             isDither = !oneBitInk
+            isFilterBitmap = !oneBitInk
             color = inkColor
             alpha = if (oneBitInk) 255 else (opacity.coerceIn(0.02f, 1f) * 255f).roundToInt()
             strokeCap = when (brush) {
-                MangaBrushType.KABURA -> Paint.Cap.SQUARE
+                MangaBrushType.KABURA -> Paint.Cap.ROUND
                 else -> Paint.Cap.ROUND
             }
             strokeJoin = Paint.Join.ROUND
@@ -109,15 +109,15 @@ object MangaBrushEngine {
             MangaBrushType.KABURA,
             MangaBrushType.FUDE,
             MangaBrushType.NON_PHOTO_BLUE -> {
-                drawPressureInkStroke(canvas, points, brush, brushSizePx, paint, oneBitInk)
+                drawSubPixelTaperedInkRibbon(canvas, smoothPts, brush, brushSizePx, paint, oneBitInk)
             }
             MangaBrushType.HACHURA_PARALELA -> {
-                drawParallelHatching(canvas, points, brushSizePx, paint)
+                drawParallelHatching(canvas, smoothPts, brushSizePx, paint)
             }
             MangaBrushType.RETICULA_LPI -> {
                 drawWorldLockedHalftone(
                     canvas = canvas,
-                    points = points,
+                    points = smoothPts,
                     brushSizePx = brushSizePx,
                     inkColor = inkColor,
                     opacity = if (oneBitInk) 1f else opacity,
@@ -127,20 +127,24 @@ object MangaBrushEngine {
                 )
             }
             MangaBrushType.LINHAS_VELOCIDADE_PARALELA -> {
-                drawParallelSpeedLines(canvas, points, brushSizePx, paint)
+                drawParallelSpeedLines(canvas, smoothPts, brushSizePx, paint)
             }
             MangaBrushType.LINHAS_VELOCIDADE_RADIAL -> {
-                drawRadialSpeedLines(canvas, points, brushSizePx, paint)
+                drawRadialSpeedLines(canvas, smoothPts, brushSizePx, paint)
             }
         }
     }
 
-    private fun drawPressureInkStroke(
+    /**
+     * Sub-pixel anti-aliased variable-width polygon ribbon path eliminator of segment stair-stepping
+     * and pixelation at high zoom.
+     */
+    private fun drawSubPixelTaperedInkRibbon(
         canvas: Canvas,
         points: List<StrokePoint>,
         brush: MangaBrushType,
         baseSize: Float,
-        paint: Paint,
+        basePaint: Paint,
         oneBitInk: Boolean
     ) {
         val minFactor = when (brush) {
@@ -148,7 +152,7 @@ object MangaBrushEngine {
             MangaBrushType.MARU_PEN -> 0.08f
             MangaBrushType.KABURA -> 0.45f
             MangaBrushType.FUDE -> 0.18f
-            MangaBrushType.NON_PHOTO_BLUE -> 0.55f
+            MangaBrushType.NON_PHOTO_BLUE -> 0.52f
             else -> 0.35f
         }
         val maxScale = when (brush) {
@@ -157,20 +161,86 @@ object MangaBrushEngine {
             MangaBrushType.NON_PHOTO_BLUE -> 0.85f
             else -> 1.0f
         }
+
         if (points.size == 1) {
             val p = points[0]
             val r = (baseSize * maxScale * p.pressure.coerceIn(minFactor, 1.5f)) * 0.5f
-            val dotPaint = Paint(paint).apply { style = Paint.Style.FILL }
-            canvas.drawCircle(p.x, p.y, r.coerceAtLeast(if (oneBitInk) 1f else 0.6f), dotPaint)
+            val dotPaint = Paint(basePaint).apply { style = Paint.Style.FILL }
+            canvas.drawCircle(p.x, p.y, r.coerceAtLeast(if (oneBitInk) 0.8f else 0.5f), dotPaint)
             return
         }
+
+        val leftX = FloatArray(points.size)
+        val leftY = FloatArray(points.size)
+        val rightX = FloatArray(points.size)
+        val rightY = FloatArray(points.size)
+
+        for (i in points.indices) {
+            val prev = points[(i - 1).coerceAtLeast(0)]
+            val next = points[(i + 1).coerceAtMost(points.lastIndex)]
+            var tx = next.x - prev.x
+            var ty = next.y - prev.y
+            val len = hypot(tx, ty)
+            if (len < 1e-4f) {
+                tx = 1f
+                ty = 0f
+            } else {
+                tx /= len
+                ty /= len
+            }
+            val nx = -ty
+            val ny = tx
+            val halfR = (baseSize * maxScale * points[i].pressure.coerceIn(minFactor, 1.6f)) * 0.5f
+                .coerceAtLeast(if (oneBitInk) 0.5f else 0.35f)
+            leftX[i] = points[i].x + nx * halfR
+            leftY[i] = points[i].y + ny * halfR
+            rightX[i] = points[i].x - nx * halfR
+            rightY[i] = points[i].y - ny * halfR
+        }
+
+        val ribbon = Path()
+        ribbon.moveTo(leftX[0], leftY[0])
         for (i in 1 until points.size) {
-            val a = points[i - 1]
-            val b = points[i]
-            val avgP = ((a.pressure + b.pressure) * 0.5f).coerceIn(minFactor, 1.6f)
-            val width = (baseSize * maxScale * avgP).coerceAtLeast(if (oneBitInk) 1f else 0.5f)
-            paint.strokeWidth = width
-            canvas.drawLine(a.x, a.y, b.x, b.y, paint)
+            val midX = (leftX[i - 1] + leftX[i]) * 0.5f
+            val midY = (leftY[i - 1] + leftY[i]) * 0.5f
+            ribbon.quadTo(leftX[i - 1], leftY[i - 1], midX, midY)
+        }
+        ribbon.lineTo(leftX.last(), leftY.last())
+        ribbon.lineTo(rightX.last(), rightY.last())
+        for (i in points.lastIndex - 1 downTo 0) {
+            val midX = (rightX[i + 1] + rightX[i]) * 0.5f
+            val midY = (rightY[i + 1] + rightY[i]) * 0.5f
+            ribbon.quadTo(rightX[i + 1], rightY[i + 1], midX, midY)
+        }
+        ribbon.close()
+
+        val fillPaint = Paint(basePaint).apply {
+            style = Paint.Style.FILL
+            if (brush == MangaBrushType.NON_PHOTO_BLUE && !oneBitInk) {
+                alpha = (basePaint.alpha * 0.72f).roundToInt().coerceIn(24, 230)
+            }
+        }
+        canvas.drawPath(ribbon, fillPaint)
+
+        // Smooth end caps
+        val rStart = (baseSize * maxScale * points.first().pressure.coerceIn(minFactor, 1.6f)) * 0.5f
+        val rEnd = (baseSize * maxScale * points.last().pressure.coerceIn(minFactor, 1.6f)) * 0.5f
+        canvas.drawCircle(points.first().x, points.first().y, rStart, fillPaint)
+        canvas.drawCircle(points.last().x, points.last().y, rEnd, fillPaint)
+
+        // Subtle dry-brush bristle accents for Fude brush
+        if (brush == MangaBrushType.FUDE && !oneBitInk && points.size >= 3) {
+            val bristlePaint = Paint(fillPaint).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = (baseSize * 0.10f).coerceIn(0.8f, 3.2f)
+                alpha = (fillPaint.alpha * 0.35f).roundToInt().coerceIn(16, 120)
+            }
+            val bPath = Path()
+            bPath.moveTo(leftX[0], leftY[0])
+            for (i in 1 until points.size step 2) {
+                bPath.lineTo(leftX[i], leftY[i])
+            }
+            canvas.drawPath(bPath, bristlePaint)
         }
     }
 
@@ -252,14 +322,12 @@ object MangaBrushEngine {
         canvas.save()
         canvas.clipPath(brushPath)
 
-        // Step across world-locked 45-deg halftone lattice intersecting stroke bounding box
         val step = spacing * 0.9f
         var wx = (minX / step).toInt() * step
         while (wx <= maxX + step) {
             var wy = (minY / step).toInt() * step
             while (wy <= maxY + step) {
                 if (isWorldHalftoneDot(wx, wy, lpi = lpi, density = 0.42f, pageDpi = pageDpi)) {
-                    // Draw dot centered at exact lattice center in world coordinates
                     val u = (wx + wy) * invSqrt2
                     val v = (-wx + wy) * invSqrt2
                     val cu = (u / spacing).roundToInt() * spacing
@@ -331,10 +399,6 @@ object MangaBrushEngine {
         }
     }
 
-    /**
-     * Converts any ARGB pixel buffer to crisp 1-bit monochrome ink (black/white + binary alpha)
-     * for clean manga print export.
-     */
     fun applyOneBitMonochromeFilter(argbPixels: IntArray) {
         for (i in argbPixels.indices) {
             val px = argbPixels[i]

@@ -74,12 +74,20 @@ object MangaResizeEngine {
             )
         }
 
+        val translatedLooseTexts = page.looseTexts.map { lt ->
+            lt.copy(
+                x = lt.x + dx,
+                y = lt.y + dy
+            )
+        }
+
         val updatedPage = page.copy(
             widthPx = safeW,
             heightPx = safeH,
             layers = translatedLayers,
             panels = translatedPanels,
-            balloons = translatedBalloons
+            balloons = translatedBalloons,
+            looseTexts = translatedLooseTexts
         )
         return MangaResizeSnapshot(
             previousPage = page,

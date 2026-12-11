@@ -163,7 +163,15 @@ import com.example.model.ExportQuality
 import com.example.model.ExportSettings
 import com.example.model.ExportWebPreset
 import com.example.model.FallbackNotice
+import android.content.Intent
+import com.example.engine.MangaLayerCompositor
+import com.example.engine.MangaPreferencesStore
+import com.example.model.MangaBlendMode
 import com.example.model.MangaBrushType
+import com.example.model.MangaFontAsset
+import com.example.model.MangaKvmMode
+import com.example.model.MangaLayerExtras
+import com.example.model.MangaLooseText
 import com.example.model.MangaPreset
 import com.example.model.MangaProject
 import com.example.model.NativeModuleState
@@ -173,7 +181,10 @@ import com.example.model.ResolutionSource
 import com.example.model.ScaleAlgorithm
 import com.example.model.SpeechBalloon
 import com.example.model.Toggleable
+import com.example.model.VectorPanelFrame
 import com.example.model.VideoBackend
+import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -351,6 +362,11 @@ data class EditorUiState(
     val mangaCustomPresets: List<MangaPreset> = emptyList(),
     val mangaCanUndo: Boolean = false,
     val mangaCanRedo: Boolean = false,
+    val mangaActiveMaskedPanelId: String? = null,
+    val mangaSelectedPanelId: String? = null,
+    val mangaAvailableLocalFonts: List<MangaFontAsset> = emptyList(),
+    val mangaFontsFolderUri: String? = null,
+    val mangaExportFolderUri: String? = null,
     val gpuDiagnostics: GpuDiagnosticsSnapshot = RenderBackendManager.buildDiagnosticsSnapshot()
 ) {
     val hasTimelineMultiSelection: Boolean
@@ -436,6 +452,16 @@ class KodanimaViewModel : ViewModel() {
     private val mangaPageManager = MangaPageManager(maxCachedPages = 3)
     private val mangaUndoStack = ArrayList<MangaProject>()
     private val mangaRedoStack = ArrayList<MangaProject>()
+
+    private data class MangaFontTransferBuffer(
+        val sha256: String,
+        val fileName: String,
+        val totalChunks: Int,
+        val chunks: MutableMap<Int, ByteArray> = ConcurrentHashMap()
+    )
+
+    private val mangaIncomingFontTransfers = ConcurrentHashMap<String, MangaFontTransferBuffer>()
+    private val mangaRequestedFontHashes = ConcurrentHashMap.newKeySet<String>()
 
     init {
         setupMultiplayerCallbacks()
@@ -1170,6 +1196,9 @@ class KodanimaViewModel : ViewModel() {
         val loadedBobPresets = PreferencesStorageManager.loadBobPresets(ctx)
         val loadedMangaPresets = PreferencesStorageManager.loadCustomMangaPresets(ctx)
         val loadedKhqEntries = KhqStorageEngine.listSavedKhqProjects(ctx)
+        val loadedMangaFonts = MangaPreferencesStore.discoverLocalFonts(ctx)
+        val loadedFontsTreeUri = MangaPreferencesStore.getFontsTreeUri(ctx)
+        val loadedExportTreeUri = MangaPreferencesStore.getExportTreeUri(ctx)
         RamBudgetManager.applyGlobalRamCeilings(ctx)
         RenderBackendManager.updateSelectedX86Adapter(currentPrefs.selectedX86GpuAdapter)
         RenderBackendManager.selectBackend(currentPrefs.renderBackend)
@@ -1188,6 +1217,9 @@ class KodanimaViewModel : ViewModel() {
                 savedProjectEntries = entries,
                 savedKhqProjects = loadedKhqEntries,
                 mangaCustomPresets = loadedMangaPresets,
+                mangaAvailableLocalFonts = loadedMangaFonts,
+                mangaFontsFolderUri = loadedFontsTreeUri,
+                mangaExportFolderUri = loadedExportTreeUri,
                 gpuDiagnostics = initialDiag,
                 preferences = currentPrefs,
                 userAccount = loadedAccount,
@@ -11261,6 +11293,7 @@ class KodanimaViewModel : ViewModel() {
         KodanimaBitmapPool.trimMemory(level)
         SparsePagePool.trimMemory(level)
         mangaPageManager.clear()
+        MangaLayerCompositor.clearCache()
         MangaBalloonEngine.clearCaches()
         Studio3DPaintEngine.trimMemory(level)
         Mesh3DImporter.trimMemory(level)
@@ -11287,6 +11320,48 @@ class KodanimaViewModel : ViewModel() {
         _uiState.update { it.copy(mangaCustomPresets = updated) }
     }
 
+    fun refreshMangaFonts(context: Context) {
+        val embedded = _uiState.value.activeMangaProject?.embeddedFonts ?: emptyList()
+        val discovered = MangaPreferencesStore.discoverLocalFonts(context, embedded)
+        _uiState.update { it.copy(mangaAvailableLocalFonts = discovered) }
+    }
+
+    fun setMangaFontsFolderUri(context: Context, uri: Uri?) {
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+        }
+        val raw = uri?.toString()
+        MangaPreferencesStore.setFontsTreeUri(context, raw)
+        val embedded = _uiState.value.activeMangaProject?.embeddedFonts ?: emptyList()
+        val discovered = MangaPreferencesStore.discoverLocalFonts(context, embedded)
+        _uiState.update {
+            it.copy(
+                mangaFontsFolderUri = raw,
+                mangaAvailableLocalFonts = discovered,
+                statusMessage = if (raw != null) "Pasta de fontes configurada (${discovered.size} fontes)." else "Usando pasta padrão do app."
+            )
+        }
+    }
+
+    fun setMangaExportFolderUri(context: Context, uri: Uri?) {
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+        }
+        val raw = uri?.toString()
+        MangaPreferencesStore.setExportTreeUri(context, raw)
+        _uiState.update { it.copy(mangaExportFolderUri = raw) }
+    }
+
     fun createAndOpenMangaProject(context: Context, mangaProject: MangaProject) {
         pausePlayback()
         mangaUndoStack.clear()
@@ -11297,10 +11372,14 @@ class KodanimaViewModel : ViewModel() {
         )
         KhqStorageEngine.saveProjectAtomic(context, withType)
         val khqEntries = KhqStorageEngine.listSavedKhqProjects(context)
+        val discoveredFonts = MangaPreferencesStore.discoverLocalFonts(context, withType.embeddedFonts)
         _uiState.update {
             it.copy(
                 activeMangaProject = withType,
                 savedKhqProjects = khqEntries,
+                mangaAvailableLocalFonts = discoveredFonts,
+                mangaActiveMaskedPanelId = null,
+                mangaSelectedPanelId = null,
                 currentScreen = AppScreen.MANGA_EDITOR,
                 activeDialog = EditorDialog.NONE,
                 mangaCanUndo = false,
@@ -11316,9 +11395,13 @@ class KodanimaViewModel : ViewModel() {
         mangaRedoStack.clear()
         val reloaded = KhqStorageEngine.loadProjectFromFile(entry.file) ?: entry.project
         val prepared = mangaPageManager.navigateToPage(reloaded, reloaded.activePageIndex)
+        val discoveredFonts = MangaPreferencesStore.discoverLocalFonts(context, prepared.embeddedFonts)
         _uiState.update {
             it.copy(
                 activeMangaProject = prepared,
+                mangaAvailableLocalFonts = discoveredFonts,
+                mangaActiveMaskedPanelId = null,
+                mangaSelectedPanelId = null,
                 currentScreen = AppScreen.MANGA_EDITOR,
                 activeDialog = EditorDialog.NONE,
                 mangaCanUndo = false,
@@ -11339,10 +11422,14 @@ class KodanimaViewModel : ViewModel() {
         mangaUndoStack.clear()
         mangaRedoStack.clear()
         val khqEntries = KhqStorageEngine.listSavedKhqProjects(context)
+        val discoveredFonts = MangaPreferencesStore.discoverLocalFonts(context, imported.embeddedFonts)
         _uiState.update {
             it.copy(
                 activeMangaProject = imported,
                 savedKhqProjects = khqEntries,
+                mangaAvailableLocalFonts = discoveredFonts,
+                mangaActiveMaskedPanelId = null,
+                mangaSelectedPanelId = null,
                 currentScreen = AppScreen.MANGA_EDITOR,
                 activeDialog = EditorDialog.NONE,
                 mangaCanUndo = false,
@@ -11366,12 +11453,15 @@ class KodanimaViewModel : ViewModel() {
             KhqStorageEngine.saveProjectAtomic(context, current)
         }
         mangaPageManager.clear()
+        MangaLayerCompositor.clearCache()
         MangaBalloonEngine.clearCaches()
         val khqEntries = KhqStorageEngine.listSavedKhqProjects(context)
         _uiState.update {
             it.copy(
                 activeMangaProject = null,
                 savedKhqProjects = khqEntries,
+                mangaActiveMaskedPanelId = null,
+                mangaSelectedPanelId = null,
                 currentScreen = AppScreen.HOME,
                 mangaCanUndo = false,
                 mangaCanRedo = false
@@ -11444,17 +11534,20 @@ class KodanimaViewModel : ViewModel() {
     }
 
     fun selectMangaPage(index: Int) {
+        _uiState.update { it.copy(mangaActiveMaskedPanelId = null, mangaSelectedPanelId = null) }
         updateMangaWithHistory(recordUndo = false) { project ->
             mangaPageManager.navigateToPage(project, index)
         }
     }
 
     fun addMangaPage(context: Context) {
+        _uiState.update { it.copy(mangaActiveMaskedPanelId = null, mangaSelectedPanelId = null) }
         updateMangaWithHistory { project -> mangaPageManager.addPage(project) }
         _uiState.value.activeMangaProject?.let { KhqStorageEngine.saveProjectAtomic(context, it) }
     }
 
     fun duplicateActiveMangaPage(context: Context) {
+        _uiState.update { it.copy(mangaActiveMaskedPanelId = null, mangaSelectedPanelId = null) }
         updateMangaWithHistory { project ->
             mangaPageManager.duplicatePage(project, project.activePageIndex)
         }
@@ -11462,6 +11555,7 @@ class KodanimaViewModel : ViewModel() {
     }
 
     fun deleteActiveMangaPage(context: Context) {
+        _uiState.update { it.copy(mangaActiveMaskedPanelId = null, mangaSelectedPanelId = null) }
         updateMangaWithHistory { project ->
             mangaPageManager.deletePage(project, project.activePageIndex)
         }
@@ -11477,6 +11571,12 @@ class KodanimaViewModel : ViewModel() {
     fun toggleMangaOneBitInk() {
         updateMangaWithHistory(recordUndo = false) { project ->
             project.copy(crispOneBitInk = !project.crispOneBitInk)
+        }
+    }
+
+    fun setMangaStabilizerLevel(level: Int) {
+        updateMangaWithHistory(recordUndo = false) { project ->
+            project.copy(stabilizerLevel = level.coerceIn(0, 10))
         }
     }
 
@@ -11497,50 +11597,53 @@ class KodanimaViewModel : ViewModel() {
             val idx = page.activeLayerIndex.coerceIn(0, (page.layers.size - 1).coerceAtLeast(0))
             val layers = page.layers.toMutableList()
             val target = layers.getOrNull(idx) ?: return@updateActiveMangaPage page
-            if (target.isLocked || target.strokes.isEmpty()) return@updateActiveMangaPage page
+            if (target.isLocked || page.extrasFor(target.id).isFolder || target.strokes.isEmpty()) return@updateActiveMangaPage page
             layers[idx] = target.copy(strokes = emptyList())
             page.copy(layers = layers)
         }
     }
 
-    fun deleteMangaBalloon(balloonId: String) {
-        updateActiveMangaPage { page, _ ->
-            page.copy(balloons = page.balloons.filterNot { it.id == balloonId })
-        }
-    }
-
-    fun clearMangaPanels() {
-        updateActiveMangaPage { page, _ ->
-            if (page.panels.isEmpty()) page else page.copy(panels = emptyList())
-        }
-    }
-
     fun commitMangaStroke(stroke: DrawingStroke) {
         val activePageId = _uiState.value.activeMangaProject?.activePage?.id ?: return
-        val layerIdx = _uiState.value.activeMangaProject?.activePage?.activeLayerIndex ?: 0
+        val maskedPanelId = _uiState.value.mangaActiveMaskedPanelId
+        var committedLayerIdx = _uiState.value.activeMangaProject?.activePage?.activeLayerIndex ?: 0
         updateActiveMangaPage { page, _ ->
-            val idx = page.activeLayerIndex.coerceIn(0, (page.layers.size - 1).coerceAtLeast(0))
+            var idx = page.activeLayerIndex.coerceIn(0, (page.layers.size - 1).coerceAtLeast(0))
             val layers = page.layers.toMutableList()
+            val currentTarget = layers.getOrNull(idx)
+            if (currentTarget == null || page.extrasFor(currentTarget.id).isFolder) {
+                idx = layers.indexOfFirst { !page.extrasFor(it.id).isFolder }.takeIf { it >= 0 } ?: 0
+            }
             val target = layers.getOrNull(idx) ?: return@updateActiveMangaPage page
             if (target.isLocked) return@updateActiveMangaPage page
+            committedLayerIdx = idx
             layers[idx] = target.copy(strokes = target.strokes + stroke)
-            page.copy(layers = layers)
+            val nextExtras = if (maskedPanelId != null && page.extrasFor(target.id).ownerPanelId == null) {
+                page.layerExtras + (target.id to page.extrasFor(target.id).copy(ownerPanelId = maskedPanelId))
+            } else page.layerExtras
+            page.copy(layers = layers, activeLayerIndex = idx, layerExtras = nextExtras)
         }
         if (_uiState.value.connectionStatus == com.example.model.ConnectionStatus.CONNECTED) {
             val payload = org.json.JSONObject().apply {
-                put("layerIndex", layerIdx)
+                put("layerIndex", committedLayerIdx)
                 put("stroke", multiplayerEngine.strokeToJson(stroke))
             }.toString()
             multiplayerEngine.sendKhqDelta(
                 CoopKhqDelta(
                     pageId = activePageId,
-                    peerId = _uiState.value.userAccount.id,
+                    peerId = _uiState.value.userAccount.id.ifBlank { "peer" },
                     opSeq = multiplayerEngine.coopStateCoordinator.nextLocalOpSeq(),
                     opType = CoopKhqOpType.STROKE_END,
                     payloadJson = payload
                 )
             )
         }
+    }
+
+    // --- Koma Vector Panels (Templates, Freeform Draw, Vertex Edit, Lock, Symbol-Mask Isolation) ---
+
+    fun selectMangaPanel(panelId: String?) {
+        _uiState.update { it.copy(mangaSelectedPanelId = panelId) }
     }
 
     fun applyMangaPanelTemplate(kind: PanelTemplateKind, gutterX: Float, gutterY: Float) {
@@ -11553,13 +11656,78 @@ class KodanimaViewModel : ViewModel() {
             gutterX = gutterX,
             gutterY = gutterY
         )
+        _uiState.update { it.copy(mangaSelectedPanelId = panels.firstOrNull()?.id, mangaActiveMaskedPanelId = null) }
         updateActiveMangaPage { page, _ -> page.copy(panels = panels) }
         broadcastPanelsKhqDelta(proj.activePage.id, panels)
     }
 
+    fun addFreeformMangaPanel(panel: VectorPanelFrame) {
+        val pageId = _uiState.value.activeMangaProject?.activePage?.id ?: return
+        updateActiveMangaPage { page, _ ->
+            page.copy(panels = page.panels + panel)
+        }
+        _uiState.update { it.copy(mangaSelectedPanelId = panel.id) }
+        val updatedPanels = _uiState.value.activeMangaProject?.activePage?.panels ?: return
+        broadcastPanelsKhqDelta(pageId, updatedPanels)
+    }
+
+    fun updateMangaPanel(panel: VectorPanelFrame, recordUndo: Boolean = true) {
+        val pageId = _uiState.value.activeMangaProject?.activePage?.id ?: return
+        updateActiveMangaPage(recordUndo = recordUndo) { page, _ ->
+            val updated = page.panels.map { existing ->
+                if (existing.id == panel.id) {
+                    val onlyLockChanged = existing.isLocked != panel.isLocked &&
+                        existing.pointsX == panel.pointsX &&
+                        existing.pointsY == panel.pointsY
+                    if (existing.isLocked && !onlyLockChanged) existing else panel
+                } else existing
+            }
+            page.copy(panels = updated)
+        }
+        val updatedPanels = _uiState.value.activeMangaProject?.activePage?.panels ?: return
+        broadcastPanelsKhqDelta(pageId, updatedPanels)
+    }
+
+    fun toggleMangaPanelLock(panelId: String) {
+        val pageId = _uiState.value.activeMangaProject?.activePage?.id ?: return
+        updateActiveMangaPage(recordUndo = false) { page, _ ->
+            page.copy(panels = page.panels.map { if (it.id == panelId) it.copy(isLocked = !it.isLocked) else it })
+        }
+        val updatedPanels = _uiState.value.activeMangaProject?.activePage?.panels ?: return
+        broadcastPanelsKhqDelta(pageId, updatedPanels)
+    }
+
+    fun deleteMangaPanel(panelId: String) {
+        val page = _uiState.value.activeMangaProject?.activePage ?: return
+        val target = page.panels.firstOrNull { it.id == panelId } ?: return
+        if (target.isLocked) return
+        updateActiveMangaPage { p, _ ->
+            p.copy(panels = p.panels.filterNot { it.id == panelId })
+        }
+        _uiState.update { st ->
+            st.copy(
+                mangaSelectedPanelId = if (st.mangaSelectedPanelId == panelId) null else st.mangaSelectedPanelId,
+                mangaActiveMaskedPanelId = if (st.mangaActiveMaskedPanelId == panelId) null else st.mangaActiveMaskedPanelId
+            )
+        }
+        val updatedPanels = _uiState.value.activeMangaProject?.activePage?.panels ?: return
+        broadcastPanelsKhqDelta(page.id, updatedPanels)
+    }
+
+    fun clearMangaPanels() {
+        val pageId = _uiState.value.activeMangaProject?.activePage?.id ?: return
+        updateActiveMangaPage { page, _ ->
+            val unlockedRemain = page.panels.filter { it.isLocked }
+            if (unlockedRemain.size == page.panels.size) page else page.copy(panels = unlockedRemain)
+        }
+        _uiState.update { it.copy(mangaActiveMaskedPanelId = null, mangaSelectedPanelId = null) }
+        val updatedPanels = _uiState.value.activeMangaProject?.activePage?.panels ?: return
+        broadcastPanelsKhqDelta(pageId, updatedPanels)
+    }
+
     fun knifeCutMangaPanels(x1: Float, y1: Float, x2: Float, y2: Float) {
         val page = _uiState.value.activeMangaProject?.activePage ?: return
-        val nextPanels = ArrayList<com.example.model.VectorPanelFrame>()
+        val nextPanels = ArrayList<VectorPanelFrame>()
         var didCut = false
         for (panel in page.panels) {
             val split = MangaPanelEngine.knifeCutPanel(panel, x1, y1, x2, y2)
@@ -11577,14 +11745,62 @@ class KodanimaViewModel : ViewModel() {
         }
     }
 
-    private fun broadcastPanelsKhqDelta(pageId: String, panels: List<com.example.model.VectorPanelFrame>) {
+    fun enterMangaPanelMaskMode(panelId: String) {
+        val page = _uiState.value.activeMangaProject?.activePage ?: return
+        val panel = page.panels.firstOrNull { it.id == panelId } ?: return
+        var createdLayer: Layer? = null
+        updateActiveMangaPage(recordUndo = false) { p, _ ->
+            val existingIdx = p.layers.indexOfFirst { layer ->
+                !p.extrasFor(layer.id).isFolder && p.extrasFor(layer.id).ownerPanelId == panelId
+            }
+            if (existingIdx >= 0) {
+                p.copy(activeLayerIndex = existingIdx)
+            } else {
+                val newLayer = Layer(name = "Arte ${panel.name}")
+                createdLayer = newLayer
+                val newExtras = p.layerExtras + (newLayer.id to MangaLayerExtras(layerId = newLayer.id, ownerPanelId = panelId))
+                p.copy(
+                    layers = listOf(newLayer) + p.layers,
+                    activeLayerIndex = 0,
+                    layerExtras = newExtras
+                )
+            }
+        }
+        _uiState.update {
+            it.copy(
+                mangaActiveMaskedPanelId = panelId,
+                mangaSelectedPanelId = panelId,
+                statusMessage = "Editando dentro do ${panel.name} (Máscara Koma)"
+            )
+        }
+        if (_uiState.value.connectionStatus == com.example.model.ConnectionStatus.CONNECTED) {
+            createdLayer?.let { layer ->
+                multiplayerEngine.sendKhqDelta(
+                    CoopKhqDelta(
+                        pageId = page.id,
+                        peerId = _uiState.value.userAccount.id.ifBlank { "peer" },
+                        opSeq = multiplayerEngine.coopStateCoordinator.nextLocalOpSeq(),
+                        opType = CoopKhqOpType.LAYER_SYNC,
+                        payloadJson = FileImportExportManager.layerToJson(layer).toString()
+                    )
+                )
+            }
+            _uiState.value.activeMangaProject?.activePage?.let { broadcastLayerExtrasKhqDelta(it) }
+        }
+    }
+
+    fun exitMangaPanelMaskMode() {
+        _uiState.update { it.copy(mangaActiveMaskedPanelId = null) }
+    }
+
+    private fun broadcastPanelsKhqDelta(pageId: String, panels: List<VectorPanelFrame>) {
         if (_uiState.value.connectionStatus != com.example.model.ConnectionStatus.CONNECTED) return
         val arr = org.json.JSONArray()
         panels.forEach { arr.put(it.toJson()) }
         multiplayerEngine.sendKhqDelta(
             CoopKhqDelta(
                 pageId = pageId,
-                peerId = _uiState.value.userAccount.id,
+                peerId = _uiState.value.userAccount.id.ifBlank { "peer" },
                 opSeq = multiplayerEngine.coopStateCoordinator.nextLocalOpSeq(),
                 opType = CoopKhqOpType.PANEL_SYNC,
                 payloadJson = org.json.JSONObject().put("panels", arr).toString()
@@ -11592,19 +11808,55 @@ class KodanimaViewModel : ViewModel() {
         )
     }
 
+    // --- Balloons & Independent Loose SFX Texts (CRUD + Rotate + Warp + Lock + LAN Sync) ---
+
     fun addMangaBalloon(balloon: SpeechBalloon) {
         val pageId = _uiState.value.activeMangaProject?.activePage?.id ?: return
         updateActiveMangaPage { page, _ ->
             page.copy(balloons = page.balloons + balloon)
         }
+        broadcastBalloonKhqDelta(pageId, balloon)
+    }
+
+    fun updateMangaBalloon(balloon: SpeechBalloon, recordUndo: Boolean = true) {
+        val pageId = _uiState.value.activeMangaProject?.activePage?.id ?: return
+        updateActiveMangaPage(recordUndo = recordUndo) { page, _ ->
+            page.copy(
+                balloons = page.balloons.map { existing ->
+                    if (existing.id == balloon.id) {
+                        if (existing.isLocked && balloon.isLocked) existing else balloon
+                    } else existing
+                }
+            )
+        }
+        broadcastBalloonKhqDelta(pageId, balloon)
+    }
+
+    fun toggleMangaBalloonLock(balloonId: String) {
+        val page = _uiState.value.activeMangaProject?.activePage ?: return
+        val target = page.balloons.firstOrNull { it.id == balloonId } ?: return
+        updateMangaBalloon(target.copy(isLocked = !target.isLocked), recordUndo = false)
+    }
+
+    fun deleteMangaBalloon(balloonId: String) {
+        val page = _uiState.value.activeMangaProject?.activePage ?: return
+        val target = page.balloons.firstOrNull { it.id == balloonId } ?: return
+        if (target.isLocked) return
+        updateActiveMangaPage { p, _ ->
+            p.copy(balloons = p.balloons.filterNot { it.id == balloonId })
+        }
         if (_uiState.value.connectionStatus == com.example.model.ConnectionStatus.CONNECTED) {
+            val payload = org.json.JSONObject().apply {
+                put("action", "delete")
+                put("id", balloonId)
+            }.toString()
             multiplayerEngine.sendKhqDelta(
                 CoopKhqDelta(
-                    pageId = pageId,
-                    peerId = _uiState.value.userAccount.id,
+                    pageId = page.id,
+                    peerId = _uiState.value.userAccount.id.ifBlank { "peer" },
                     opSeq = multiplayerEngine.coopStateCoordinator.nextLocalOpSeq(),
                     opType = CoopKhqOpType.BALLOON_SYNC,
-                    payloadJson = balloon.toJson().toString()
+                    payloadJson = payload
                 )
             )
         }
@@ -11614,7 +11866,7 @@ class KodanimaViewModel : ViewModel() {
         updateActiveMangaPage(recordUndo = false) { page, _ ->
             page.copy(
                 balloons = page.balloons.map { b ->
-                    if (b.id == balloonId) {
+                    if (b.id == balloonId && !b.isLocked) {
                         b.copy(
                             centerX = b.centerX + dx,
                             centerY = b.centerY + dy,
@@ -11627,13 +11879,107 @@ class KodanimaViewModel : ViewModel() {
         }
     }
 
+    private fun broadcastBalloonKhqDelta(pageId: String, balloon: SpeechBalloon) {
+        if (_uiState.value.connectionStatus != com.example.model.ConnectionStatus.CONNECTED) return
+        multiplayerEngine.sendKhqDelta(
+            CoopKhqDelta(
+                pageId = pageId,
+                peerId = _uiState.value.userAccount.id.ifBlank { "peer" },
+                opSeq = multiplayerEngine.coopStateCoordinator.nextLocalOpSeq(),
+                opType = CoopKhqOpType.BALLOON_SYNC,
+                payloadJson = balloon.toJson().toString()
+            )
+        )
+    }
+
+    fun addMangaLooseText(item: MangaLooseText) {
+        val pageId = _uiState.value.activeMangaProject?.activePage?.id ?: return
+        updateActiveMangaPage { page, _ ->
+            page.copy(looseTexts = page.looseTexts + item)
+        }
+        broadcastLooseTextKhqDelta(pageId, item, isDelete = false)
+    }
+
+    fun updateMangaLooseText(item: MangaLooseText, recordUndo: Boolean = true) {
+        val pageId = _uiState.value.activeMangaProject?.activePage?.id ?: return
+        updateActiveMangaPage(recordUndo = recordUndo) { page, _ ->
+            page.copy(
+                looseTexts = page.looseTexts.map { existing ->
+                    if (existing.id == item.id) {
+                        if (existing.isLocked && item.isLocked) existing else item
+                    } else existing
+                }
+            )
+        }
+        broadcastLooseTextKhqDelta(pageId, item, isDelete = false)
+    }
+
+    fun toggleMangaLooseTextLock(id: String) {
+        val page = _uiState.value.activeMangaProject?.activePage ?: return
+        val target = page.looseTexts.firstOrNull { it.id == id } ?: return
+        updateMangaLooseText(target.copy(isLocked = !target.isLocked), recordUndo = false)
+    }
+
+    fun deleteMangaLooseText(id: String) {
+        val page = _uiState.value.activeMangaProject?.activePage ?: return
+        val target = page.looseTexts.firstOrNull { it.id == id } ?: return
+        if (target.isLocked) return
+        updateActiveMangaPage { p, _ ->
+            p.copy(looseTexts = p.looseTexts.filterNot { it.id == id })
+        }
+        broadcastLooseTextKhqDelta(page.id, target, isDelete = true)
+    }
+
+    fun moveMangaLooseText(id: String, dx: Float, dy: Float) {
+        updateActiveMangaPage(recordUndo = false) { page, _ ->
+            page.copy(
+                looseTexts = page.looseTexts.map { lt ->
+                    if (lt.id == id && !lt.isLocked) lt.copy(x = lt.x + dx, y = lt.y + dy) else lt
+                }
+            )
+        }
+    }
+
+    private fun broadcastLooseTextKhqDelta(pageId: String, item: MangaLooseText, isDelete: Boolean) {
+        if (_uiState.value.connectionStatus != com.example.model.ConnectionStatus.CONNECTED) return
+        val payload = if (isDelete) {
+            org.json.JSONObject().apply {
+                put("action", "delete")
+                put("id", item.id)
+            }.toString()
+        } else {
+            item.toJson().toString()
+        }
+        multiplayerEngine.sendKhqDelta(
+            CoopKhqDelta(
+                pageId = pageId,
+                peerId = _uiState.value.userAccount.id.ifBlank { "peer" },
+                opSeq = multiplayerEngine.coopStateCoordinator.nextLocalOpSeq(),
+                opType = CoopKhqOpType.TEXT_SYNC,
+                payloadJson = payload
+            )
+        )
+    }
+
     fun importMangaFont(context: Context, uri: Uri) {
         val font = MangaBalloonEngine.importFontFromUri(context, uri)
         if (font != null) {
             updateMangaWithHistory(recordUndo = false) { proj ->
-                proj.copy(embeddedFonts = proj.embeddedFonts + font)
+                val withoutDup = proj.embeddedFonts.filterNot {
+                    it.sha256.isNotBlank() && it.sha256 == font.sha256
+                }
+                proj.copy(embeddedFonts = withoutDup + font)
             }
-            _uiState.update { it.copy(statusMessage = "Fonte '${font.name}' incorporada ao .khq!") }
+            val discovered = MangaPreferencesStore.discoverLocalFonts(
+                context,
+                _uiState.value.activeMangaProject?.embeddedFonts ?: emptyList()
+            )
+            _uiState.update {
+                it.copy(
+                    mangaAvailableLocalFonts = discovered,
+                    statusMessage = "Fonte '${font.name}' incorporada ao .khq!"
+                )
+            }
         } else {
             _uiState.update { it.copy(statusMessage = "Não foi possível ler o arquivo de fonte.") }
         }
@@ -11645,18 +11991,160 @@ class KodanimaViewModel : ViewModel() {
         }
     }
 
+    // --- Compact Small UI Manga Layers, Folders, 26 Blend Modes, KVM (Normal/Mask/Blur) & HSL ---
+
     fun selectMangaLayer(index: Int) {
         updateActiveMangaPage(recordUndo = false) { page, _ ->
             page.copy(activeLayerIndex = index.coerceIn(0, (page.layers.size - 1).coerceAtLeast(0)))
         }
     }
 
-    fun addMangaLayer() {
+    fun addMangaLayer(parentFolderId: String? = null) {
+        val pageId = _uiState.value.activeMangaProject?.activePage?.id ?: return
+        var created: Layer? = null
         updateActiveMangaPage { page, _ ->
             val newLayer = Layer(name = "Camada ${page.layers.size + 1}")
+            created = newLayer
             val nextLayers = listOf(newLayer) + page.layers
-            page.copy(layers = nextLayers, activeLayerIndex = 0)
+            val nextExtras = if (parentFolderId != null || _uiState.value.mangaActiveMaskedPanelId != null) {
+                page.layerExtras + (newLayer.id to MangaLayerExtras(
+                    layerId = newLayer.id,
+                    parentFolderId = parentFolderId,
+                    ownerPanelId = _uiState.value.mangaActiveMaskedPanelId
+                ))
+            } else page.layerExtras
+            page.copy(layers = nextLayers, activeLayerIndex = 0, layerExtras = nextExtras)
         }
+        if (_uiState.value.connectionStatus == com.example.model.ConnectionStatus.CONNECTED) {
+            created?.let { layer ->
+                multiplayerEngine.sendKhqDelta(
+                    CoopKhqDelta(
+                        pageId = pageId,
+                        peerId = _uiState.value.userAccount.id.ifBlank { "peer" },
+                        opSeq = multiplayerEngine.coopStateCoordinator.nextLocalOpSeq(),
+                        opType = CoopKhqOpType.LAYER_SYNC,
+                        payloadJson = FileImportExportManager.layerToJson(layer).toString()
+                    )
+                )
+            }
+            _uiState.value.activeMangaProject?.activePage?.let { broadcastLayerExtrasKhqDelta(it) }
+        }
+    }
+
+    fun createMangaLayerFolder() {
+        val pageId = _uiState.value.activeMangaProject?.activePage?.id ?: return
+        var createdFolder: Layer? = null
+        updateActiveMangaPage { page, _ ->
+            val folderCount = page.layers.count { page.extrasFor(it.id).isFolder }
+            val folderLayer = Layer(name = "Pasta ${folderCount + 1}")
+            createdFolder = folderLayer
+            val nextExtras = page.layerExtras + (folderLayer.id to MangaLayerExtras(
+                layerId = folderLayer.id,
+                isFolder = true,
+                isExpanded = true
+            ))
+            page.copy(
+                layers = listOf(folderLayer) + page.layers,
+                activeLayerIndex = 0,
+                layerExtras = nextExtras
+            )
+        }
+        if (_uiState.value.connectionStatus == com.example.model.ConnectionStatus.CONNECTED) {
+            createdFolder?.let { folder ->
+                multiplayerEngine.sendKhqDelta(
+                    CoopKhqDelta(
+                        pageId = pageId,
+                        peerId = _uiState.value.userAccount.id.ifBlank { "peer" },
+                        opSeq = multiplayerEngine.coopStateCoordinator.nextLocalOpSeq(),
+                        opType = CoopKhqOpType.LAYER_SYNC,
+                        payloadJson = FileImportExportManager.layerToJson(folder).toString()
+                    )
+                )
+            }
+            _uiState.value.activeMangaProject?.activePage?.let { broadcastLayerExtrasKhqDelta(it) }
+        }
+    }
+
+    fun toggleMangaFolderExpanded(layerId: String) {
+        updateActiveMangaPage(recordUndo = false) { page, _ ->
+            val cur = page.extrasFor(layerId)
+            page.copy(layerExtras = page.layerExtras + (layerId to cur.copy(isExpanded = !cur.isExpanded)))
+        }
+    }
+
+    fun assignMangaLayerParentFolder(layerId: String, folderId: String?) {
+        if (layerId == folderId) return
+        updateActiveMangaPage { page, _ ->
+            val cur = page.extrasFor(layerId)
+            if (cur.isFolder) return@updateActiveMangaPage page
+            page.copy(layerExtras = page.layerExtras + (layerId to cur.copy(parentFolderId = folderId)))
+        }
+        _uiState.value.activeMangaProject?.activePage?.let { broadcastLayerExtrasKhqDelta(it) }
+    }
+
+    fun setMangaLayerMangaBlend(layerId: String, mode: MangaBlendMode) {
+        updateActiveMangaPage { page, _ ->
+            val cur = page.extrasFor(layerId)
+            val legacyBlend = when (mode) {
+                MangaBlendMode.MULTIPLY -> LayerBlendEffect.MULTIPLY
+                MangaBlendMode.SCREEN -> LayerBlendEffect.SCREEN
+                MangaBlendMode.ADD, MangaBlendMode.ADD_GLOW -> LayerBlendEffect.ADD
+                else -> LayerBlendEffect.NORMAL
+            }
+            val updatedLayers = page.layers.map { if (it.id == layerId) it.copy(blendEffect = legacyBlend) else it }
+            page.copy(
+                layers = updatedLayers,
+                layerExtras = page.layerExtras + (layerId to cur.copy(blendMode = mode))
+            )
+        }
+        _uiState.value.activeMangaProject?.activePage?.let { broadcastLayerExtrasKhqDelta(it) }
+    }
+
+    fun setMangaLayerKvm(layerId: String, kvm: MangaKvmMode, blurRadiusPx: Float? = null) {
+        updateActiveMangaPage { page, _ ->
+            val cur = page.extrasFor(layerId)
+            val updated = cur.copy(
+                kvmMode = kvm,
+                blurRadiusPx = (blurRadiusPx ?: cur.blurRadiusPx).coerceIn(0f, 32f)
+            )
+            page.copy(layerExtras = page.layerExtras + (layerId to updated))
+        }
+        _uiState.value.activeMangaProject?.activePage?.let { broadcastLayerExtrasKhqDelta(it) }
+    }
+
+    fun setMangaLayerHsl(layerId: String, hueDeg: Float, satDelta: Float, lumDelta: Float) {
+        updateActiveMangaPage(recordUndo = false) { page, _ ->
+            val cur = page.extrasFor(layerId)
+            val updated = cur.copy(
+                hueDeg = hueDeg.coerceIn(-180f, 180f),
+                satDelta = satDelta.coerceIn(-100f, 100f),
+                lumDelta = lumDelta.coerceIn(-100f, 100f)
+            )
+            page.copy(layerExtras = page.layerExtras + (layerId to updated))
+        }
+        _uiState.value.activeMangaProject?.activePage?.let { broadcastLayerExtrasKhqDelta(it) }
+    }
+
+    fun renameMangaLayer(layerId: String, name: String) {
+        val clean = name.trim().ifBlank { return }
+        updateActiveMangaPage { page, _ ->
+            page.copy(layers = page.layers.map { if (it.id == layerId) it.copy(name = clean) else it })
+        }
+    }
+
+    private fun broadcastLayerExtrasKhqDelta(page: com.example.model.MangaPage) {
+        if (_uiState.value.connectionStatus != com.example.model.ConnectionStatus.CONNECTED) return
+        val arr = org.json.JSONArray()
+        page.layerExtras.values.forEach { arr.put(it.toJson()) }
+        multiplayerEngine.sendKhqDelta(
+            CoopKhqDelta(
+                pageId = page.id,
+                peerId = _uiState.value.userAccount.id.ifBlank { "peer" },
+                opSeq = multiplayerEngine.coopStateCoordinator.nextLocalOpSeq(),
+                opType = CoopKhqOpType.LAYER_EXTRAS_SYNC,
+                payloadJson = org.json.JSONObject().put("layerExtras", arr).toString()
+            )
+        )
     }
 
     fun toggleMangaLayerVisibility(index: Int) {
@@ -11681,10 +12169,8 @@ class KodanimaViewModel : ViewModel() {
     }
 
     fun setMangaLayerBlend(index: Int, blend: LayerBlendEffect) {
-        updateActiveMangaPage { page, _ ->
-            val layers = page.layers.mapIndexed { i, l -> if (i == index) l.copy(blendEffect = blend) else l }
-            page.copy(layers = layers)
-        }
+        val layerId = _uiState.value.activeMangaProject?.activePage?.layers?.getOrNull(index)?.id ?: return
+        setMangaLayerMangaBlend(layerId, MangaBlendMode.fromLayerBlendEffect(blend))
     }
 
     fun moveMangaLayer(fromIndex: Int, toIndex: Int) {
@@ -11701,12 +12187,184 @@ class KodanimaViewModel : ViewModel() {
         updateActiveMangaPage { page, _ ->
             if (page.layers.size <= 1 || index !in page.layers.indices) return@updateActiveMangaPage page
             val list = page.layers.toMutableList()
-            list.removeAt(index)
-            page.copy(layers = list, activeLayerIndex = page.activeLayerIndex.coerceIn(0, list.lastIndex))
+            val removed = list.removeAt(index)
+            val cleanedExtras = HashMap<String, MangaLayerExtras>(page.layerExtras.size)
+            for ((k, v) in page.layerExtras) {
+                if (k == removed.id) continue
+                cleanedExtras[k] = if (v.parentFolderId == removed.id) v.copy(parentFolderId = null) else v
+            }
+            page.copy(
+                layers = list,
+                activeLayerIndex = page.activeLayerIndex.coerceIn(0, list.lastIndex),
+                layerExtras = cleanedExtras
+            )
         }
     }
 
-    private fun applyIncomingKhqDelta(delta: CoopKhqDelta) {
+    // --- Automatic Chunked Background LAN Font Sync ---
+
+    private fun ensureLocalFontOrRequestLan(
+        pageId: String,
+        fontAssetPath: String,
+        fontHashSha256: String
+    ) {
+        if (fontHashSha256.isBlank()) return
+        if (_uiState.value.connectionStatus != com.example.model.ConnectionStatus.CONNECTED) return
+        val proj = _uiState.value.activeMangaProject
+        val alreadyHas = (proj?.embeddedFonts?.any { it.sha256 == fontHashSha256 } == true) ||
+            _uiState.value.mangaAvailableLocalFonts.any { it.sha256 == fontHashSha256 } ||
+            MangaBalloonEngine.extractFontBytes(appContext, fontAssetPath, fontHashSha256, proj?.embeddedFonts ?: emptyList()) != null
+        if (alreadyHas) return
+        if (!mangaRequestedFontHashes.add(fontHashSha256)) return
+
+        val payload = org.json.JSONObject().apply {
+            put("sha256", fontHashSha256)
+            put("fontAssetPath", fontAssetPath)
+        }.toString()
+        multiplayerEngine.sendKhqDelta(
+            CoopKhqDelta(
+                pageId = pageId.ifBlank { "global_manga" },
+                peerId = _uiState.value.userAccount.id.ifBlank { "peer" },
+                opSeq = multiplayerEngine.coopStateCoordinator.nextLocalOpSeq(),
+                opType = CoopKhqOpType.FONT_REQUEST,
+                payloadJson = payload
+            )
+        )
+    }
+
+    private fun handleIncomingFontRequest(pageId: String, payloadJson: String) {
+        val obj = runCatching { org.json.JSONObject(payloadJson) }.getOrNull() ?: return
+        val sha = obj.optString("sha256", "")
+        val path = obj.optString("fontAssetPath", "")
+        if (sha.isBlank() && path.isBlank()) return
+        val embedded = _uiState.value.activeMangaProject?.embeddedFonts ?: emptyList()
+        val found = MangaBalloonEngine.extractFontBytes(appContext, path, sha, embedded) ?: return
+        val (fileName, bytes) = found
+        val resolvedSha = sha.ifBlank { MangaPreferencesStore.sha256Hex(bytes) }
+        val peerId = _uiState.value.userAccount.id.ifBlank { "peer" }
+        val safePageId = pageId.ifBlank { "global_manga" }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val chunkSize = 16 * 1024
+            val totalChunks = ((bytes.size + chunkSize - 1) / chunkSize).coerceAtLeast(1)
+            val metaPayload = org.json.JSONObject().apply {
+                put("sha256", resolvedSha)
+                put("fileName", fileName)
+                put("totalChunks", totalChunks)
+                put("totalBytes", bytes.size)
+            }.toString()
+            multiplayerEngine.sendKhqDelta(
+                CoopKhqDelta(
+                    pageId = safePageId,
+                    peerId = peerId,
+                    opSeq = multiplayerEngine.coopStateCoordinator.nextLocalOpSeq(),
+                    opType = CoopKhqOpType.FONT_CHUNK_META,
+                    payloadJson = metaPayload
+                )
+            )
+            for (cIdx in 0 until totalChunks) {
+                val start = cIdx * chunkSize
+                val end = minOf(bytes.size, start + chunkSize)
+                val slice = bytes.copyOfRange(start, end)
+                val b64 = Base64.getEncoder().encodeToString(slice)
+                val dataPayload = org.json.JSONObject().apply {
+                    put("sha256", resolvedSha)
+                    put("chunkIndex", cIdx)
+                    put("dataBase64", b64)
+                }.toString()
+                multiplayerEngine.sendKhqDelta(
+                    CoopKhqDelta(
+                        pageId = safePageId,
+                        peerId = peerId,
+                        opSeq = multiplayerEngine.coopStateCoordinator.nextLocalOpSeq(),
+                        opType = CoopKhqOpType.FONT_CHUNK_DATA,
+                        payloadJson = dataPayload
+                    )
+                )
+            }
+        }
+    }
+
+    private fun handleIncomingFontChunkMeta(payloadJson: String) {
+        val obj = runCatching { org.json.JSONObject(payloadJson) }.getOrNull() ?: return
+        val sha = obj.optString("sha256", "").trim()
+        val fileName = obj.optString("fileName", "synced_font.ttf")
+        val totalChunks = obj.optInt("totalChunks", 0)
+        if (sha.isBlank() || totalChunks <= 0) return
+        mangaIncomingFontTransfers.putIfAbsent(
+            sha,
+            MangaFontTransferBuffer(sha256 = sha, fileName = fileName, totalChunks = totalChunks)
+        )
+    }
+
+    private fun handleIncomingFontChunkData(payloadJson: String) {
+        val obj = runCatching { org.json.JSONObject(payloadJson) }.getOrNull() ?: return
+        val sha = obj.optString("sha256", "").trim()
+        val chunkIndex = obj.optInt("chunkIndex", -1)
+        val b64 = obj.optString("dataBase64", "")
+        if (sha.isBlank() || chunkIndex < 0 || b64.isBlank()) return
+        val buf = mangaIncomingFontTransfers[sha] ?: return
+        val decoded = runCatching { Base64.getDecoder().decode(b64) }.getOrNull() ?: return
+        buf.chunks[chunkIndex] = decoded
+        if (buf.chunks.size >= buf.totalChunks) {
+            val removed = mangaIncomingFontTransfers.remove(sha) ?: return
+            val baos = ByteArrayOutputStream()
+            for (i in 0 until removed.totalChunks) {
+                val part = removed.chunks[i] ?: return
+                baos.write(part)
+            }
+            val fullBytes = baos.toByteArray()
+            if (MangaPreferencesStore.sha256Hex(fullBytes) != sha) {
+                mangaRequestedFontHashes.remove(sha)
+                return
+            }
+            val ctx = appContext
+            val persisted = if (ctx != null) {
+                MangaPreferencesStore.persistSyncedFont(ctx, removed.fileName, fullBytes)
+            } else {
+                MangaFontAsset(
+                    name = removed.fileName.substringBeforeLast('.'),
+                    entryName = "fonts/${removed.fileName}",
+                    base64Bytes = Base64.getEncoder().encodeToString(fullBytes),
+                    sha256 = sha
+                )
+            } ?: return
+            MangaBalloonEngine.invalidateTypeface(sha)
+            MangaBalloonEngine.invalidateTypeface(persisted.entryName)
+            _uiState.update { state ->
+                val proj = state.activeMangaProject
+                val updatedProj = proj?.let { p ->
+                    val filtered = p.embeddedFonts.filterNot { it.sha256 == sha }
+                    p.copy(embeddedFonts = filtered + persisted, updatedAt = System.currentTimeMillis())
+                }
+                val updatedFonts = (state.mangaAvailableLocalFonts.filterNot { it.sha256 == sha }) + persisted
+                state.copy(
+                    activeMangaProject = updatedProj,
+                    mangaAvailableLocalFonts = updatedFonts.sortedBy { it.name.lowercase() },
+                    statusMessage = "Fonte LAN sincronizada: ${persisted.name}"
+                )
+            }
+        }
+    }
+
+    internal fun applyIncomingKhqDelta(delta: CoopKhqDelta) {
+        when (delta.opType) {
+            CoopKhqOpType.FONT_REQUEST -> {
+                handleIncomingFontRequest(delta.pageId, delta.payloadJson)
+                return
+            }
+            CoopKhqOpType.FONT_CHUNK_META -> {
+                handleIncomingFontChunkMeta(delta.payloadJson)
+                return
+            }
+            CoopKhqOpType.FONT_CHUNK_DATA -> {
+                handleIncomingFontChunkData(delta.payloadJson)
+                return
+            }
+            else -> Unit
+        }
+
+        val fontsToRequest = ArrayList<Pair<String, String>>()
         _uiState.update { state ->
             val proj = state.activeMangaProject ?: return@update state
             val pageIdx = proj.pages.indexOfFirst { it.id == delta.pageId }
@@ -11729,15 +12387,38 @@ class KodanimaViewModel : ViewModel() {
                     val obj = runCatching { org.json.JSONObject(delta.payloadJson) }.getOrNull() ?: return@update state
                     val arr = obj.optJSONArray("panels") ?: return@update state
                     val panels = (0 until arr.length()).mapNotNull { i ->
-                        arr.optJSONObject(i)?.let { com.example.model.VectorPanelFrame.fromJson(it) }
+                        arr.optJSONObject(i)?.let { VectorPanelFrame.fromJson(it) }
                     }
                     targetPage.copy(panels = panels)
                 }
                 CoopKhqOpType.BALLOON_SYNC -> {
                     val obj = runCatching { org.json.JSONObject(delta.payloadJson) }.getOrNull() ?: return@update state
-                    val b = SpeechBalloon.fromJson(obj)
-                    if (targetPage.balloons.any { it.id == b.id }) targetPage else {
-                        targetPage.copy(balloons = targetPage.balloons + b)
+                    if (obj.optString("action") == "delete") {
+                        val delId = obj.optString("id", "")
+                        targetPage.copy(balloons = targetPage.balloons.filterNot { it.id == delId })
+                    } else {
+                        val b = SpeechBalloon.fromJson(obj)
+                        if (b.fontHashSha256.isNotBlank()) fontsToRequest.add(b.fontAssetPath to b.fontHashSha256)
+                        val exists = targetPage.balloons.any { it.id == b.id }
+                        targetPage.copy(
+                            balloons = if (exists) targetPage.balloons.map { if (it.id == b.id) b else it }
+                            else targetPage.balloons + b
+                        )
+                    }
+                }
+                CoopKhqOpType.TEXT_SYNC -> {
+                    val obj = runCatching { org.json.JSONObject(delta.payloadJson) }.getOrNull() ?: return@update state
+                    if (obj.optString("action") == "delete") {
+                        val delId = obj.optString("id", "")
+                        targetPage.copy(looseTexts = targetPage.looseTexts.filterNot { it.id == delId })
+                    } else {
+                        val lt = MangaLooseText.fromJson(obj)
+                        if (lt.fontHashSha256.isNotBlank()) fontsToRequest.add(lt.fontAssetPath to lt.fontHashSha256)
+                        val exists = targetPage.looseTexts.any { it.id == lt.id }
+                        targetPage.copy(
+                            looseTexts = if (exists) targetPage.looseTexts.map { if (it.id == lt.id) lt else it }
+                            else targetPage.looseTexts + lt
+                        )
                     }
                 }
                 CoopKhqOpType.LAYER_SYNC -> {
@@ -11747,13 +12428,33 @@ class KodanimaViewModel : ViewModel() {
                         targetPage.copy(layers = listOf(layer) + targetPage.layers)
                     }
                 }
-                CoopKhqOpType.PAGE_SNAPSHOT -> {
-                    KhqStorageEngine.jsonToPage(delta.payloadJson, pageIdx)
+                CoopKhqOpType.LAYER_EXTRAS_SYNC -> {
+                    val obj = runCatching { org.json.JSONObject(delta.payloadJson) }.getOrNull() ?: return@update state
+                    val arr = obj.optJSONArray("layerExtras") ?: return@update state
+                    val map = LinkedHashMap<String, MangaLayerExtras>()
+                    for (i in 0 until arr.length()) {
+                        arr.optJSONObject(i)?.let { jo ->
+                            val ex = MangaLayerExtras.fromJson(jo)
+                            if (ex.layerId.isNotBlank()) map[ex.layerId] = ex
+                        }
+                    }
+                    targetPage.copy(layerExtras = map)
                 }
+                CoopKhqOpType.PAGE_SNAPSHOT -> {
+                    val snap = KhqStorageEngine.jsonToPage(delta.payloadJson, pageIdx)
+                    snap.balloons.forEach { if (it.fontHashSha256.isNotBlank()) fontsToRequest.add(it.fontAssetPath to it.fontHashSha256) }
+                    snap.looseTexts.forEach { if (it.fontHashSha256.isNotBlank()) fontsToRequest.add(it.fontAssetPath to it.fontHashSha256) }
+                    snap
+                }
+                CoopKhqOpType.FONT_REQUEST, CoopKhqOpType.FONT_CHUNK_META, CoopKhqOpType.FONT_CHUNK_DATA -> targetPage
             }
             val nextPages = proj.pages.toMutableList()
             nextPages[pageIdx] = updatedPage
             state.copy(activeMangaProject = proj.copy(pages = nextPages, updatedAt = System.currentTimeMillis()))
+        }
+
+        for ((path, hash) in fontsToRequest) {
+            ensureLocalFontOrRequestLan(delta.pageId, path, hash)
         }
     }
 }

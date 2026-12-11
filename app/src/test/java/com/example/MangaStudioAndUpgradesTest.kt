@@ -11,8 +11,14 @@ import com.example.engine.KhqStorageEngine
 import com.example.engine.KodanimaGraphicsEngine
 import com.example.engine.MangaBalloonEngine
 import com.example.engine.MangaBrushEngine
+import com.example.engine.MangaExportFormat
+import com.example.engine.MangaExportScope
+import com.example.engine.MangaExportShareEngine
+import com.example.engine.MangaLayerCompositor
 import com.example.engine.MangaPageManager
 import com.example.engine.MangaPanelEngine
+import com.example.engine.MangaPixelOps
+import com.example.engine.MangaPreferencesStore
 import com.example.engine.MangaResizeEngine
 import com.example.engine.MediaCodecVideoBackend
 import com.example.engine.NativeRustBridge
@@ -21,6 +27,7 @@ import com.example.engine.RenderBackendManager
 import com.example.engine.ResolutionResolver
 import com.example.engine.SparsePageKey
 import com.example.engine.SparsePagePool
+import com.example.engine.BalloonHitTarget
 import com.example.model.AppScreen
 import com.example.model.BalloonShape
 import com.example.model.BalloonTextDirection
@@ -31,8 +38,15 @@ import com.example.model.CoopKhqOpType
 import com.example.model.DrawingStroke
 import com.example.model.ExportContainer
 import com.example.model.ExportSettings
+import com.example.model.KomaDrawTool
+import com.example.model.KomaShapeKind
+import com.example.model.Layer
+import com.example.model.MangaBlendMode
 import com.example.model.MangaBrushType
 import com.example.model.MangaGuides
+import com.example.model.MangaKvmMode
+import com.example.model.MangaLayerExtras
+import com.example.model.MangaLooseText
 import com.example.model.MangaOrientation
 import com.example.model.MangaPage
 import com.example.model.MangaPageMode
@@ -49,7 +63,11 @@ import com.example.model.ResolutionSource
 import com.example.model.SpeechBalloon
 import com.example.model.StrokePoint
 import com.example.model.ToolType
+import com.example.model.VectorPanelFrame
 import com.example.viewmodel.KodanimaViewModel
+import java.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -426,5 +444,312 @@ class MangaStudioAndUpgradesTest {
         assertEquals(1, vm.uiState.value.activeMangaProject!!.activePageIndex)
         vm.executeMultiFingerGesture(com.example.model.MultiFingerGesture.THREE_FINGER_SWIPE_LEFT)
         assertEquals(0, vm.uiState.value.activeMangaProject!!.activePageIndex)
+    }
+
+    @Test
+    fun mangaStabilizerCatmullRomProducesSubPixelSmoothTaperedPoints() {
+        val jittery = listOf(
+            StrokePoint(10f, 50f, 0.3f),
+            StrokePoint(40f, 65f, 0.7f),
+            StrokePoint(70f, 40f, 1.0f),
+            StrokePoint(110f, 60f, 0.8f),
+            StrokePoint(150f, 52f, 0.2f)
+        )
+        val raw = MangaPixelOps.smoothAndTaperStroke(jittery, stabilizerLevel = 0, brush = MangaBrushType.G_PEN)
+        val stabilized = MangaPixelOps.smoothAndTaperStroke(jittery, stabilizerLevel = 9, brush = MangaBrushType.G_PEN)
+
+        assertTrue("Interpolated stroke must contain sub-pixel subdivisions", stabilized.size > jittery.size)
+        // High stabilizer reduces peak y-deviation vs jittery input
+        val rawRange = (raw.maxOf { it.y } - raw.minOf { it.y })
+        val stabRange = (stabilized.maxOf { it.y } - stabilized.minOf { it.y })
+        assertTrue("Stabilizer should smooth jitter ($stabRange <= $rawRange)", stabRange <= rawRange + 0.01f)
+        assertTrue("Endpoints should taper cleanly", stabilized.first().pressure <= 0.4f && stabilized.last().pressure <= 0.4f)
+    }
+
+    @Test
+    fun manga26BlendModesKvmHslAndFolderCompositingWorkCorrectly() {
+        assertEquals(26, MangaBlendMode.entries.size)
+        for (mode in MangaBlendMode.entries) {
+            val dst = intArrayOf(Color.argb(255, 180, 120, 90))
+            val src = intArrayOf(Color.argb(255, 90, 200, 140))
+            MangaPixelOps.composeLayerArgb(dst, src, mode, layerAlpha = 0.85f)
+            assertTrue("Alpha must remain valid for $mode", Color.alpha(dst[0]) in 0..255)
+        }
+
+        // Folder opacity & visibility + KVM MASK clipping + HSL adjustment
+        val folder = Layer(id = "fld_1", name = "Pasta Arte", opacity = 0.5f, isVisible = true)
+        val base = Layer(
+            id = "lay_base",
+            name = "Base",
+            strokes = listOf(
+                DrawingStroke(
+                    id = "s_base",
+                    tool = ToolType.PEN,
+                    color = 0xFFFF0000L,
+                    brushSize = 40f,
+                    points = listOf(StrokePoint(80f, 80f, 1f), StrokePoint(120f, 80f, 1f))
+                )
+            )
+        )
+        val maskClip = Layer(
+            id = "lay_mask",
+            name = "Sombra Clip",
+            strokes = listOf(
+                DrawingStroke(
+                    id = "s_mask",
+                    tool = ToolType.PEN,
+                    color = 0xFF0000FFL,
+                    brushSize = 80f,
+                    points = listOf(StrokePoint(20f, 20f, 1f), StrokePoint(180f, 180f, 1f))
+                )
+            )
+        )
+        val page = MangaPage(
+            widthPx = 200,
+            heightPx = 200,
+            layers = listOf(folder, maskClip, base),
+            layerExtras = mapOf(
+                folder.id to MangaLayerExtras(layerId = folder.id, isFolder = true),
+                maskClip.id to MangaLayerExtras(
+                    layerId = maskClip.id,
+                    parentFolderId = folder.id,
+                    blendMode = MangaBlendMode.MULTIPLY,
+                    kvmMode = MangaKvmMode.MASK,
+                    hueDeg = 15f
+                ),
+                base.id to MangaLayerExtras(
+                    layerId = base.id,
+                    parentFolderId = folder.id
+                )
+            )
+        )
+        val proj = MangaProject(pages = listOf(page))
+        val bmp = MangaLayerCompositor.composePageLayersBitmap(page, proj, 100, 100)
+        // Corner pixel (0,0) has no base stroke below so MASK clip leaves it transparent!
+        assertEquals(0, Color.alpha(bmp.getPixel(0, 0)))
+        bmp.recycle()
+        MangaLayerCompositor.clearCache()
+    }
+
+    @Test
+    fun freeformKomaDrawVertexLockAndSymbolMaskIsolationWork() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val vm = KodanimaViewModel()
+        vm.initializeWithContext(context)
+
+        val rect = MangaPanelEngine.buildFreeformPanelFromGesture(
+            KomaDrawTool.RECT,
+            listOf(100f to 100f, 500f to 500f)
+        )
+        val oval = MangaPanelEngine.buildFreeformPanelFromGesture(
+            KomaDrawTool.OVAL,
+            listOf(600f to 100f, 900f to 400f)
+        )
+        val lassoPts = (0..18).map { i ->
+            val a = (2.0 * Math.PI * i) / 18
+            (300f + kotlin.math.cos(a).toFloat() * 140f) to (700f + kotlin.math.sin(a).toFloat() * 120f)
+        }
+        val lasso = MangaPanelEngine.buildFreeformPanelFromGesture(KomaDrawTool.LASSO, lassoPts)
+
+        assertNotNull(rect)
+        assertNotNull(oval)
+        assertEquals(KomaShapeKind.OVAL, oval!!.shapeKind)
+        assertNotNull(lasso)
+        assertTrue(lasso!!.pointsX.size >= 3)
+
+        // Vertex drag & padlock protection
+        val vIdx = MangaPanelEngine.findVertexHandle(rect!!, 100f, 100f, hitRadiusPx = 24f)
+        assertEquals(0, vIdx)
+        val moved = MangaPanelEngine.moveVertex(rect, vIdx, 60f, 60f)
+        assertEquals(60f, moved.pointsX[0], 0.1f)
+
+        val locked = moved.copy(isLocked = true)
+        assertNull(MangaPanelEngine.knifeCutPanel(locked, 0f, 300f, 600f, 300f))
+        assertEquals(60f, MangaPanelEngine.moveVertex(locked, 0, 10f, 10f).pointsX[0], 0.1f)
+
+        // Symbol-mask Koma isolation in ViewModel
+        vm.createAndOpenMangaProject(
+            context,
+            MangaProject(
+                name = "Koma Mask Test",
+                pages = listOf(MangaPage(widthPx = 1000, heightPx = 1400))
+            )
+        )
+        vm.addFreeformMangaPanel(rect)
+        vm.enterMangaPanelMaskMode(rect.id)
+        assertEquals(rect.id, vm.uiState.value.mangaActiveMaskedPanelId)
+        val activePage = vm.uiState.value.activeMangaProject!!.activePage
+        val maskedLayer = activePage.layers[activePage.activeLayerIndex]
+        assertEquals(rect.id, activePage.extrasFor(maskedLayer.id).ownerPanelId)
+
+        vm.exitMangaPanelMaskMode()
+        assertNull(vm.uiState.value.mangaActiveMaskedPanelId)
+    }
+
+    @Test
+    fun balloonsLooseTextsWarpRotationAndKhqRoundtripPersistCleanly() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val balloon = SpeechBalloon(
+            centerX = 400f,
+            centerY = 350f,
+            width = 300f,
+            height = 180f,
+            tailTipX = 520f,
+            tailTipY = 520f,
+            rotationDeg = 35f,
+            tailCurveFactor = 0.65f,
+            textWarpCurvature = 0.4f,
+            fontHashSha256 = "abc123",
+            text = "OLÁ!!"
+        )
+        val loose = MangaLooseText(
+            x = 700f,
+            y = 650f,
+            width = 340f,
+            height = 140f,
+            rotationDeg = -22f,
+            warpCurvature = 0.55f,
+            text = "KABOOM!!",
+            outlineWidth = 4f,
+            outerOutlineWidth = 6f,
+            fontHashSha256 = "def456"
+        )
+
+        val hitTarget = MangaBalloonEngine.hitTestLooseTextHandle(loose, 700f, 650f)
+        assertEquals(BalloonHitTarget.BODY, hitTarget)
+
+        val bmp = android.graphics.Bitmap.createBitmap(1024, 1024, android.graphics.Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        MangaBalloonEngine.drawBalloon(c, balloon, emptyList(), context, isSelected = true)
+        MangaBalloonEngine.drawLooseText(c, loose, emptyList(), context, isSelected = true)
+        bmp.recycle()
+
+        val page = MangaPage(widthPx = 1000, heightPx = 1400, balloons = listOf(balloon), looseTexts = listOf(loose))
+        val proj = MangaProject(name = "Balões SFX", stabilizerLevel = 7, pages = listOf(page))
+        val file = KhqStorageEngine.saveProjectAtomic(context, proj)
+        assertNotNull(file)
+        val reloaded = KhqStorageEngine.loadProjectFromFile(file!!)
+        assertNotNull(reloaded)
+        assertEquals(7, reloaded!!.stabilizerLevel)
+        assertEquals(35f, reloaded.pages[0].balloons[0].rotationDeg, 0.01f)
+        assertEquals(0.65f, reloaded.pages[0].balloons[0].tailCurveFactor, 0.01f)
+        assertEquals("KABOOM!!", reloaded.pages[0].looseTexts[0].text)
+        assertEquals(6f, reloaded.pages[0].looseTexts[0].outerOutlineWidth, 0.01f)
+    }
+
+    @Test
+    fun mangaExportShareEngineGeneratesPngJpgPdfZipAndShareFile() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val proj = MangaProject(
+            name = "Export Test",
+            pages = listOf(
+                MangaPage(pageNumber = 1, widthPx = 512, heightPx = 720),
+                MangaPage(pageNumber = 2, widthPx = 512, heightPx = 720)
+            )
+        )
+        for (fmt in MangaExportFormat.entries) {
+            val (name, bytes) = MangaExportShareEngine.buildExportPayload(
+                context = context,
+                project = proj,
+                scope = if (fmt == MangaExportFormat.PDF || fmt == MangaExportFormat.ZIP) MangaExportScope.ALL_PAGES else MangaExportScope.ACTIVE_PAGE,
+                format = fmt,
+                maxDimensionPx = 512
+            )
+            assertTrue("Payload for $fmt should be non-empty", bytes.isNotEmpty())
+            assertTrue(name.isNotBlank())
+        }
+        val shared = MangaExportShareEngine.exportToCacheForShare(
+            context = context,
+            project = proj,
+            scope = MangaExportScope.ACTIVE_PAGE,
+            format = MangaExportFormat.PNG
+        )
+        assertNotNull(shared)
+        assertTrue(shared!!.third.exists() && shared.third.length() > 0L)
+    }
+
+    @Test
+    fun chunkedLanFontSyncReassemblesVerifiesSha256AndAppliesTextAndExtrasDeltas() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val vm = KodanimaViewModel()
+        vm.initializeWithContext(context)
+        val proj = MangaProject(
+            name = "LAN Font Sync",
+            pages = listOf(MangaPage(id = "p_sync", pageNumber = 1, widthPx = 800, heightPx = 1100))
+        )
+        vm.createAndOpenMangaProject(context, proj)
+
+        val fakeFontBytes = ByteArray(20480) { i -> ((i * 31) and 0xFF).toByte() }
+        val expectedSha = MangaPreferencesStore.sha256Hex(fakeFontBytes)
+        val chunkSize = 16 * 1024
+        val totalChunks = 2
+
+        vm.applyIncomingKhqDelta(
+            CoopKhqDelta(
+                pageId = "p_sync",
+                peerId = "peer_alpha",
+                opSeq = 1L,
+                opType = CoopKhqOpType.FONT_CHUNK_META,
+                payloadJson = JSONObject()
+                    .put("sha256", expectedSha)
+                    .put("fileName", "MangaAction.ttf")
+                    .put("totalChunks", totalChunks)
+                    .toString()
+            )
+        )
+
+        for (idx in 0 until totalChunks) {
+            val start = idx * chunkSize
+            val end = minOf(fakeFontBytes.size, start + chunkSize)
+            val b64 = Base64.getEncoder().encodeToString(fakeFontBytes.copyOfRange(start, end))
+            vm.applyIncomingKhqDelta(
+                CoopKhqDelta(
+                    pageId = "p_sync",
+                    peerId = "peer_alpha",
+                    opSeq = (idx + 2).toLong(),
+                    opType = CoopKhqOpType.FONT_CHUNK_DATA,
+                    payloadJson = JSONObject()
+                        .put("sha256", expectedSha)
+                        .put("chunkIndex", idx)
+                        .put("dataBase64", b64)
+                        .toString()
+                )
+            )
+        }
+
+        val updatedProj = vm.uiState.value.activeMangaProject!!
+        assertTrue(updatedProj.embeddedFonts.any { it.sha256 == expectedSha })
+        assertTrue(vm.uiState.value.mangaAvailableLocalFonts.any { it.sha256 == expectedSha })
+
+        // Verify TEXT_SYNC and LAYER_EXTRAS_SYNC over LAN delta
+        val remoteLoose = MangaLooseText(x = 220f, y = 320f, text = "SLASH!", fontHashSha256 = expectedSha)
+        vm.applyIncomingKhqDelta(
+            CoopKhqDelta(
+                pageId = "p_sync",
+                peerId = "peer_alpha",
+                opSeq = 10L,
+                opType = CoopKhqOpType.TEXT_SYNC,
+                payloadJson = remoteLoose.toJson().toString()
+            )
+        )
+        assertEquals("SLASH!", vm.uiState.value.activeMangaProject!!.activePage.looseTexts.first().text)
+
+        val layId = vm.uiState.value.activeMangaProject!!.activePage.layers[0].id
+        val extrasArr = JSONArray().put(
+            MangaLayerExtras(layerId = layId, blendMode = MangaBlendMode.OVERLAY, kvmMode = MangaKvmMode.BLUR, blurRadiusPx = 12f).toJson()
+        )
+        vm.applyIncomingKhqDelta(
+            CoopKhqDelta(
+                pageId = "p_sync",
+                peerId = "peer_alpha",
+                opSeq = 11L,
+                opType = CoopKhqOpType.LAYER_EXTRAS_SYNC,
+                payloadJson = JSONObject().put("layerExtras", extrasArr).toString()
+            )
+        )
+        val syncedExtras = vm.uiState.value.activeMangaProject!!.activePage.extrasFor(layId)
+        assertEquals(MangaBlendMode.OVERLAY, syncedExtras.blendMode)
+        assertEquals(MangaKvmMode.BLUR, syncedExtras.kvmMode)
+        assertEquals(12f, syncedExtras.blurRadiusPx, 0.1f)
     }
 }

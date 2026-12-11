@@ -15,6 +15,7 @@ pub mod khq_format;
 pub mod krita_brush_engine;
 pub mod lan_network;
 pub mod lan_vault;
+pub mod manga_engine;
 pub mod mesh_parser;
 pub mod module3_symbols;
 pub mod module_orchestrator;
@@ -1004,5 +1005,196 @@ pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativePlanSymbol
             Ok(json) => env.new_string(json).unwrap_or_default(),
             Err(_) => JString::default(),
         }
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeMangaSmoothStrokeXYP<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    points_xyp: JFloatArray<'local>,
+    stabilizer: jint,
+    brush_id: jint,
+) -> JFloatArray<'local> {
+    jni_catch(JFloatArray::default(), || {
+        let len = env.get_array_length(&points_xyp).unwrap_or(0).max(0) as usize;
+        if len < 3 {
+            return JFloatArray::default();
+        }
+        let mut raw = vec![0.0f32; len];
+        if env.get_float_array_region(&points_xyp, 0, &mut raw).is_err() {
+            return JFloatArray::default();
+        }
+        let smoothed = manga_engine::smooth_and_taper_manga_stroke(&raw, stabilizer, brush_id);
+        let Ok(out) = env.new_float_array(smoothed.len() as i32) else {
+            return JFloatArray::default();
+        };
+        if env.set_float_array_region(&out, 0, &smoothed).is_err() {
+            return JFloatArray::default();
+        }
+        out
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeMangaRenderStrokeArgb<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    target_argb: JIntArray<'local>,
+    width: jint,
+    height: jint,
+    points_xyp: JFloatArray<'local>,
+    argb_color: jint,
+    brush_size: jfloat,
+    opacity: jfloat,
+    brush_id: jint,
+    one_bit: jboolean,
+    out_dirty_rect: JIntArray<'local>,
+) -> jboolean {
+    jni_catch(JNI_FALSE, || {
+        let w = width.max(0) as usize;
+        let h = height.max(0) as usize;
+        let Some(total) = w.checked_mul(h) else {
+            return JNI_FALSE;
+        };
+        if total == 0 {
+            return JNI_FALSE;
+        }
+        let pts_len = env.get_array_length(&points_xyp).unwrap_or(0).max(0) as usize;
+        if pts_len < 3 {
+            return JNI_FALSE;
+        }
+        let mut pts = vec![0.0f32; pts_len];
+        if env.get_float_array_region(&points_xyp, 0, &mut pts).is_err() {
+            return JNI_FALSE;
+        }
+        let mut buf = vec![0i32; total];
+        if env.get_int_array_region(&target_argb, 0, &mut buf).is_err() {
+            return JNI_FALSE;
+        }
+        let mut u32_buf: Vec<u32> = buf.into_iter().map(|v| v as u32).collect();
+        let mut dirty = [0i32; 5];
+        let ok = manga_engine::render_manga_stroke_argb(
+            &mut u32_buf,
+            w,
+            h,
+            &pts,
+            argb_color as u32,
+            brush_size,
+            opacity,
+            brush_id,
+            one_bit == JNI_TRUE,
+            &mut dirty,
+        );
+        if !ok {
+            return JNI_FALSE;
+        }
+        let out_i32: Vec<i32> = u32_buf.into_iter().map(|v| v as i32).collect();
+        if env.set_int_array_region(&target_argb, 0, &out_i32).is_err() {
+            return JNI_FALSE;
+        }
+        if !out_dirty_rect.is_null() {
+            let _ = env.set_int_array_region(&out_dirty_rect, 0, &dirty);
+        }
+        JNI_TRUE
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeMangaComposeLayerArgb<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    dst_argb: JIntArray<'local>,
+    src_argb: JIntArray<'local>,
+    blend_id: jint,
+    layer_alpha: jfloat,
+    mask_below_argb: JIntArray<'local>,
+) -> jboolean {
+    jni_catch(JNI_FALSE, || {
+        let dlen = env.get_array_length(&dst_argb).unwrap_or(0).max(0) as usize;
+        let slen = env.get_array_length(&src_argb).unwrap_or(0).max(0) as usize;
+        let len = dlen.min(slen);
+        if len == 0 {
+            return JNI_FALSE;
+        }
+        let mut dst_i32 = vec![0i32; len];
+        let mut src_i32 = vec![0i32; len];
+        if env.get_int_array_region(&dst_argb, 0, &mut dst_i32).is_err()
+            || env.get_int_array_region(&src_argb, 0, &mut src_i32).is_err()
+        {
+            return JNI_FALSE;
+        }
+        let mask_u32: Option<Vec<u32>> = if !mask_below_argb.is_null() {
+            let mlen = env.get_array_length(&mask_below_argb).unwrap_or(0).max(0) as usize;
+            if mlen >= len {
+                let mut m = vec![0i32; len];
+                if env.get_int_array_region(&mask_below_argb, 0, &mut m).is_ok() {
+                    Some(m.into_iter().map(|v| v as u32).collect())
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let mut dst_u32: Vec<u32> = dst_i32.into_iter().map(|v| v as u32).collect();
+        let src_u32: Vec<u32> = src_i32.into_iter().map(|v| v as u32).collect();
+        manga_engine::compose_manga_layer_argb(
+            &mut dst_u32,
+            &src_u32,
+            blend_id,
+            layer_alpha,
+            mask_u32.as_deref(),
+        );
+        let out_i32: Vec<i32> = dst_u32.into_iter().map(|v| v as i32).collect();
+        if env.set_int_array_region(&dst_argb, 0, &out_i32).is_err() {
+            return JNI_FALSE;
+        }
+        JNI_TRUE
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeMangaApplyHslBlurArgb<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    pixels_argb: JIntArray<'local>,
+    width: jint,
+    height: jint,
+    hue_deg: jfloat,
+    sat_delta: jfloat,
+    lum_delta: jfloat,
+    blur_radius: jfloat,
+) -> jboolean {
+    jni_catch(JNI_FALSE, || {
+        let w = width.max(0) as usize;
+        let h = height.max(0) as usize;
+        let Some(total) = w.checked_mul(h) else {
+            return JNI_FALSE;
+        };
+        if total == 0 {
+            return JNI_FALSE;
+        }
+        let mut buf = vec![0i32; total];
+        if env.get_int_array_region(&pixels_argb, 0, &mut buf).is_err() {
+            return JNI_FALSE;
+        }
+        let mut u32_buf: Vec<u32> = buf.into_iter().map(|v| v as u32).collect();
+        manga_engine::apply_hsl_and_blur_argb(
+            &mut u32_buf,
+            w,
+            h,
+            hue_deg,
+            sat_delta,
+            lum_delta,
+            blur_radius,
+        );
+        let out_i32: Vec<i32> = u32_buf.into_iter().map(|v| v as i32).collect();
+        if env.set_int_array_region(&pixels_argb, 0, &out_i32).is_err() {
+            return JNI_FALSE;
+        }
+        JNI_TRUE
     })
 }
