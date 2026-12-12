@@ -228,12 +228,13 @@ object MangaBrushEngine {
         canvas.drawCircle(points.first().x, points.first().y, rStart, fillPaint)
         canvas.drawCircle(points.last().x, points.last().y, rEnd, fillPaint)
 
-        // Subtle dry-brush bristle accents for Fude brush
-        if (brush == MangaBrushType.FUDE && !oneBitInk && points.size >= 3) {
+        // Subtle dry-brush bristle accents for Fude brush (both edges, smooth quad curves)
+        if (brush == MangaBrushType.FUDE && !oneBitInk && points.size >= 4) {
             val bristlePaint = Paint(fillPaint).apply {
                 style = Paint.Style.STROKE
-                strokeWidth = (baseSize * 0.10f).coerceIn(0.8f, 3.2f)
-                alpha = (fillPaint.alpha * 0.35f).roundToInt().coerceIn(16, 120)
+                strokeWidth = (baseSize * 0.08f).coerceIn(0.6f, 2.5f)
+                strokeCap = Paint.Cap.ROUND
+                alpha = (fillPaint.alpha * 0.28f).roundToInt().coerceIn(14, 96)
             }
             val bPath = Path()
             bPath.moveTo(leftX[0], leftY[0])
@@ -309,38 +310,59 @@ object MangaBrushEngine {
             alpha = if (oneBitInk) 255 else (opacity.coerceIn(0.15f, 1f) * 255f).roundToInt()
         }
 
-        val invSqrt2 = 0.70710677f
         val brushPath = Path()
         if (points.size == 1) {
             brushPath.addCircle(points[0].x, points[0].y, radius, Path.Direction.CW)
         } else {
-            for (p in points) {
-                brushPath.addCircle(p.x, p.y, radius, Path.Direction.CW)
+            val ribbon = Paint().apply {
+                style = Paint.Style.STROKE
+                strokeWidth = radius * 2f
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
             }
+            val spine = Path()
+            spine.moveTo(points[0].x, points[0].y)
+            for (i in 1 until points.size) spine.lineTo(points[i].x, points[i].y)
+            ribbon.getFillPath(spine, brushPath)
         }
 
         canvas.save()
         canvas.clipPath(brushPath)
 
-        val step = spacing * 0.9f
-        var wx = (minX / step).toInt() * step
-        while (wx <= maxX + step) {
-            var wy = (minY / step).toInt() * step
-            while (wy <= maxY + step) {
-                if (isWorldHalftoneDot(wx, wy, lpi = lpi, density = 0.42f, pageDpi = pageDpi)) {
-                    val u = (wx + wy) * invSqrt2
-                    val v = (-wx + wy) * invSqrt2
-                    val cu = (u / spacing).roundToInt() * spacing
-                    val cv = (v / spacing).roundToInt() * spacing
-                    val cx = (cu - cv) * invSqrt2
-                    val cy = (cu + cv) * invSqrt2
-                    if (abs(cx - wx) <= step && abs(cy - wy) <= step) {
-                        canvas.drawCircle(cx, cy, dotRadius, dotPaint)
-                    }
+        // Compute rotated UV bounding box directly so each screen-tone dot is visited exactly once
+        val invSqrt2 = 0.70710677f
+        val cornersX = floatArrayOf(minX, maxX, minX, maxX)
+        val cornersY = floatArrayOf(minY, minY, maxY, maxY)
+        var minU = Float.MAX_VALUE
+        var maxU = -Float.MAX_VALUE
+        var minV = Float.MAX_VALUE
+        var maxV = -Float.MAX_VALUE
+        for (c in 0..3) {
+            val u = (cornersX[c] + cornersY[c]) * invSqrt2
+            val v = (-cornersX[c] + cornersY[c]) * invSqrt2
+            if (u < minU) minU = u
+            if (u > maxU) maxU = u
+            if (v < minV) minV = v
+            if (v > maxV) maxV = v
+        }
+        val uStart = kotlin.math.floor(minU / spacing).toInt()
+        val uEnd = kotlin.math.ceil(maxU / spacing).toInt()
+        val vStart = kotlin.math.floor(minV / spacing).toInt()
+        val vEnd = kotlin.math.ceil(maxV / spacing).toInt()
+        val maxDots = 8000
+        var drawn = 0
+        for (iu in uStart..uEnd) {
+            val cu = iu * spacing
+            for (iv in vStart..vEnd) {
+                val cv = iv * spacing
+                val cx = (cu - cv) * invSqrt2
+                val cy = (cu + cv) * invSqrt2
+                if (cx in minX..maxX && cy in minY..maxY) {
+                    canvas.drawCircle(cx, cy, dotRadius, dotPaint)
+                    if (++drawn >= maxDots) break
                 }
-                wy += step
             }
-            wx += step
+            if (drawn >= maxDots) break
         }
         canvas.restore()
     }
@@ -382,20 +404,27 @@ object MangaBrushEngine {
     ) {
         val cx = points.sumOf { it.x.toDouble() }.toFloat() / points.size
         val cy = points.sumOf { it.y.toDouble() }.toFloat() / points.size
-        val linePaint = Paint(basePaint).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = (brushSizePx * 0.12f).coerceIn(1f, 3.2f)
-        }
-        val innerR = (brushSizePx * 0.8f).coerceAtLeast(16f)
-        val outerR = innerR + (brushSizePx * 4.5f).coerceAtLeast(80f)
-        val rays = 16
+        val fillPaint = Paint(basePaint).apply { style = Paint.Style.FILL }
+        val innerBase = (brushSizePx * 0.85f).coerceAtLeast(18f)
+        val outerBase = innerBase + (brushSizePx * 5.2f).coerceAtLeast(96f)
+        val rays = 24
+        val p = Path()
         for (i in 0 until rays) {
+            val jitter = ((i * 37) % 5) * 0.08f
             val ang = (2.0 * Math.PI * i) / rays
-            val x1 = cx + (cos(ang) * innerR).toFloat()
-            val y1 = cy + (sin(ang) * innerR).toFloat()
-            val x2 = cx + (cos(ang) * outerR).toFloat()
-            val y2 = cy + (sin(ang) * outerR).toFloat()
-            canvas.drawLine(x1, y1, x2, y2, linePaint)
+            val cosA = cos(ang).toFloat()
+            val sinA = sin(ang).toFloat()
+            val nx = -sinA
+            val ny = cosA
+            val innerR = innerBase * (0.9f + jitter)
+            val outerR = outerBase * (1.0f + ((i * 19) % 4) * 0.14f)
+            val outerHalfW = (brushSizePx * (0.10f + (i % 3) * 0.04f)).coerceIn(1.2f, 4.5f)
+            p.reset()
+            p.moveTo(cx + cosA * innerR, cy + sinA * innerR)
+            p.lineTo(cx + cosA * outerR + nx * outerHalfW, cy + sinA * outerR + ny * outerHalfW)
+            p.lineTo(cx + cosA * outerR - nx * outerHalfW, cy + sinA * outerR - ny * outerHalfW)
+            p.close()
+            canvas.drawPath(p, fillPaint)
         }
     }
 

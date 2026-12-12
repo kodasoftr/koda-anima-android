@@ -72,9 +72,23 @@ object MangaPixelOps {
         val stab = stabilizer.coerceIn(0, 10)
         if (stab > 0 && count >= 3) {
             val radius = (stab + 1) / 2
-            val blend = (stab / 10f) * 0.78f
+            val baseBlend = (stab / 10f) * 0.78f
             val copy = Array(count) { pts[it].copyOf() }
             for (i in 1 until count - 1) {
+                val v1x = pts[i][0] - pts[i - 1][0]
+                val v1y = pts[i][1] - pts[i - 1][1]
+                val v2x = pts[i + 1][0] - pts[i][0]
+                val v2y = pts[i + 1][1] - pts[i][1]
+                val l1 = hypot(v1x, v1y)
+                val l2 = hypot(v2x, v2y)
+                var cornerAtten = 1f
+                if (l1 > 1.5f && l2 > 1.5f) {
+                    val cosAng = ((v1x * v2x + v1y * v2y) / (l1 * l2)).coerceIn(-1f, 1f)
+                    if (cosAng < 0.42f) {
+                        cornerAtten = ((cosAng + 1f) * 0.18f).coerceIn(0.05f, 0.35f)
+                    }
+                }
+                val blend = baseBlend * cornerAtten
                 val start = (i - radius).coerceAtLeast(0)
                 val end = (i + radius).coerceAtMost(count - 1)
                 var sx = 0f
@@ -97,7 +111,7 @@ object MangaPixelOps {
         }
 
         val taperTail = (brushId == 0 || brushId == 1 || brushId == 3)
-        val outList = ArrayList<Float>(count * 9)
+        val outList = ArrayList<Float>(count * 12)
         for (i in 0 until count - 1) {
             val p0 = if (i == 0) pts[0] else pts[i - 1]
             val p1 = pts[i]
@@ -105,7 +119,7 @@ object MangaPixelOps {
             val p3 = if (i + 2 < count) pts[i + 2] else pts[count - 1]
 
             val segLen = hypot(p2[0] - p1[0], p2[1] - p1[1])
-            val steps = ceil(segLen / 2.2f).toInt().coerceIn(1, 6)
+            val steps = ceil(segLen / 2.0f).toInt().coerceIn(2, 16)
             val speedFactor = when (brushId) {
                 0 -> (1f - (segLen / 90f).coerceAtMost(0.32f)).coerceAtLeast(0.68f)
                 1 -> (1f - (segLen / 110f).coerceAtMost(0.24f)).coerceAtLeast(0.76f)

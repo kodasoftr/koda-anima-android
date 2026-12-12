@@ -36,8 +36,10 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.BorderOuter
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Colorize
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Grid4x4
 import androidx.compose.material.icons.filled.Lock
@@ -382,6 +384,7 @@ fun MangaExtraToolsMenu(
     guidesVisible: Boolean,
     gridRulerEnabled: Boolean,
     isQuickPaletteOpen: Boolean,
+    isFlipHorizontal: Boolean = false,
     theme: KodanimaTheme,
     onOpenBrushStudio: () -> Unit,
     onToggleGuides: () -> Unit,
@@ -389,6 +392,9 @@ fun MangaExtraToolsMenu(
     onOpenResizeCanvas: () -> Unit,
     onToggleGridRuler: () -> Unit,
     onToggleQuickPalette: () -> Unit,
+    onActivateEyedropper: () -> Unit = {},
+    onToggleFlipHorizontal: () -> Unit = {},
+    onClearActiveLayer: () -> Unit = {},
     onOpenTouchGestures: () -> Unit,
     onResetView: () -> Unit,
     onToggleZenMode: () -> Unit,
@@ -490,6 +496,26 @@ fun MangaExtraToolsMenu(
                     onDismiss()
                     onToggleQuickPalette()
                 }
+                MangaMenuItem(
+                    icon = Icons.Default.Colorize,
+                    label = "Conta-gotas (Cor)",
+                    textColor = textColor,
+                    accentColor = accentColor,
+                    testTag = "manga_menu_eyedropper"
+                ) {
+                    onDismiss()
+                    onActivateEyedropper()
+                }
+                MangaMenuItem(
+                    icon = Icons.Default.Flip,
+                    label = if (isFlipHorizontal) "Espelhar Tela (H): ON" else "Espelhar Tela (H)",
+                    textColor = textColor,
+                    accentColor = OrangeAccent,
+                    active = isFlipHorizontal,
+                    testTag = "manga_menu_flip_h"
+                ) {
+                    onToggleFlipHorizontal()
+                }
                 MangaMenuItem(Icons.Default.TouchApp, "Gestos (2/3/4 Dedos)", textColor, accentColor) {
                     onDismiss()
                     onOpenTouchGestures()
@@ -501,6 +527,16 @@ fun MangaExtraToolsMenu(
                 MangaMenuItem(Icons.Default.Fullscreen, "Modo Foco (Zen)", textColor, accentColor) {
                     onDismiss()
                     onToggleZenMode()
+                }
+                MangaMenuItem(
+                    icon = Icons.Default.Delete,
+                    label = "Limpar Camada Ativa",
+                    textColor = MaterialTheme.colorScheme.error,
+                    accentColor = MaterialTheme.colorScheme.error,
+                    testTag = "manga_menu_clear_layer"
+                ) {
+                    onDismiss()
+                    onClearActiveLayer()
                 }
                 if (project.activePage.panels.isNotEmpty()) {
                     MangaMenuItem(Icons.Default.Delete, "Limpar Quadros Koma", MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.error) {

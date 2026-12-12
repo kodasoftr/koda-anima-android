@@ -71,23 +71,40 @@ pub fn smooth_and_taper_manga_stroke(xyp: &[f32], stabilizer: i32, brush_id: i32
             return vec![pts[0][0], pts[0][1], pts[0][2]];
         }
 
-        // 1. Stabilizer moving-window smoothing (0..10)
+        // 1. Corner-preserving Stabilizer moving-window smoothing (0..10)
         let stab = stabilizer.clamp(0, 10);
         if stab > 0 && n >= 3 {
             let radius = (stab as usize + 1) / 2;
             smoothed.clear();
+            let base_blend = (stab as f32 / 10.0) * 0.78;
             for i in 0..n {
                 if i == 0 || i + 1 == n {
                     smoothed.push(pts[i]);
                     continue;
                 }
+                // Preserve intentional sharp corners (e.g. nose/chin/star vertices)
+                let v1x = pts[i][0] - pts[i - 1][0];
+                let v1y = pts[i][1] - pts[i - 1][1];
+                let v2x = pts[i + 1][0] - pts[i][0];
+                let v2y = pts[i + 1][1] - pts[i][1];
+                let l1 = (v1x * v1x + v1y * v1y).sqrt();
+                let l2 = (v2x * v2x + v2y * v2y).sqrt();
+                let mut corner_atten = 1.0f32;
+                if l1 > 1.5 && l2 > 1.5 {
+                    let cos_ang = ((v1x * v2x + v1y * v2y) / (l1 * l2)).clamp(-1.0, 1.0);
+                    if cos_ang < 0.42 {
+                        // Angle >= ~65 deg: sharply reduce smoothing to keep crisp manga vertex
+                        corner_atten = ((cos_ang + 1.0) * 0.18).clamp(0.05, 0.35);
+                    }
+                }
+                let blend = base_blend * corner_atten;
+
                 let start = i.saturating_sub(radius);
                 let end = (i + radius).min(n - 1);
                 let mut sx = 0.0f32;
                 let mut sy = 0.0f32;
                 let mut sp = 0.0f32;
                 let mut wsum = 0.0f32;
-                let blend = (stab as f32 / 10.0) * 0.78;
                 for (j, item) in pts[start..=end].iter().enumerate() {
                     let dist = ((start + j) as isize - i as isize).unsigned_abs() as f32;
                     let w = 1.0 / (1.0 + dist * 0.6);
@@ -112,7 +129,7 @@ pub fn smooth_and_taper_manga_stroke(xyp: &[f32], stabilizer: i32, brush_id: i32
         // 2. Catmull-Rom adaptive subdivision + velocity/endpoint tapering
         smoothed.clear();
         let taper_tail = matches!(brush_id, 0 | 1 | 3); // G-Pen, Maru-Pen, Fude
-        let max_seg_samples = 6usize;
+        let max_seg_samples = 16usize;
 
         for i in 0..(n - 1) {
             let p0 = if i == 0 { pts[0] } else { pts[i - 1] };
@@ -123,7 +140,7 @@ pub fn smooth_and_taper_manga_stroke(xyp: &[f32], stabilizer: i32, brush_id: i32
             let dx = p2[0] - p1[0];
             let dy = p2[1] - p1[1];
             let seg_len = (dx * dx + dy * dy).sqrt();
-            let steps = ((seg_len / 2.2).ceil() as usize).clamp(1, max_seg_samples);
+            let steps = ((seg_len / 2.0).ceil() as usize).clamp(2, max_seg_samples);
 
             // Fast motion thins nib slightly for organic ink response
             let speed_factor = match brush_id {

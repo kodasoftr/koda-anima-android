@@ -50,7 +50,7 @@ object MangaExportShareEngine {
         context: Context?,
         project: MangaProject,
         page: MangaPage,
-        maxDimensionPx: Int = 2480
+        maxDimensionPx: Int = 4096
     ): Bitmap {
         val maxSide = maxOf(page.widthPx, page.heightPx).coerceAtLeast(1)
         val scale = if (maxSide > maxDimensionPx) maxDimensionPx.toFloat() / maxSide else 1f
@@ -108,7 +108,7 @@ object MangaExportShareEngine {
         project: MangaProject,
         scope: MangaExportScope,
         format: MangaExportFormat,
-        maxDimensionPx: Int = 2480
+        maxDimensionPx: Int = 4096
     ): Pair<String, ByteArray> {
         val safeTitle = project.name.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "KodanimaManga" }
         val targetPages = when (scope) {
@@ -133,7 +133,7 @@ object MangaExportShareEngine {
                 }
             }
             MangaExportFormat.PDF -> {
-                val pdfBytes = buildPdfBytes(context, project, targetPages, maxDimensionPx.coerceAtMost(1800))
+                val pdfBytes = buildPdfBytes(context, project, targetPages, maxDimensionPx.coerceAtMost(2480))
                 "${safeTitle}.pdf" to pdfBytes
             }
             MangaExportFormat.ZIP -> {

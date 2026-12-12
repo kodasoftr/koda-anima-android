@@ -752,4 +752,96 @@ class MangaStudioAndUpgradesTest {
         assertEquals(MangaKvmMode.BLUR, syncedExtras.kvmMode)
         assertEquals(12f, syncedExtras.blurRadiusPx, 0.1f)
     }
+
+    @Test
+    fun viewportCompositorRendersCrispAtHighZoomWithFlipAndCornerStabilizerPreservesSharpVertices() {
+        // 1. High-zoom 1:1 viewport compositor evaluates exact vector curves on 2480x3508 page
+        val inkStroke = DrawingStroke(
+            id = "zoom_crisp_1",
+            tool = ToolType.PEN,
+            color = 0xFF000000L,
+            brushSize = 18f,
+            opacity = 1f,
+            customBrushParams = "manga:${MangaBrushType.G_PEN.id}:true:60.0",
+            points = listOf(
+                StrokePoint(1200f, 1700f, 0.9f),
+                StrokePoint(1240f, 1754f, 1.0f),
+                StrokePoint(1280f, 1710f, 0.85f)
+            )
+        )
+        val layer = Layer(id = "l_ink", name = "Arte", strokes = listOf(inkStroke))
+        val page = MangaPage(widthPx = 2480, heightPx = 3508, layers = listOf(layer))
+        val proj = MangaProject(crispOneBitInk = true, pages = listOf(page))
+
+        val viewW = 1080
+        val viewH = 1920
+        val mat = MangaLayerCompositor.buildViewportMatrix(
+            pageWidthPx = page.widthPx,
+            pageHeightPx = page.heightPx,
+            viewWidthPx = viewW,
+            viewHeightPx = viewH,
+            panX = 0f,
+            panY = 0f,
+            totalScale = 4.0f,
+            rotationDeg = 0f,
+            flipHorizontal = true,
+            bitmapScale = 1f
+        )
+        val vpBmp = MangaLayerCompositor.composeViewportBitmap(
+            page = page,
+            project = proj,
+            bmpW = viewW,
+            bmpH = viewH,
+            worldToBmpMatrix = mat,
+            effectiveWorldScale = 4.0f,
+            cameraKey = "test_zoom4_flip"
+        )
+        assertEquals(viewW, vpBmp.width)
+        assertEquals(viewH, vpBmp.height)
+        // Verify exact 1:1 inverse mapping with flipHorizontal=true and zoom=4.0x
+        val mapped = floatArrayOf(1240f, 1754f, 1140f, 1754f)
+        mat.mapPoints(mapped)
+        assertEquals(viewW * 0.5f, mapped[0], 0.5f)
+        assertEquals(viewH * 0.5f, mapped[1], 0.5f)
+        // Because flipHorizontal=true, x < center maps to screen X > viewW/2
+        assertTrue("Flip horizontal must mirror X across viewport center", mapped[2] > mapped[0])
+        val inv = android.graphics.Matrix()
+        assertTrue(mat.invert(inv))
+        inv.mapPoints(mapped)
+        assertEquals(1240f, mapped[0], 0.5f)
+        assertEquals(1754f, mapped[1], 0.5f)
+        assertEquals(1140f, mapped[2], 0.5f)
+        vpBmp.recycle()
+
+        // 2. Corner-preserving stabilizer retains sharp 90-degree manga angles (no heavy corner rounding)
+        val sharpCorner = listOf(
+            StrokePoint(100f, 100f, 0.8f),
+            StrokePoint(200f, 100f, 0.8f),
+            StrokePoint(200f, 200f, 0.8f)
+        )
+        val smoothed = MangaPixelOps.smoothAndTaperStroke(sharpCorner, stabilizerLevel = 10, brush = MangaBrushType.G_PEN)
+        val minDistToCorner = smoothed.minOf { kotlin.math.hypot(it.x - 200f, it.y - 100f) }
+        assertTrue("Sharp 90° vertex must remain anchored near (200,100), got dist=$minDistToCorner", minDistToCorner < 18f)
+
+        // 3. Manga Bucket Flood Fill fills inside closed frame cleanly and returns vector scanline stroke
+        val panel = VectorPanelFrame(
+            pointsX = listOf(200f, 800f, 800f, 200f),
+            pointsY = listOf(200f, 200f, 800f, 800f),
+            borderWidth = 8f
+        )
+        val bucketPage = MangaPage(widthPx = 1000, heightPx = 1000, panels = listOf(panel))
+        val bucketStroke = MangaLayerCompositor.buildMangaBucketStroke(
+            page = bucketPage,
+            project = MangaProject(pages = listOf(bucketPage)),
+            worldX = 500f,
+            worldY = 500f,
+            fillColorArgb = 0xFFFF7A00L,
+            opacity = 1f,
+            tolerance = 36
+        )
+        assertNotNull("Bucket tool must return vector scanlines inside panel", bucketStroke)
+        assertEquals(ToolType.BUCKET, bucketStroke!!.tool)
+        assertTrue(bucketStroke.points.size >= 4)
+        MangaLayerCompositor.clearCache()
+    }
 }

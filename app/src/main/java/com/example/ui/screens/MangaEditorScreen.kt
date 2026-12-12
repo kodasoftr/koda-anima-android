@@ -1,11 +1,11 @@
 package com.example.ui.screens
 
 import android.graphics.Bitmap
+import android.graphics.Matrix as AndroidMatrix
 import android.graphics.Paint as AndroidPaint
 import android.graphics.Path as AndroidPath
 import android.net.Uri
 import android.os.SystemClock
-import android.util.LruCache
 import android.view.MotionEvent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -39,11 +39,13 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Colorize
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoNotTouch
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FormatColorFill
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Layers
@@ -137,17 +139,27 @@ import kotlin.math.sin
 private enum class MangaToolMode {
     INK_BRUSH,
     ERASER,
+    BUCKET,
+    EYEDROPPER,
     PANEL_DRAW,
     PANEL_KNIFE,
     BALLOON_EDIT
 }
 
-private val mangaPageCompositeCache = object : LruCache<String, Bitmap>(4) {
-    override fun entryRemoved(evicted: Boolean, key: String?, oldValue: Bitmap?, newValue: Bitmap?) {
-        if (evicted && oldValue != null && !oldValue.isRecycled) {
-            oldValue.recycle()
-        }
-    }
+private class MangaViewportSnapshotHolder {
+    var bitmap: Bitmap? = null
+    var renderKey: String = ""
+    var panX: Float = 0f
+    var panY: Float = 0f
+    var fitScale: Float = 1f
+    var zoom: Float = 1f
+    var rotation: Float = 0f
+    var flipHorizontal: Boolean = false
+    var bitmapScale: Float = 1f
+    var viewW: Int = 0
+    var viewH: Int = 0
+    var pageW: Int = 0
+    var pageH: Int = 0
 }
 
 /**
@@ -179,9 +191,12 @@ fun MangaEditorScreen(
     val page = project.activePage
 
     var toolMode by remember { mutableStateOf(MangaToolMode.INK_BRUSH) }
+    var toolBeforeEyedropper by remember { mutableStateOf(MangaToolMode.INK_BRUSH) }
     var useMangaInkEngine by remember { mutableStateOf(true) }
     var activeShapeTool by remember { mutableStateOf<ToolType?>(null) }
     var activeKomaDrawTool by remember { mutableStateOf(KomaDrawTool.RECT) }
+    var bucketTolerance by remember { mutableIntStateOf(36) }
+    var eyedropperPreviewColor by remember { mutableStateOf<Long?>(null) }
 
     var showMobileBrushSheet by remember { mutableStateOf(false) }
     var showQuickSizePopover by remember { mutableStateOf(false) }
@@ -199,14 +214,16 @@ fun MangaEditorScreen(
     var editingBalloonSnapshot by remember { mutableStateOf<SpeechBalloon?>(null) }
     var editingLooseTextSnapshot by remember { mutableStateOf<MangaLooseText?>(null) }
 
-    // Camera viewport transform (2-finger pinch/pan/rotate anytime)
+    // Camera viewport transform (2-finger pinch/pan/rotate + horizontal flip anytime)
     var panX by remember(page.id) { mutableFloatStateOf(0f) }
     var panY by remember(page.id) { mutableFloatStateOf(0f) }
     var zoom by remember(page.id) { mutableFloatStateOf(1f) }
     var rotation by remember(page.id) { mutableFloatStateOf(0f) }
+    var flipHorizontal by remember(page.id) { mutableStateOf(false) }
 
     var canvasWidthPx by remember { mutableFloatStateOf(1080f) }
     var canvasHeightPx by remember { mutableFloatStateOf(1920f) }
+    val viewportSnapshot = remember(page.id) { MangaViewportSnapshotHolder() }
 
     val activeStrokePoints = remember { mutableStateListOf<StrokePoint>() }
     val livePanelDrawPoints = remember { mutableStateListOf<Pair<Float, Float>>() }
@@ -280,7 +297,7 @@ fun MangaEditorScreen(
 
     DisposableEffect(project.id) {
         onDispose {
-            mangaPageCompositeCache.evictAll()
+            viewportSnapshot.bitmap = null
             MangaLayerCompositor.clearCache()
         }
     }
@@ -308,16 +325,58 @@ fun MangaEditorScreen(
             (canvasHeightPx * 0.88f) / page.heightPx.toFloat().coerceAtLeast(1f)
         ).coerceAtLeast(0.05f)
         val totalScale = fitScale * zoom
-        val cx = canvasWidthPx * 0.5f + panX
-        val cy = canvasHeightPx * 0.5f + panY
-        val dx = (sx - cx) / totalScale
-        val dy = (sy - cy) / totalScale
+        val rx = sx - (canvasWidthPx * 0.5f + panX)
+        val ry = sy - (canvasHeightPx * 0.5f + panY)
         val rad = Math.toRadians((-rotation).toDouble())
         val cosA = cos(rad).toFloat()
         val sinA = sin(rad).toFloat()
-        val wx = dx * cosA - dy * sinA + page.widthPx * 0.5f
-        val wy = dx * sinA + dy * cosA + page.heightPx * 0.5f
+        val ux = rx * cosA - ry * sinA
+        val uy = rx * sinA + ry * cosA
+        val scaleX = if (flipHorizontal) -totalScale else totalScale
+        val wx = (ux / scaleX) + page.widthPx * 0.5f
+        val wy = (uy / totalScale) + page.heightPx * 0.5f
         return Offset(wx, wy)
+    }
+
+    fun sampleViewportColorAt(sx: Float, sy: Float): Long {
+        val paperArgb = project.paperStyle.paperArgb.toInt()
+        val snap = viewportSnapshot.bitmap
+        val bmpScale = viewportSnapshot.bitmapScale.coerceAtLeast(0.1f)
+        if (snap != null && !snap.isRecycled) {
+            val bx = (sx * bmpScale).roundToInt()
+            val by = (sy * bmpScale).roundToInt()
+            if (bx in 0 until snap.width && by in 0 until snap.height) {
+                val px = snap.getPixel(bx, by)
+                val a = (px ushr 24) and 0xFF
+                if (a >= 16) {
+                    val af = a / 255f
+                    val pr = (paperArgb ushr 16) and 0xFF
+                    val pg = (paperArgb ushr 8) and 0xFF
+                    val pb = paperArgb and 0xFF
+                    val sr = (px ushr 16) and 0xFF
+                    val sg = (px ushr 8) and 0xFF
+                    val sb = px and 0xFF
+                    val outR = (sr + pr * (1f - af)).roundToInt().coerceIn(0, 255)
+                    val outG = (sg + pg * (1f - af)).roundToInt().coerceIn(0, 255)
+                    val outB = (sb + pb * (1f - af)).roundToInt().coerceIn(0, 255)
+                    return (0xFF000000L or (outR.toLong() shl 16) or (outG.toLong() shl 8) or outB.toLong())
+                }
+            }
+        }
+        val ptW = screenToPage(sx, sy)
+        return if (ptW.x in 0f..page.widthPx.toFloat() && ptW.y in 0f..page.heightPx.toFloat()) {
+            project.paperStyle.paperArgb
+        } else {
+            currentTheme.bg
+        }
+    }
+
+    fun isActiveMangaLayerLocked(): Boolean {
+        val layer = page.layers.getOrNull(page.activeLayerIndex) ?: return false
+        if (layer.isLocked) return true
+        val parentId = page.extrasFor(layer.id).parentFolderId
+        val parentLocked = parentId?.let { pid -> page.layers.firstOrNull { it.id == pid }?.isLocked } == true
+        return parentLocked
     }
 
     fun resetMangaViewport() {
@@ -325,6 +384,7 @@ fun MangaEditorScreen(
         panY = 0f
         zoom = 1f
         rotation = 0f
+        flipHorizontal = false
     }
 
     fun buildCurrentDrawingStroke(points: List<StrokePoint>): DrawingStroke {
@@ -574,10 +634,24 @@ fun MangaEditorScreen(
                             MotionEvent.ACTION_DOWN -> {
                                 when (toolMode) {
                                     MangaToolMode.INK_BRUSH, MangaToolMode.ERASER -> {
+                                        if (isActiveMangaLayerLocked()) {
+                                            val lname = page.layers.getOrNull(page.activeLayerIndex)?.name ?: "Atual"
+                                            Toast.makeText(context, "Camada \"$lname\" está travada!", Toast.LENGTH_SHORT).show()
+                                            return@pointerInteropFilter true
+                                        }
                                         isDrawingActive = true
                                         activeStrokePoints.clear()
                                         activeStrokePoints.add(StrokePoint(ptWorld.x, ptWorld.y, pressure))
                                         strokeRenderNonce++
+                                    }
+                                    MangaToolMode.EYEDROPPER -> {
+                                        eyedropperPreviewColor = sampleViewportColorAt(motionEvent.x, motionEvent.y)
+                                    }
+                                    MangaToolMode.BUCKET -> {
+                                        if (isActiveMangaLayerLocked()) {
+                                            val lname = page.layers.getOrNull(page.activeLayerIndex)?.name ?: "Atual"
+                                            Toast.makeText(context, "Camada \"$lname\" está travada!", Toast.LENGTH_SHORT).show()
+                                        }
                                     }
                                     MangaToolMode.PANEL_DRAW -> {
                                         livePanelDrawPoints.clear()
@@ -701,6 +775,10 @@ fun MangaEditorScreen(
                                             strokeRenderNonce++
                                         }
                                     }
+                                    MangaToolMode.EYEDROPPER -> {
+                                        eyedropperPreviewColor = sampleViewportColorAt(motionEvent.x, motionEvent.y)
+                                    }
+                                    MangaToolMode.BUCKET -> Unit
                                     MangaToolMode.PANEL_DRAW -> {
                                         if (livePanelDrawPoints.isNotEmpty()) {
                                             if (activeKomaDrawTool == KomaDrawTool.LASSO) {
@@ -786,6 +864,32 @@ fun MangaEditorScreen(
                                         activeStrokePoints.clear()
                                         strokeRenderNonce++
                                     }
+                                    MangaToolMode.EYEDROPPER -> {
+                                        val picked = eyedropperPreviewColor ?: sampleViewportColorAt(motionEvent.x, motionEvent.y)
+                                        eyedropperPreviewColor = null
+                                        viewModel.completeEyedropperColorPick(picked)
+                                        toolMode = if (toolBeforeEyedropper == MangaToolMode.EYEDROPPER) {
+                                            MangaToolMode.INK_BRUSH
+                                        } else {
+                                            toolBeforeEyedropper
+                                        }
+                                    }
+                                    MangaToolMode.BUCKET -> {
+                                        if (motionEvent.actionMasked == MotionEvent.ACTION_UP && !isActiveMangaLayerLocked()) {
+                                            val bucketStroke = MangaLayerCompositor.buildMangaBucketStroke(
+                                                page = page,
+                                                project = project,
+                                                worldX = ptWorld.x,
+                                                worldY = ptWorld.y,
+                                                fillColorArgb = uiState.currentColor,
+                                                opacity = uiState.brushOpacity,
+                                                tolerance = bucketTolerance
+                                            )
+                                            if (bucketStroke != null) {
+                                                viewModel.commitMangaStroke(bucketStroke)
+                                            }
+                                        }
+                                    }
                                     MangaToolMode.PANEL_DRAW -> {
                                         if (livePanelDrawPoints.size >= 2) {
                                             val newPanel = MangaPanelEngine.buildFreeformPanelFromGesture(
@@ -852,10 +956,11 @@ fun MangaEditorScreen(
 
             drawIntoCanvas { canvas ->
                 val nc = canvas.nativeCanvas
+                // Pass 1: Paper background, grid & print guides in logical page space
                 nc.save()
                 nc.translate(size.width * 0.5f + panX, size.height * 0.5f + panY)
                 nc.rotate(rotation)
-                nc.scale(totalScale, totalScale)
+                nc.scale(if (flipHorizontal) -totalScale else totalScale, totalScale)
                 nc.translate(-page.widthPx * 0.5f, -page.heightPx * 0.5f)
 
                 // Soft page drop shadow
@@ -914,30 +1019,137 @@ fun MangaEditorScreen(
                         nc.drawRect(safe, safe, page.widthPx - safe, page.heightPx - safe, guidePaint)
                     }
                 }
+                nc.restore()
 
-                // Composited Layers (Folders + 26 Blends + KVM Mask/Blur + HSL + Koma Clip)
-                val maxCacheDim = if (HardwareCapabilitiesEngine.currentProfile.isLowRamDevice) 1280f else 1920f
-                val maxPageSide = max(page.widthPx, page.heightPx).toFloat().coerceAtLeast(1f)
-                val cacheScale = (maxCacheDim / maxPageSide).coerceAtMost(1f)
-                val compW = (page.widthPx * cacheScale).roundToInt().coerceIn(64, 1920)
-                val compH = (page.heightPx * cacheScale).roundToInt().coerceIn(64, 1920)
+                // Pass 2: 1:1 Viewport Vector Compositor in Canvas-local space (zero zoom pixelation)
+                val hasVisibleStrokes = page.layers.any { it.isVisible && it.strokes.isNotEmpty() }
+                if (hasVisibleStrokes) {
+                    val maxViewportDim = if (HardwareCapabilitiesEngine.currentProfile.isLowRamDevice) 1600f else 2400f
+                    val viewWInt = size.width.roundToInt().coerceAtLeast(16)
+                    val viewHInt = size.height.roundToInt().coerceAtLeast(16)
+                    val maxSide = max(viewWInt, viewHInt).toFloat().coerceAtLeast(1f)
+                    val bmpScale = (maxViewportDim / maxSide).coerceAtMost(1f)
+                    val bmpW = (viewWInt * bmpScale).roundToInt().coerceAtLeast(16)
+                    val bmpH = (viewHInt * bmpScale).roundToInt().coerceAtLeast(16)
 
-                val compositeBmp = getOrComposeMangaPageBitmap(
-                    page = page,
-                    project = project,
-                    compW = compW,
-                    compH = compH
-                )
-                if (!compositeBmp.isRecycled) {
-                    nc.save()
-                    nc.scale(1f / cacheScale, 1f / cacheScale)
-                    nc.drawBitmap(compositeBmp, 0f, 0f, AndroidPaint(AndroidPaint.FILTER_BITMAP_FLAG))
-                    nc.restore()
+                    val snapBmp = viewportSnapshot.bitmap
+                    if (isTransforming && snapBmp != null && !snapBmp.isRecycled) {
+                        // Fast GPU delta matrix blit during active pinch/pan/rotate (60/120 FPS)
+                        val oldMat = MangaLayerCompositor.buildViewportMatrix(
+                            pageWidthPx = viewportSnapshot.pageW,
+                            pageHeightPx = viewportSnapshot.pageH,
+                            viewWidthPx = viewportSnapshot.viewW,
+                            viewHeightPx = viewportSnapshot.viewH,
+                            panX = viewportSnapshot.panX,
+                            panY = viewportSnapshot.panY,
+                            totalScale = viewportSnapshot.fitScale * viewportSnapshot.zoom,
+                            rotationDeg = viewportSnapshot.rotation,
+                            flipHorizontal = viewportSnapshot.flipHorizontal,
+                            bitmapScale = viewportSnapshot.bitmapScale
+                        )
+                        val newMat = MangaLayerCompositor.buildViewportMatrix(
+                            pageWidthPx = page.widthPx,
+                            pageHeightPx = page.heightPx,
+                            viewWidthPx = viewWInt,
+                            viewHeightPx = viewHInt,
+                            panX = panX,
+                            panY = panY,
+                            totalScale = totalScale,
+                            rotationDeg = rotation,
+                            flipHorizontal = flipHorizontal,
+                            bitmapScale = 1f
+                        )
+                        val invOld = AndroidMatrix()
+                        if (oldMat.invert(invOld)) {
+                            val delta = AndroidMatrix(newMat)
+                            delta.preConcat(invOld)
+                            nc.drawBitmap(snapBmp, delta, AndroidPaint(AndroidPaint.FILTER_BITMAP_FLAG))
+                        }
+                    } else {
+                        val layersSig = page.layers.joinToString("|") { l ->
+                            val ex = page.extrasFor(l.id)
+                            "${l.id}:${l.isVisible}:${l.opacity}:${l.blendEffect.name}:${l.strokes.size}:${l.strokes.lastOrNull()?.id.orEmpty()}:" +
+                                "${ex.isFolder}:${ex.parentFolderId.orEmpty()}:${ex.ownerPanelId.orEmpty()}:${ex.blendMode.id}:" +
+                                "${ex.kvmMode.id}:${ex.blurRadiusPx}:${ex.hueDeg}:${ex.satDelta}:${ex.lumDelta}"
+                        }
+                        val panelsSig = page.panels.joinToString(";") { p ->
+                            "${p.id}:${p.pointsX.size}:${p.pointsX.firstOrNull()}:${p.pointsY.firstOrNull()}:${p.clipStrokesInside}"
+                        }
+                        val cameraKey = "${viewWInt}x${viewHInt}:${panX.roundToInt()},${panY.roundToInt()}:${(zoom * 1000f).roundToInt()}:${(rotation * 10f).roundToInt()}:$flipHorizontal"
+                        val renderKey = "${page.id}:$cameraKey:${project.crispOneBitInk}:${project.halftoneLpi}:${project.stabilizerLevel}:$layersSig:$panelsSig"
+
+                        if (viewportSnapshot.bitmap == null || viewportSnapshot.bitmap?.isRecycled == true || viewportSnapshot.renderKey != renderKey) {
+                            val worldToBmp = MangaLayerCompositor.buildViewportMatrix(
+                                pageWidthPx = page.widthPx,
+                                pageHeightPx = page.heightPx,
+                                viewWidthPx = viewWInt,
+                                viewHeightPx = viewHInt,
+                                panX = panX,
+                                panY = panY,
+                                totalScale = totalScale,
+                                rotationDeg = rotation,
+                                flipHorizontal = flipHorizontal,
+                                bitmapScale = bmpScale
+                            )
+                            val composed = MangaLayerCompositor.composeViewportBitmap(
+                                page = page,
+                                project = project,
+                                bmpW = bmpW,
+                                bmpH = bmpH,
+                                worldToBmpMatrix = worldToBmp,
+                                effectiveWorldScale = totalScale * bmpScale,
+                                cameraKey = cameraKey
+                            )
+                            viewportSnapshot.bitmap = composed
+                            viewportSnapshot.renderKey = renderKey
+                            viewportSnapshot.panX = panX
+                            viewportSnapshot.panY = panY
+                            viewportSnapshot.fitScale = fitScale
+                            viewportSnapshot.zoom = zoom
+                            viewportSnapshot.rotation = rotation
+                            viewportSnapshot.flipHorizontal = flipHorizontal
+                            viewportSnapshot.bitmapScale = bmpScale
+                            viewportSnapshot.viewW = viewWInt
+                            viewportSnapshot.viewH = viewHInt
+                            viewportSnapshot.pageW = page.widthPx
+                            viewportSnapshot.pageH = page.heightPx
+                        }
+
+                        val readyBmp = viewportSnapshot.bitmap
+                        if (readyBmp != null && !readyBmp.isRecycled) {
+                            if (abs(bmpScale - 1f) > 0.001f) {
+                                nc.save()
+                                nc.scale(1f / bmpScale, 1f / bmpScale)
+                                nc.drawBitmap(readyBmp, 0f, 0f, null)
+                                nc.restore()
+                            } else {
+                                nc.drawBitmap(readyBmp, 0f, 0f, null)
+                            }
+                        }
+                    }
+                } else {
+                    viewportSnapshot.bitmap = null
+                    viewportSnapshot.renderKey = ""
                 }
 
-                // Ephemeral active live stroke on top (0 lag 60/120 FPS)
+                // Pass 3: Live active stroke, Koma frames, Speech Balloons, Loose SFX Texts & Knife overlay in page space
+                nc.save()
+                nc.translate(size.width * 0.5f + panX, size.height * 0.5f + panY)
+                nc.rotate(rotation)
+                nc.scale(if (flipHorizontal) -totalScale else totalScale, totalScale)
+                nc.translate(-page.widthPx * 0.5f, -page.heightPx * 0.5f)
+
+
+                // Ephemeral active live stroke on top (0 lag 60/120 FPS, clipped identically to committed layers)
                 if (activeStrokePoints.isNotEmpty()) {
-                    val previewStroke = buildCurrentDrawingStroke(activeStrokePoints)
+                    val rawPreview = buildCurrentDrawingStroke(activeStrokePoints)
+                    val previewStroke = if (rawPreview.tool == ToolType.ERASER) {
+                        rawPreview.copy(tool = ToolType.PEN, color = project.paperStyle.paperArgb, opacity = 1f)
+                    } else {
+                        rawPreview
+                    }
+                    nc.save()
+                    nc.clipRect(0f, 0f, page.widthPx.toFloat(), page.heightPx.toFloat())
                     MangaLayerCompositor.renderStrokeToCanvas(
                         canvas = nc,
                         stroke = previewStroke,
@@ -945,6 +1157,7 @@ fun MangaEditorScreen(
                         panels = page.panels,
                         forcedPanelId = uiState.mangaActiveMaskedPanelId
                     )
+                    nc.restore()
                 }
 
                 // Koma Symbol-Mask soft dim outside active Koma
@@ -1171,7 +1384,11 @@ fun MangaEditorScreen(
                             }
                             val activeLabel = when {
                                 toolMode == MangaToolMode.ERASER -> "Borracha"
+                                toolMode == MangaToolMode.BUCKET -> "Balde"
+                                toolMode == MangaToolMode.EYEDROPPER -> "Conta-gotas"
                                 toolMode == MangaToolMode.PANEL_DRAW -> "Koma: ${activeKomaDrawTool.labelPt}"
+                                toolMode == MangaToolMode.PANEL_KNIFE -> "Cortar Koma"
+                                toolMode == MangaToolMode.BALLOON_EDIT -> "Balão & SFX"
                                 activeShapeTool != null -> activeShapeTool!!.labelPt
                                 useMangaInkEngine -> project.activeMangaBrush.labelPt
                                 else -> uiState.activeBrushPreset.shortLabel
@@ -1188,16 +1405,25 @@ fun MangaEditorScreen(
                         }
                     }
 
-                    if (abs(rotation) > 0.5f) {
+                    val hasViewTransform = abs(rotation) > 0.5f ||
+                        abs(zoom - 1f) > 0.05f ||
+                        flipHorizontal ||
+                        abs(panX) > 35f ||
+                        abs(panY) > 35f
+                    if (hasViewTransform) {
                         Surface(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
                                 .border(1.dp, OrangeAccent, RoundedCornerShape(999.dp))
-                                .clickable { rotation = 0f },
+                                .clickable { resetMangaViewport() }
+                                .testTag("manga_reset_view_pill"),
                             color = panelColor.copy(alpha = 0.92f)
                         ) {
+                            val pct = (zoom * 100f).roundToInt()
+                            val rotPart = if (abs(rotation) > 0.5f) " • ${rotation.roundToInt()}°" else ""
+                            val flipPart = if (flipHorizontal) " • Esp." else ""
                             Text(
-                                text = "${rotation.roundToInt()}° ×",
+                                text = "$pct%$rotPart$flipPart ↺",
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = OrangeAccent,
@@ -1205,6 +1431,135 @@ fun MangaEditorScreen(
                             )
                         }
                     }
+                }
+
+                // Contextual Micro-Ribbon for active Koma / Bucket / Eyedropper / Balloon mode
+                when (toolMode) {
+                    MangaToolMode.PANEL_DRAW -> {
+                        Surface(
+                            modifier = Modifier
+                                .shadow(6.dp, RoundedCornerShape(999.dp))
+                                .border(1.dp, borderCol, RoundedCornerShape(999.dp)),
+                            shape = RoundedCornerShape(999.dp),
+                            color = panelColor.copy(alpha = 0.93f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                KomaDrawTool.entries.forEach { kd ->
+                                    val isSel = activeKomaDrawTool == kd
+                                    Surface(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .clickable { activeKomaDrawTool = kd },
+                                        color = if (isSel) OrangeAccent else Color.Transparent
+                                    ) {
+                                        Text(
+                                            text = kd.labelPt,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isSel) Color.Black else textColor.copy(alpha = 0.85f),
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    MangaToolMode.BUCKET -> {
+                        Surface(
+                            modifier = Modifier
+                                .shadow(6.dp, RoundedCornerShape(999.dp))
+                                .border(1.dp, borderCol, RoundedCornerShape(999.dp)),
+                            shape = RoundedCornerShape(999.dp),
+                            color = panelColor.copy(alpha = 0.93f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Tolerância: $bucketTolerance",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = textColor
+                                )
+                                Surface(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable { bucketTolerance = (bucketTolerance - 8).coerceIn(8, 96) },
+                                    color = textColor.copy(alpha = 0.12f)
+                                ) {
+                                    Text(" − ", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = textColor, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                                }
+                                Surface(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable { bucketTolerance = (bucketTolerance + 8).coerceIn(8, 96) },
+                                    color = textColor.copy(alpha = 0.12f)
+                                ) {
+                                    Text(" + ", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = textColor, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                                }
+                            }
+                        }
+                    }
+                    MangaToolMode.EYEDROPPER -> {
+                        val previewCol = eyedropperPreviewColor ?: uiState.currentColor
+                        Surface(
+                            modifier = Modifier
+                                .shadow(6.dp, RoundedCornerShape(999.dp))
+                                .border(1.dp, accentColor, RoundedCornerShape(999.dp)),
+                            shape = RoundedCornerShape(999.dp),
+                            color = panelColor.copy(alpha = 0.94f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(13.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(previewCol))
+                                        .border(1.dp, textColor, CircleShape)
+                                )
+                                Text(
+                                    text = "Arraste na página para capturar cor",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = accentColor
+                                )
+                            }
+                        }
+                    }
+                    MangaToolMode.BALLOON_EDIT -> {
+                        Surface(
+                            modifier = Modifier
+                                .shadow(6.dp, RoundedCornerShape(999.dp))
+                                .clip(RoundedCornerShape(999.dp))
+                                .border(1.dp, OrangeAccent.copy(alpha = 0.7f), RoundedCornerShape(999.dp))
+                                .clickable {
+                                    editingBalloonSnapshot = null
+                                    editingLooseTextSnapshot = null
+                                    showTextModal = true
+                                }
+                                .testTag("manga_quick_add_balloon_chip"),
+                            color = panelColor.copy(alpha = 0.93f)
+                        ) {
+                            Text(
+                                text = "+ Novo Balão / Texto SFX",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = OrangeAccent,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    else -> Unit
                 }
 
                 // Koma Symbol-Mask Breadcrumb Pill
@@ -1458,6 +1813,35 @@ fun MangaEditorScreen(
                     }
 
                     DockToolIcon(
+                        selected = toolMode == MangaToolMode.BUCKET,
+                        accentColor = accentColor,
+                        bgColor = bgColor,
+                        textColor = textColor,
+                        tag = "manga_tool_bucket",
+                        onClick = { toolMode = MangaToolMode.BUCKET }
+                    ) { tint ->
+                        Icon(Icons.Default.FormatColorFill, contentDescription = "Balde de Tinta", tint = tint, modifier = Modifier.size(18.dp))
+                    }
+
+                    DockToolIcon(
+                        selected = toolMode == MangaToolMode.EYEDROPPER,
+                        accentColor = accentColor,
+                        bgColor = bgColor,
+                        textColor = textColor,
+                        tag = "manga_tool_eyedropper",
+                        onClick = {
+                            if (toolMode != MangaToolMode.EYEDROPPER) {
+                                toolBeforeEyedropper = toolMode
+                                toolMode = MangaToolMode.EYEDROPPER
+                            } else {
+                                toolMode = toolBeforeEyedropper
+                            }
+                        }
+                    ) { tint ->
+                        Icon(Icons.Default.Colorize, contentDescription = "Conta-gotas", tint = tint, modifier = Modifier.size(18.dp))
+                    }
+
+                    DockToolIcon(
                         selected = toolMode == MangaToolMode.PANEL_DRAW,
                         accentColor = OrangeAccent,
                         bgColor = bgColor,
@@ -1613,6 +1997,7 @@ fun MangaEditorScreen(
             guidesVisible = project.guides.showGuides,
             gridRulerEnabled = uiState.gridRulerSettings.isEnabled,
             isQuickPaletteOpen = uiState.isQuickPaletteOpen,
+            isFlipHorizontal = flipHorizontal,
             theme = currentTheme,
             onOpenBrushStudio = {
                 useMangaInkEngine = false
@@ -1625,6 +2010,12 @@ fun MangaEditorScreen(
             onOpenResizeCanvas = { showResizeDialog = true },
             onToggleGridRuler = { viewModel.toggleGridRuler() },
             onToggleQuickPalette = { viewModel.toggleQuickPalette() },
+            onActivateEyedropper = {
+                toolBeforeEyedropper = toolMode
+                toolMode = MangaToolMode.EYEDROPPER
+            },
+            onToggleFlipHorizontal = { flipHorizontal = !flipHorizontal },
+            onClearActiveLayer = { viewModel.clearActiveMangaLayer() },
             onOpenTouchGestures = { showTouchGesturesDialog = true },
             onResetView = { resetMangaViewport() },
             onToggleZenMode = { viewModel.toggleZenMode() },
@@ -1797,7 +2188,11 @@ fun MangaEditorScreen(
             onRemoveSlot = { viewModel.removePaletteSlot(it) },
             onRollColorTheoryDice = { viewModel.generateColorTheoryPaletteRow() },
             onChangeGridSize = { cols, rows -> viewModel.setPaletteGridSize(cols, rows) },
-            onActivateEyedropper = { viewModel.closePaletteTray() },
+            onActivateEyedropper = {
+                toolBeforeEyedropper = if (toolMode == MangaToolMode.EYEDROPPER) MangaToolMode.INK_BRUSH else toolMode
+                toolMode = MangaToolMode.EYEDROPPER
+                viewModel.startEyedropperFromPaletteTray()
+            },
             onOpenColorWheel = { viewModel.openColorWheelFromPaletteTray() },
             onDismiss = { viewModel.closePaletteTray() }
         )
@@ -1961,33 +2356,4 @@ private fun DockToolIcon(
     ) {
         iconContent(if (selected) bgColor else textColor.copy(alpha = 0.9f))
     }
-}
-
-private fun getOrComposeMangaPageBitmap(
-    page: MangaPage,
-    project: MangaProject,
-    compW: Int,
-    compH: Int
-): Bitmap {
-    val layersSignature = page.layers.joinToString("|") { l ->
-        val ex = page.extrasFor(l.id)
-        "${l.id}:${l.isVisible}:${l.opacity}:${l.blendEffect.name}:${l.strokes.size}:${l.strokes.lastOrNull()?.id.orEmpty()}:" +
-            "${ex.isFolder}:${ex.parentFolderId.orEmpty()}:${ex.ownerPanelId.orEmpty()}:${ex.blendMode.id}:" +
-            "${ex.kvmMode.id}:${ex.blurRadiusPx}:${ex.hueDeg}:${ex.satDelta}:${ex.lumDelta}"
-    }
-    val panelsSignature = page.panels.joinToString(";") { p ->
-        "${p.id}:${p.pointsX.size}:${p.pointsX.firstOrNull()}:${p.pointsY.firstOrNull()}:${p.clipStrokesInside}"
-    }
-    val key = "${page.id}:${compW}x${compH}:${project.crispOneBitInk}:${project.halftoneLpi}:${project.stabilizerLevel}:$layersSignature:$panelsSignature"
-
-    mangaPageCompositeCache.get(key)?.takeIf { !it.isRecycled }?.let { return it }
-
-    val bmp = MangaLayerCompositor.composePageLayersBitmap(
-        page = page,
-        project = project,
-        targetW = compW,
-        targetH = compH
-    )
-    mangaPageCompositeCache.put(key, bmp)
-    return bmp
 }
