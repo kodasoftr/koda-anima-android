@@ -202,14 +202,14 @@ class MainActivity : ComponentActivity() {
                                                     )
                                                     Spacer(modifier = Modifier.width(10.dp))
                                                     Text(
-                                                        text = "Permissões do Kodanima 2D",
+                                                        text = appStrings.permDialogTitle,
                                                         fontSize = 18.sp,
                                                         fontWeight = FontWeight.Bold,
                                                         color = colorScheme.onSurface
                                                     )
                                                 }
                                                 Text(
-                                                    text = "Para que o Servidor Local e o modo cooperativo funcionem sem quedas, ative apenas as permissões essenciais:",
+                                                    text = appStrings.permDialogBody,
                                                     fontSize = 13.sp,
                                                     color = colorScheme.onSurfaceVariant,
                                                     lineHeight = 18.sp
@@ -268,7 +268,7 @@ class MainActivity : ComponentActivity() {
                                                             contentColor = colorScheme.onPrimary
                                                         )
                                                     ) {
-                                                        Text("Permitir Agora", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                                        Text(appStrings.permAllowNow, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                                     }
                                                     OutlinedButton(
                                                         onClick = {
@@ -279,7 +279,7 @@ class MainActivity : ComponentActivity() {
                                                             .fillMaxWidth()
                                                             .heightIn(min = 48.dp)
                                                     ) {
-                                                        Text("Agora Não", color = colorScheme.onSurfaceVariant)
+                                                        Text(appStrings.permNotNow, color = colorScheme.onSurfaceVariant)
                                                     }
                                                 }
                                             }
@@ -323,7 +323,7 @@ class MainActivity : ComponentActivity() {
                                                         tint = colorScheme.primary
                                                     )
                                                     Text(
-                                                        "Solicitação de Amizade LAN",
+                                                        appStrings.friendReqTitle,
                                                         fontWeight = FontWeight.Bold,
                                                         fontSize = 17.sp,
                                                         color = colorScheme.onSurface
@@ -365,7 +365,7 @@ class MainActivity : ComponentActivity() {
                                                             .heightIn(min = 48.dp)
                                                             .testTag("friend_request_reject_button")
                                                     ) {
-                                                        Text("✕ Recusar", color = NeonPink, fontWeight = FontWeight.Bold)
+                                                        Text(appStrings.friendReqReject, color = NeonPink, fontWeight = FontWeight.Bold)
                                                     }
                                                     Button(
                                                         onClick = { viewModel.acceptFriendRequest(incomingReq.id) },
@@ -378,7 +378,7 @@ class MainActivity : ComponentActivity() {
                                                             contentColor = Color.Black
                                                         )
                                                     ) {
-                                                        Text("✓ Aceitar", fontWeight = FontWeight.Bold)
+                                                        Text(appStrings.friendReqAccept, fontWeight = FontWeight.Bold)
                                                     }
                                                 }
                                             }
@@ -422,7 +422,7 @@ class MainActivity : ComponentActivity() {
                                                         tint = colorScheme.primary
                                                     )
                                                     Text(
-                                                        "Solicitação de Parceria no Canvas",
+                                                        appStrings.knockReqTitle,
                                                         fontWeight = FontWeight.Bold,
                                                         fontSize = 17.sp,
                                                         color = colorScheme.onSurface
@@ -465,7 +465,7 @@ class MainActivity : ComponentActivity() {
                                                             .heightIn(min = 50.dp)
                                                             .testTag("knock_reject_button")
                                                     ) {
-                                                        Text("✕ Não", color = NeonPink, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                                        Text(appStrings.knockReject, color = NeonPink, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                                     }
                                                     Button(
                                                         onClick = { viewModel.respondToKnock(true) },
@@ -478,7 +478,7 @@ class MainActivity : ComponentActivity() {
                                                             contentColor = Color.Black
                                                         )
                                                     ) {
-                                                        Text("✓ Sim, Permitir", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                                        Text(appStrings.knockAccept, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                                     }
                                                 }
                                             }
@@ -523,7 +523,7 @@ class MainActivity : ComponentActivity() {
                                                         tint = NeonGreen
                                                     )
                                                     Text(
-                                                        "Convite para Desenhar Juntos",
+                                                        appStrings.roomInviteTitle,
                                                         fontWeight = FontWeight.Bold,
                                                         fontSize = 17.sp,
                                                         color = colorScheme.onSurface
@@ -573,7 +573,7 @@ class MainActivity : ComponentActivity() {
                                                             .heightIn(min = 48.dp)
                                                             .testTag("invite_reject_button")
                                                     ) {
-                                                        Text("✕ Recusar", color = NeonPink, fontWeight = FontWeight.Bold)
+                                                        Text(appStrings.friendReqReject, color = NeonPink, fontWeight = FontWeight.Bold)
                                                     }
                                                     Button(
                                                         onClick = { viewModel.acceptRoomInvite(incomingInvite) },
@@ -586,7 +586,7 @@ class MainActivity : ComponentActivity() {
                                                             contentColor = Color.Black
                                                         )
                                                     ) {
-                                                        Text("✓ Aceitar e Entrar", fontWeight = FontWeight.Bold)
+                                                        Text(appStrings.friendReqAccept, fontWeight = FontWeight.Bold)
                                                     }
                                                 }
                                             }

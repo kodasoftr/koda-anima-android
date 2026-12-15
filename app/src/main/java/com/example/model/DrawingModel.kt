@@ -14,7 +14,9 @@ enum class ToolType(val labelPt: String, val labelEn: String) {
     LINE("Linha", "Line"),
     RECTANGLE("Retângulo", "Rectangle"),
     CIRCLE("Círculo", "Circle"),
-    EYEDROPPER("Conta-gotas", "Eyedropper")
+    EYEDROPPER("Conta-gotas", "Eyedropper"),
+    TEXT("Texto & Balão", "Text & Balloon"),
+    RIG_BONES("Ossos & Malha", "Bones & Mesh")
 }
 
 /**
@@ -252,7 +254,9 @@ data class Frame(
     val id: String = UUID.randomUUID().toString(),
     val layers: List<Layer> = listOf(Layer()),
     val holdFrames: Int = 1, // Exposure hold (1 = 1 frame, 2 = held on 2s)
-    val localLayers: List<Layer> = emptyList() // Per-frame isolated sub-layers (independent of timeline tracks)
+    val localLayers: List<Layer> = emptyList(), // Per-frame isolated sub-layers (independent of timeline tracks)
+    val balloons: List<SpeechBalloon> = emptyList(),
+    val looseTexts: List<MangaLooseText> = emptyList()
 )
 
 data class SpecialMediaAsset(
@@ -328,15 +332,29 @@ enum class CanvasBackgroundStyle(val labelPt: String) {
     SOLIDO("Cor Sólida"),
     DEGRADE("Degradê"),
     TEXTURA("Textura de Fundo"),
+    PAPEL("Papel Procedural"),
+    IMAGEM("Imagem / Foto"),
     TRANSPARENTE("Transparente")
 }
 
-enum class CanvasTexturePattern(val labelPt: String) {
-    NENHUMA("Sem Textura"),
-    PAPEL_GRANULADO("Papel Granulado"),
-    GRADE_FINA("Grade Fina"),
-    PONTILHADO("Pontilhado"),
-    LINHAS_CADERNO("Folha Pautada")
+enum class CanvasTexturePattern(val labelPt: String, val rustId: Int) {
+    NENHUMA("Sem Textura", 0),
+    PAPEL_GRANULADO("Papel Granulado", 1),
+    GRADE_FINA("Grade Fina", 2),
+    PONTILHADO("Pontilhado", 3),
+    LINHAS_CADERNO("Folha Pautada", 4),
+    SULFITE("Papel Sulfite", 5),
+    AQUARELA("Aquarela (Cold-Press)", 6),
+    CANSON_GRAO_FINO("Canson Grão Fino", 7),
+    KRAFT("Papel Kraft", 8),
+    ENVELHECIDO("Papel Envelhecido", 9)
+}
+
+enum class BackgroundImageFitMode(val labelPt: String) {
+    COVER("Preencher (Cover)"),
+    CONTAIN("Ajustar (Contain)"),
+    STRETCH("Esticar"),
+    TILE("Repetir (Tile)")
 }
 
 enum class SkyBackdropMode(val labelPt: String) {
@@ -375,6 +393,10 @@ data class CanvasBackgroundSettings(
     val gradientAngleDeg: Float = 90f,
     val texturePattern: CanvasTexturePattern = CanvasTexturePattern.NENHUMA,
     val textureIntensity: Float = 0.28f,
+    val backgroundImageUri: String = "",
+    val backgroundImageFitMode: BackgroundImageFitMode = BackgroundImageFitMode.COVER,
+    val backgroundImageOpacity: Float = 1.0f,
+    val showTransparencyCheckerboard: Boolean = true,
     val skyMode: SkyBackdropMode = SkyBackdropMode.GRADE_ESPACIAL,
     val skyTopColor: Long = 0xFF151926L,
     val skyBottomColor: Long = 0xFF28314AL,
@@ -510,6 +532,8 @@ data class AnimationProject(
     val lastActiveFrameIndex: Int = 0,
     val symbols: List<TimelineSymbolDefinition> = emptyList(),
     val symbolInstances: List<TimelineSymbolInstance> = emptyList(),
+    val embeddedFonts: List<MangaFontAsset> = emptyList(),
+    val rigSetups: List<RigSetup> = emptyList(),
     val exportDirectoryUri: String = "",
     val renderEnhancement: RenderEnhancementSettings = RenderEnhancementSettings(),
     val createdAt: Long = System.currentTimeMillis(),

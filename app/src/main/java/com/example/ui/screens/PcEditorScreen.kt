@@ -71,6 +71,7 @@ import androidx.compose.material.icons.filled.Gesture
 import androidx.compose.material.icons.filled.HorizontalRule
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Language
@@ -87,6 +88,7 @@ import androidx.compose.material.icons.filled.RotateLeft
 import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
@@ -152,11 +154,13 @@ import com.example.engine.MediaAssetManager
 import com.example.engine.TimelineTrackEngine
 import com.example.model.AppScreen
 import com.example.model.AppUiMode
+import com.example.model.BoneInterpolationCurve
 import com.example.model.CameraMode
 import com.example.model.DrawingStroke
 import com.example.model.ExportDestinationMode
 import com.example.model.KodanimaTheme
 import com.example.model.Layer
+import com.example.model.LocalAppStrings
 import com.example.model.MultiplayerRole
 import com.example.model.StageSelection
 import com.example.model.StageTargetType
@@ -183,11 +187,14 @@ import com.example.ui.components.FriendBrushOfferBanner
 import com.example.ui.components.InlineNumericPxInput
 import com.example.ui.components.LassoVectorIcon
 import com.example.ui.components.LayersBottomSheet
+import com.example.ui.components.MangaTextAndFontsDialog
+import com.example.ui.components.PaperBackgroundDialog
 import com.example.ui.components.PostRenderExportModal
 import com.example.ui.components.ProjectSettingsDialog
 import com.example.ui.components.QuickCopyPasteGestureMenu
 import com.example.ui.components.QuickPaletteFloatingWindow
 import com.example.ui.components.ReferenceImageChoiceDialog
+import com.example.ui.components.RigInspectorOverlay
 import com.example.ui.components.Studio3DOutlinerPanel
 import com.example.ui.components.Studio3DSplitNodesOverlay
 import com.example.ui.components.Studio3DThreeWheelsSheet
@@ -291,11 +298,17 @@ fun PcEditorScreen(
         }
     }
 
+    val strings = LocalAppStrings.current
     var showOnionOpacityDialog by remember { mutableStateOf(false) }
     var showFpsDialog by remember { mutableStateOf(false) }
     var showDurationDialog by remember { mutableStateOf(false) }
     var showMediaImportChoice by remember { mutableStateOf(false) }
     var showThemeMenu by remember { mutableStateOf(false) }
+    var showPaperBgDialog by remember { mutableStateOf(false) }
+    var showAnimTextDialog by remember { mutableStateOf(false) }
+    var pendingAnimTextCenter by remember {
+        mutableStateOf(Pair(uiState.project.resolution.width * 0.5f, uiState.project.resolution.height * 0.35f))
+    }
 
     val kritaBrushPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -401,165 +414,22 @@ fun PcEditorScreen(
     ) {
 
         // 1. Viewport Canvas (Draw & Multi-touch, Hardware Acceleration, Stylus & Virtual Cursor)
-        CanvasView(
-            project = uiState.project,
-            currentFrameIndex = uiState.currentFrameIndex,
-            selectedTool = uiState.selectedTool,
-            currentColor = uiState.currentColor,
-            brushSize = uiState.brushSize,
-            brushOpacity = uiState.brushOpacity,
-            brushPresetId = uiState.activeBrushPreset.id,
-            activeLayerIndex = uiState.activeLayerIndex,
-            activeLocalLayerIndex = uiState.activeLocalLayerIndex,
-            activeTargetIsFrameLocalLayer = uiState.activeTargetIsFrameLocalLayer,
-            onionSkinEnabled = uiState.onionSkinEnabled,
-            isStylusOnlyMode = uiState.isStylusOnlyMode,
-            zoom = uiState.zoom,
-            panX = uiState.panX,
-            panY = uiState.panY,
-            rotation = uiState.rotation,
-            activeSelection = uiState.activeSelection,
-            tabletSettings = uiState.preferences.tabletSettings,
-            themeAccentColor = currentTheme.accent,
-            onFocusActive = {
+        PcEditorCanvasViewport(
+            uiState = uiState,
+            viewModel = viewModel,
+            context = context,
+            currentTheme = currentTheme,
+            activeBrushParamsJson = activeBrushParamsJson,
+            isFloatingRefBelow = isFloatingRefBelow,
+            onFocusCanvas = {
                 activeFocusZone = StudioFocusZone.CANVAS
                 runCatching { pcFocusRequester.requestFocus() }
             },
-            onTransformChange = { zoomChange, pX, pY, rotChange ->
-                viewModel.updateTransform(zoomChange, pX, pY, rotChange)
-            },
-            onStrokeCompleted = { stroke ->
-                viewModel.addStrokeToCurrentLayer(stroke)
-            },
-            onEyedropperColorPicked = { pickedColor ->
-                viewModel.completeEyedropperColorPick(pickedColor)
-                Toast.makeText(context, "Cor capturada!", Toast.LENGTH_SHORT).show()
-            },
-            onBucketFill = { x, y ->
-                viewModel.performBucketFill(x, y)
-            },
-            onMagicWand = { x, y ->
-                viewModel.performMagicWand(x, y)
-            },
-            onLassoCompleted = { lassoPoints ->
-                viewModel.setLassoSelection(lassoPoints)
-            },
-            onSelectionOffsetChange = { dx, dy ->
-                viewModel.updateSelectionOffset(dx, dy)
-            },
-            remoteCursors = uiState.remoteCursors,
-            pendingKnockRequest = uiState.pendingKnockRequest,
-            onRespondToKnock = { viewModel.respondToKnock(it) },
-            onLocalCursorMoved = { x, y, isDrawing ->
-                viewModel.broadcastLocalCursor(x, y, isDrawing)
-            },
-            connectedFriend = uiState.connectedFriend,
-            connectedFriends = uiState.connectedFriends,
-            remoteLiveStrokes = uiState.remoteLiveStrokes,
-            onLiveStrokePreview = { viewModel.broadcastLocalLiveStroke(it) },
-            currentPingMs = uiState.currentPingMs,
-            lowPowerMode = uiState.preferences.lowPowerMode,
-            enableChunkCulling = uiState.preferences.enableChunkCulling,
-            eraserUsesPressure = uiState.preferences.eraserUsesPressure,
-            eraserBrushPresetId = uiState.preferences.eraserBrushPresetId,
-            activeBrushParamsJson = activeBrushParamsJson,
-            mirrorHorizontal = uiState.mirrorCanvasHorizontal,
-            activeScrubTimeMs = uiState.activeScrubTimeMs,
-            isVideoTransformMode = uiState.isVideoTransformMode,
-            onVideoTransformChange = { dx, dy, scaleFactor, rotDelta ->
-                val vAsset = uiState.project.mediaAssets.firstOrNull { it.type == "video" || it.type == "gif" }
-                if (vAsset != null) {
-                    viewModel.updateVideoAssetTransform(vAsset.id, dx, dy, scaleFactor, rotDelta)
-                }
-            },
-            bezierNodes = uiState.bezierNodes,
-            isBezierClosed = uiState.isBezierClosed,
-            showFloatingBezierBar = false,
-            onBezierNodesChange = { viewModel.setBezierNodes(it) },
-            onToggleBezierClosed = { viewModel.toggleBezierClosed() },
-            onUndoBezierNode = { viewModel.undoLastBezierNode() },
-            onClearBezierNodes = { viewModel.clearBezierNodes() },
-            onConfirmBezierCurve = { viewModel.confirmBezierCurve() },
-            gridRulerSettings = uiState.gridRulerSettings,
-            perspectiveRulerSettings = uiState.perspectiveRulerSettings,
-            onPerspectiveVanishingPointDrag = { vpIdx, rx, ry ->
-                viewModel.updatePerspectiveVanishingPoint(vpIdx, rx, ry)
-            },
-            onMultiFingerGesture = { gesture ->
-                viewModel.executeMultiFingerGesture(gesture)
-            },
-            isFloatingRefBelowCanvas = isFloatingRefBelow,
-            eraserSize = uiState.eraserSize,
-            referenceImage = uiState.referenceImage,
-            onFloatingRefTransformDelta = { dx, dy, zoomDelta, rotDelta ->
-                viewModel.updateFloatingReferenceOffset(dx, dy)
-                if (abs(zoomDelta - 1f) > 0.002f) {
-                    viewModel.updateFloatingReferenceScale(uiState.referenceImage.scale * zoomDelta)
-                }
-                if (abs(rotDelta) > 0.1f) {
-                    viewModel.rotateFloatingReference(rotDelta)
-                }
-            },
-            isCameraSideView3D = uiState.isCameraSideView3D,
-            isCameraModeActive = uiState.isCameraTimelineOpen,
-            cameraToolAction = uiState.cameraToolAction,
-            onCameraTransformDelta = { dx, dy, zoomFactor, rotDelta, fovDelta, dYaw, dPitch ->
-                if (abs(dx) > 0.01f || abs(dy) > 0.01f) viewModel.nudgeCameraPan(dx, dy)
-                if (abs(zoomFactor - 1f) > 0.001f) viewModel.zoomCameraBy(zoomFactor)
-                if (abs(rotDelta) > 0.01f) viewModel.rotateCameraBy(rotDelta)
-                if (abs(fovDelta) > 0.01f) viewModel.adjustCameraFov(fovDelta)
-                if (abs(dYaw) > 0.01f || abs(dPitch) > 0.01f) viewModel.tiltOrbitCameraBy(dYaw, dPitch)
-            },
-            cameraViewportNavTarget = uiState.cameraViewportNavTarget,
-            stageSelection = uiState.stageSelection,
-            stageFocusNonce = uiState.stageFocusRequestNonce,
-            stageCameraPreset = uiState.stageCameraPreset,
-            stageCameraPresetNonce = uiState.stageCameraPresetNonce,
-            onStageTargetSelected = { viewModel.selectStageTarget(it) },
-            onSelectedStageObjectDelta = { dx, dy, dz, rx, ry, rz, sf ->
-                viewModel.applySelectedStageObjectDelta(dx, dy, dz, rx, ry, rz, sf)
-            },
-            studio3DPaintEnabled = uiState.studio3DPaintEnabled && uiState.isCameraTimelineOpen,
-            onPaintSceneObjectUV = { objId, u0, v0, u1, v1 ->
-                viewModel.paintSceneObjectSurfaceSegment(objId, u0, v0, u1, v1)
-            },
-            onPaintSceneObjectUVFinished = { objId ->
-                viewModel.finishStudio3DPaintStroke(objId)
-            },
-            currentTimelineTick = uiState.currentTimelineTick,
-            playbackTimeMs = uiState.playbackTimeMs,
-            isPlaying = uiState.isPlaying,
-            selectedSymbolInstanceId = uiState.selectedSymbolInstanceId,
-            isSymbolTransformMode = uiState.isSymbolTransformMode,
-            dimmedParentSceneProject = if (uiState.symbolEditStack.isNotEmpty()) viewModel.canonicalProject(uiState) else null,
-            editInPlaceRootInstanceId = uiState.symbolEditStack.firstOrNull()?.instanceId,
-            onSelectSymbolInstance = { viewModel.selectSymbolInstance(it) },
-            onEnterSymbolEdit = { viewModel.enterSymbolEdit(it) },
-            onTransformSymbolInstance = { id, dx, dy, sx, sy, dRotZ ->
-                viewModel.updateSymbolInstanceTransform(
-                    instanceId = id,
-                    dx = dx,
-                    dy = dy,
-                    scaleX = sx,
-                    scaleY = sy,
-                    dRotZ = dRotZ
-                )
-            },
             onShowContextMenuAt = { pos -> canvasContextMenuPos = pos },
-            coopPendingCommitStrokes = uiState.coopPendingCommitStrokes,
-            onAcknowledgeCoopCommits = { viewModel.acknowledgeCoopPendingCommits(it) },
-            onClearSelection = { viewModel.clearSelection() },
-            symbolTransformToolMode = uiState.symbolTransformToolMode,
-            onionSkinSettings = uiState.project.onionSkin,
-            onUpdateOnionGhostTransform = { stepKey, dx, dy, dRotDeg, scaleFactor ->
-                viewModel.updateOnionGhostTransform(stepKey, dx, dy, dRotDeg, scaleFactor)
-            },
-            bucketConfig = uiState.bucketConfig,
-            onUpdateTextureMeshControlPoint = { idx, nx, ny ->
-                viewModel.updateTextureMeshControlPoint(idx, nx, ny)
-            },
-            theme = currentTheme,
-            modifier = Modifier.fillMaxSize()
+            onOpenAnimTextEditor = { wx, wy ->
+                pendingAnimTextCenter = Pair(wx, wy)
+                showAnimTextDialog = true
+            }
         )
 
         // PC Right-Click Canvas Context Menu (Flash CS3 Symbol Workflow)
@@ -1269,6 +1139,26 @@ fun PcEditorScreen(
                             )
 
                             DesktopToolButton(
+                                icon = Icons.Default.TextFields,
+                                tooltip = strings.toolTextLabel,
+                                isSelected = uiState.selectedTool == ToolType.TEXT,
+                                accentColor = Color(currentTheme.accent),
+                                defaultTint = themeText,
+                                testTag = "tool_text",
+                                onClick = { viewModel.selectTool(ToolType.TEXT) }
+                            )
+
+                            DesktopToolButton(
+                                icon = Icons.Default.Hub,
+                                tooltip = strings.toolRigBonesLabel,
+                                isSelected = uiState.selectedTool == ToolType.RIG_BONES,
+                                accentColor = adaptiveCyan,
+                                defaultTint = themeText,
+                                testTag = "tool_rig_bones",
+                                onClick = { viewModel.selectTool(ToolType.RIG_BONES) }
+                            )
+
+                            DesktopToolButton(
                                 icon = Icons.Default.Movie,
                                 tooltip = "Renderizar / Exportar (F12)",
                                 isSelected = false,
@@ -1460,6 +1350,21 @@ fun PcEditorScreen(
                 modifier = Modifier.align(Alignment.TopEnd)
             )
         }
+
+        PcEditorTextAndRigOverlays(
+            uiState = uiState,
+            viewModel = viewModel,
+            currentTheme = currentTheme,
+            themeText = themeText,
+            textLabel = strings.toolTextLabel,
+            onOpenTextEditor = {
+                pendingAnimTextCenter = Pair(
+                    uiState.project.resolution.width * 0.5f,
+                    uiState.project.resolution.height * 0.35f
+                )
+                showAnimTextDialog = true
+            }
+        )
 
         // 4. Timeline at Bottom (Heritage Junior vs Heritage Profissional OR 3D Camera Timeline)
         val hideTimelineForFullscreenStudio = uiState.isStudio3DSplitNodesOpen || uiState.isStudio3DUvPaintScreenOpen || uiState.isStudio3DUvEditorOpen
@@ -1780,7 +1685,471 @@ fun PcEditorScreen(
             showDurationDialog = showDurationDialog,
             onDismissDurationDialog = { showDurationDialog = false },
             onLaunchAudioPicker = { audioPicker.launch("audio/*") },
-            onLaunchVideoPicker = { videoPicker.launch("video/*") }
+            onLaunchVideoPicker = { videoPicker.launch("video/*") },
+            onOpenPaperBackground = {
+                viewModel.closeDialog()
+                showPaperBgDialog = true
+            }
+        )
+
+        PcEditorTextAndPaperModals(
+            uiState = uiState,
+            viewModel = viewModel,
+            context = context,
+            currentTheme = currentTheme,
+            showPaperBgDialog = showPaperBgDialog,
+            onDismissPaperBg = { showPaperBgDialog = false },
+            showAnimTextDialog = showAnimTextDialog,
+            pendingAnimTextCenter = pendingAnimTextCenter,
+            onDismissAnimText = { showAnimTextDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun PcEditorCanvasViewport(
+    uiState: EditorUiState,
+    viewModel: KodanimaViewModel,
+    context: Context,
+    currentTheme: KodanimaTheme,
+    activeBrushParamsJson: String,
+    isFloatingRefBelow: Boolean,
+    onFocusCanvas: () -> Unit,
+    onShowContextMenuAt: (Offset) -> Unit,
+    onOpenAnimTextEditor: (Float, Float) -> Unit
+) {
+    CanvasView(
+        project = uiState.project,
+        currentFrameIndex = uiState.currentFrameIndex,
+        selectedTool = uiState.selectedTool,
+        currentColor = uiState.currentColor,
+        brushSize = uiState.brushSize,
+        brushOpacity = uiState.brushOpacity,
+        brushPresetId = uiState.activeBrushPreset.id,
+        activeLayerIndex = uiState.activeLayerIndex,
+        activeLocalLayerIndex = uiState.activeLocalLayerIndex,
+        activeTargetIsFrameLocalLayer = uiState.activeTargetIsFrameLocalLayer,
+        onionSkinEnabled = uiState.onionSkinEnabled,
+        isStylusOnlyMode = uiState.isStylusOnlyMode,
+        zoom = uiState.zoom,
+        panX = uiState.panX,
+        panY = uiState.panY,
+        rotation = uiState.rotation,
+        activeSelection = uiState.activeSelection,
+        tabletSettings = uiState.preferences.tabletSettings,
+        themeAccentColor = currentTheme.accent,
+        onFocusActive = onFocusCanvas,
+        onTransformChange = { zoomChange, pX, pY, rotChange ->
+            viewModel.updateTransform(zoomChange, pX, pY, rotChange)
+        },
+        onStrokeCompleted = { stroke ->
+            viewModel.addStrokeToCurrentLayer(stroke)
+        },
+        onEyedropperColorPicked = { pickedColor ->
+            viewModel.completeEyedropperColorPick(pickedColor)
+            Toast.makeText(context, "Cor capturada!", Toast.LENGTH_SHORT).show()
+        },
+        onBucketFill = { x, y ->
+            viewModel.performBucketFill(x, y)
+        },
+        onMagicWand = { x, y ->
+            viewModel.performMagicWand(x, y)
+        },
+        onLassoCompleted = { lassoPoints ->
+            viewModel.setLassoSelection(lassoPoints)
+        },
+        onSelectionOffsetChange = { dx, dy ->
+            viewModel.updateSelectionOffset(dx, dy)
+        },
+        remoteCursors = uiState.remoteCursors,
+        pendingKnockRequest = uiState.pendingKnockRequest,
+        onRespondToKnock = { viewModel.respondToKnock(it) },
+        onLocalCursorMoved = { x, y, isDrawing ->
+            viewModel.broadcastLocalCursor(x, y, isDrawing)
+        },
+        connectedFriend = uiState.connectedFriend,
+        connectedFriends = uiState.connectedFriends,
+        remoteLiveStrokes = uiState.remoteLiveStrokes,
+        onLiveStrokePreview = { viewModel.broadcastLocalLiveStroke(it) },
+        currentPingMs = uiState.currentPingMs,
+        lowPowerMode = uiState.preferences.lowPowerMode,
+        enableChunkCulling = uiState.preferences.enableChunkCulling,
+        eraserUsesPressure = uiState.preferences.eraserUsesPressure,
+        eraserBrushPresetId = uiState.preferences.eraserBrushPresetId,
+        activeBrushParamsJson = activeBrushParamsJson,
+        mirrorHorizontal = uiState.mirrorCanvasHorizontal,
+        activeScrubTimeMs = uiState.activeScrubTimeMs,
+        isVideoTransformMode = uiState.isVideoTransformMode,
+        onVideoTransformChange = { dx, dy, scaleFactor, rotDelta ->
+            val vAsset = uiState.project.mediaAssets.firstOrNull { it.type == "video" || it.type == "gif" }
+            if (vAsset != null) {
+                viewModel.updateVideoAssetTransform(vAsset.id, dx, dy, scaleFactor, rotDelta)
+            }
+        },
+        bezierNodes = uiState.bezierNodes,
+        isBezierClosed = uiState.isBezierClosed,
+        showFloatingBezierBar = false,
+        onBezierNodesChange = { viewModel.setBezierNodes(it) },
+        onToggleBezierClosed = { viewModel.toggleBezierClosed() },
+        onUndoBezierNode = { viewModel.undoLastBezierNode() },
+        onClearBezierNodes = { viewModel.clearBezierNodes() },
+        onConfirmBezierCurve = { viewModel.confirmBezierCurve() },
+        gridRulerSettings = uiState.gridRulerSettings,
+        perspectiveRulerSettings = uiState.perspectiveRulerSettings,
+        onPerspectiveVanishingPointDrag = { vpIdx, rx, ry ->
+            viewModel.updatePerspectiveVanishingPoint(vpIdx, rx, ry)
+        },
+        onMultiFingerGesture = { gesture ->
+            viewModel.executeMultiFingerGesture(gesture)
+        },
+        isFloatingRefBelowCanvas = isFloatingRefBelow,
+        eraserSize = uiState.eraserSize,
+        referenceImage = uiState.referenceImage,
+        onFloatingRefTransformDelta = { dx, dy, zoomDelta, rotDelta ->
+            viewModel.updateFloatingReferenceOffset(dx, dy)
+            if (abs(zoomDelta - 1f) > 0.002f) {
+                viewModel.updateFloatingReferenceScale(uiState.referenceImage.scale * zoomDelta)
+            }
+            if (abs(rotDelta) > 0.1f) {
+                viewModel.rotateFloatingReference(rotDelta)
+            }
+        },
+        isCameraSideView3D = uiState.isCameraSideView3D,
+        isCameraModeActive = uiState.isCameraTimelineOpen,
+        cameraToolAction = uiState.cameraToolAction,
+        onCameraTransformDelta = { dx, dy, zoomFactor, rotDelta, fovDelta, dYaw, dPitch ->
+            if (abs(dx) > 0.01f || abs(dy) > 0.01f) viewModel.nudgeCameraPan(dx, dy)
+            if (abs(zoomFactor - 1f) > 0.001f) viewModel.zoomCameraBy(zoomFactor)
+            if (abs(rotDelta) > 0.01f) viewModel.rotateCameraBy(rotDelta)
+            if (abs(fovDelta) > 0.01f) viewModel.adjustCameraFov(fovDelta)
+            if (abs(dYaw) > 0.01f || abs(dPitch) > 0.01f) viewModel.tiltOrbitCameraBy(dYaw, dPitch)
+        },
+        cameraViewportNavTarget = uiState.cameraViewportNavTarget,
+        stageSelection = uiState.stageSelection,
+        stageFocusNonce = uiState.stageFocusRequestNonce,
+        stageCameraPreset = uiState.stageCameraPreset,
+        stageCameraPresetNonce = uiState.stageCameraPresetNonce,
+        onStageTargetSelected = { viewModel.selectStageTarget(it) },
+        onSelectedStageObjectDelta = { dx, dy, dz, rx, ry, rz, sf ->
+            viewModel.applySelectedStageObjectDelta(dx, dy, dz, rx, ry, rz, sf)
+        },
+        studio3DPaintEnabled = uiState.studio3DPaintEnabled && uiState.isCameraTimelineOpen,
+        onPaintSceneObjectUV = { objId, u0, v0, u1, v1 ->
+            viewModel.paintSceneObjectSurfaceSegment(objId, u0, v0, u1, v1)
+        },
+        onPaintSceneObjectUVFinished = { objId ->
+            viewModel.finishStudio3DPaintStroke(objId)
+        },
+        currentTimelineTick = uiState.currentTimelineTick,
+        playbackTimeMs = uiState.playbackTimeMs,
+        isPlaying = uiState.isPlaying,
+        selectedSymbolInstanceId = uiState.selectedSymbolInstanceId,
+        isSymbolTransformMode = uiState.isSymbolTransformMode,
+        dimmedParentSceneProject = if (uiState.symbolEditStack.isNotEmpty()) viewModel.canonicalProject(uiState) else null,
+        editInPlaceRootInstanceId = uiState.symbolEditStack.firstOrNull()?.instanceId,
+        onSelectSymbolInstance = { viewModel.selectSymbolInstance(it) },
+        onEnterSymbolEdit = { viewModel.enterSymbolEdit(it) },
+        onTransformSymbolInstance = { id, dx, dy, sx, sy, dRotZ ->
+            viewModel.updateSymbolInstanceTransform(
+                instanceId = id,
+                dx = dx,
+                dy = dy,
+                scaleX = sx,
+                scaleY = sy,
+                dRotZ = dRotZ
+            )
+        },
+        onShowContextMenuAt = onShowContextMenuAt,
+        coopPendingCommitStrokes = uiState.coopPendingCommitStrokes,
+        onAcknowledgeCoopCommits = { viewModel.acknowledgeCoopPendingCommits(it) },
+        onClearSelection = { viewModel.clearSelection() },
+        symbolTransformToolMode = uiState.symbolTransformToolMode,
+        onionSkinSettings = uiState.project.onionSkin,
+        onUpdateOnionGhostTransform = { stepKey, dx, dy, dRotDeg, scaleFactor ->
+            viewModel.updateOnionGhostTransform(stepKey, dx, dy, dRotDeg, scaleFactor)
+        },
+        bucketConfig = uiState.bucketConfig,
+        onUpdateTextureMeshControlPoint = { idx, nx, ny ->
+            viewModel.updateTextureMeshControlPoint(idx, nx, ny)
+        },
+        selectedAnimBalloonId = uiState.animSelectedBalloonId,
+        selectedAnimLooseTextId = uiState.animSelectedLooseTextId,
+        onSelectAnimBalloon = { viewModel.selectAnimationBalloon(it) },
+        onSelectAnimLooseText = { viewModel.selectAnimationLooseText(it) },
+        onMoveAnimBalloon = { id, dx, dy ->
+            val curF = uiState.project.frames.getOrNull(uiState.currentFrameIndex)
+            val curB = curF?.balloons?.firstOrNull { it.id == id }
+            if (curB != null) {
+                viewModel.updateAnimationBalloon(
+                    curB.copy(
+                        centerX = curB.centerX + dx,
+                        centerY = curB.centerY + dy,
+                        tailTipX = curB.tailTipX + dx,
+                        tailTipY = curB.tailTipY + dy
+                    ),
+                    recordUndo = false
+                )
+            }
+        },
+        onMoveAnimLooseText = { id, dx, dy ->
+            val curF = uiState.project.frames.getOrNull(uiState.currentFrameIndex)
+            val curT = curF?.looseTexts?.firstOrNull { it.id == id }
+            if (curT != null) {
+                viewModel.updateAnimationLooseText(
+                    curT.copy(x = curT.x + dx, y = curT.y + dy),
+                    recordUndo = false
+                )
+            }
+        },
+        onOpenAnimTextEditor = onOpenAnimTextEditor,
+        selectedRigId = uiState.selectedRigId,
+        selectedBoneId = uiState.selectedBoneId,
+        isWeightPaintMode = uiState.isWeightPaintMode,
+        weightPaintBrushRadius = uiState.weightPaintBrushRadius,
+        weightPaintBrushValue = uiState.weightPaintBrushValue,
+        onSelectRigBone = { rId, bId ->
+            viewModel.selectRig(rId)
+            viewModel.selectBone(bId)
+        },
+        onPoseRigBoneDelta = { rId, bId, dOffX, dOffY, dRotDeg ->
+            val rig = uiState.project.rigSetups.firstOrNull { it.id == rId }
+            val bone = rig?.bones?.firstOrNull { it.id == bId }
+            val kf = rig?.tracks?.firstOrNull { it.boneId == bId }
+                ?.keyframes?.firstOrNull { it.tick == uiState.currentTimelineTick }
+            viewModel.moveOrPoseBoneAtTick(
+                rigId = rId,
+                boneId = bId,
+                tick = uiState.currentTimelineTick,
+                offsetX = (kf?.offsetX ?: 0f) + dOffX,
+                offsetY = (kf?.offsetY ?: 0f) + dOffY,
+                rotationDeg = (kf?.rotationDeg ?: 0f) + dRotDeg,
+                curvature = kf?.curvature ?: bone?.curvature ?: 0f,
+                curveType = kf?.curveType ?: BoneInterpolationCurve.EASE_IN_OUT
+            )
+        },
+        onDragRigBoneCurvature = { rId, bId, curv ->
+            viewModel.setBoneCurvature(rId, bId, curv, uiState.currentTimelineTick)
+        },
+        onMoveRigPin = { rId, mId, pId, wx, wy ->
+            viewModel.moveRigPin(rId, mId, pId, wx, wy)
+        },
+        onPaintRigWeight = { rId, mId, bId, wx, wy ->
+            viewModel.paintBoneVertexWeight(
+                rigId = rId,
+                meshId = mId,
+                boneId = bId,
+                worldX = wx,
+                worldY = wy,
+                brushRadius = uiState.weightPaintBrushRadius,
+                paintValue = uiState.weightPaintBrushValue
+            )
+        },
+        theme = currentTheme,
+        modifier = Modifier.fillMaxSize()
+    )
+}
+
+@Composable
+private fun BoxScope.PcEditorTextAndRigOverlays(
+    uiState: EditorUiState,
+    viewModel: KodanimaViewModel,
+    currentTheme: KodanimaTheme,
+    themeText: Color,
+    textLabel: String,
+    onOpenTextEditor: () -> Unit
+) {
+    if (!uiState.isCameraTimelineOpen && uiState.selectedTool == ToolType.TEXT && !uiState.isZenModeActive) {
+        Surface(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 56.dp)
+                .minimumInteractiveComponentSize()
+                .clip(RoundedCornerShape(22.dp))
+                .clickable { onOpenTextEditor() }
+                .border(1.2.dp, Color(currentTheme.accent), RoundedCornerShape(22.dp))
+                .shadow(8.dp, RoundedCornerShape(22.dp))
+                .testTag("pc_open_text_editor_btn"),
+            color = Color(currentTheme.panel).copy(alpha = 0.95f)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.TextFields,
+                    contentDescription = textLabel,
+                    tint = Color(currentTheme.accent),
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = if (uiState.animSelectedBalloonId != null || uiState.animSelectedLooseTextId != null) {
+                        "Editar $textLabel"
+                    } else {
+                        "+ $textLabel"
+                    },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = themeText
+                )
+            }
+        }
+    }
+
+    if (!uiState.isCameraTimelineOpen && uiState.selectedTool == ToolType.RIG_BONES && !uiState.isZenModeActive) {
+        RigInspectorOverlay(
+            rigSetups = uiState.project.rigSetups,
+            selectedRigId = uiState.selectedRigId,
+            selectedBoneId = uiState.selectedBoneId,
+            currentTick = uiState.currentTimelineTick,
+            symbols = uiState.project.symbols,
+            selectedSymbolInstanceId = uiState.selectedSymbolInstanceId,
+            isWeightPaintMode = uiState.isWeightPaintMode,
+            weightBrushValue = uiState.weightPaintBrushValue,
+            weightBrushRadius = uiState.weightPaintBrushRadius,
+            theme = currentTheme,
+            onSelectRig = { viewModel.selectRig(it) },
+            onCreateAutoMesh = {
+                viewModel.createAutoMeshForTarget(
+                    ownerSymbolInstanceId = uiState.selectedSymbolInstanceId
+                )
+            },
+            onAddChildBone = { rigId, parentBone ->
+                val hX = parentBone?.tailX ?: (uiState.project.resolution.width * 0.5f)
+                val hY = parentBone?.tailY ?: (uiState.project.resolution.height * 0.45f)
+                val rigCount = uiState.project.rigSetups.firstOrNull { it.id == rigId }?.bones?.size ?: 1
+                viewModel.addRigBone(
+                    rigId = rigId,
+                    name = "Osso ${rigCount + 1}",
+                    headX = hX,
+                    headY = hY,
+                    tailX = hX + 90f,
+                    tailY = hY + 45f,
+                    parentBoneId = parentBone?.id,
+                    attachedLayerId = parentBone?.attachedLayerId,
+                    attachedSymbolInstanceId = parentBone?.attachedSymbolInstanceId
+                )
+            },
+            onAddPin = { rigId, meshId ->
+                val mesh = uiState.project.rigSetups.firstOrNull { it.id == rigId }
+                    ?.meshes?.firstOrNull { it.id == meshId }
+                val cx = mesh?.vertices?.map { it.x }?.average()?.toFloat()
+                    ?: (uiState.project.resolution.width * 0.5f)
+                val cy = mesh?.vertices?.map { it.y }?.average()?.toFloat()
+                    ?: (uiState.project.resolution.height * 0.5f)
+                val offset = (mesh?.pins?.size ?: 0) * 24f
+                viewModel.addRigPin(rigId, meshId, cx + offset, cy)
+            },
+            onSetCurvature = { rigId, boneId, curv ->
+                viewModel.setBoneCurvature(rigId, boneId, curv, uiState.currentTimelineTick)
+            },
+            onSetInterpolationCurve = { rigId, boneId, curve ->
+                val rig = uiState.project.rigSetups.firstOrNull { it.id == rigId }
+                val bone = rig?.bones?.firstOrNull { it.id == boneId }
+                val kf = rig?.tracks?.firstOrNull { it.boneId == boneId }
+                    ?.keyframes?.firstOrNull { it.tick == uiState.currentTimelineTick }
+                viewModel.moveOrPoseBoneAtTick(
+                    rigId = rigId,
+                    boneId = boneId,
+                    tick = uiState.currentTimelineTick,
+                    offsetX = kf?.offsetX ?: 0f,
+                    offsetY = kf?.offsetY ?: 0f,
+                    rotationDeg = kf?.rotationDeg ?: 0f,
+                    curvature = kf?.curvature ?: bone?.curvature ?: 0f,
+                    curveType = curve
+                )
+            },
+            onToggleWeightPaint = { viewModel.setWeightPaintMode(it) },
+            onChangeWeightBrush = { v, r -> viewModel.setWeightPaintBrush(v, r) },
+            onResetWeights = { rigId, meshId -> viewModel.resetBoneWeightsToAuto(rigId, meshId) },
+            onSwapBoneSymbol = { rigId, boneId, symId ->
+                viewModel.swapBoneSymbolAtFrame(rigId, boneId, uiState.currentTimelineTick, symId)
+            },
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 16.dp)
+        )
+    }
+}
+
+@Composable
+private fun PcEditorTextAndPaperModals(
+    uiState: EditorUiState,
+    viewModel: KodanimaViewModel,
+    context: Context,
+    currentTheme: KodanimaTheme,
+    showPaperBgDialog: Boolean,
+    onDismissPaperBg: () -> Unit,
+    showAnimTextDialog: Boolean,
+    pendingAnimTextCenter: Pair<Float, Float>,
+    onDismissAnimText: () -> Unit
+) {
+    val animFontPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importAnimationFont(context, uri)
+            Toast.makeText(context, "Fonte importada!", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val animFontsFolderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.setMangaFontsFolderUri(context, uri)
+        }
+    }
+
+    if (showPaperBgDialog) {
+        PaperBackgroundDialog(
+            initialBackground = uiState.project.canvasBackground,
+            onApply = { updatedBg -> viewModel.updateCanvasBackground(updatedBg) },
+            onPickImageUri = { uri -> viewModel.importPickedBackgroundImage(context, uri, isManga = false) },
+            onDismiss = onDismissPaperBg
+        )
+    }
+
+    if (showAnimTextDialog) {
+        val activeFrame = uiState.project.frames.getOrNull(uiState.currentFrameIndex)
+        val editingBalloon = activeFrame?.balloons?.firstOrNull { it.id == uiState.animSelectedBalloonId }
+        val editingLoose = activeFrame?.looseTexts?.firstOrNull { it.id == uiState.animSelectedLooseTextId }
+        MangaTextAndFontsDialog(
+            initialBalloon = editingBalloon,
+            initialLooseText = editingLoose,
+            defaultCenterX = pendingAnimTextCenter.first,
+            defaultCenterY = pendingAnimTextCenter.second,
+            availableFonts = uiState.mangaAvailableLocalFonts,
+            embeddedFonts = uiState.project.embeddedFonts,
+            fontsFolderUri = uiState.mangaFontsFolderUri,
+            theme = currentTheme,
+            onPickFontFile = { animFontPickerLauncher.launch(arrayOf("*/*")) },
+            onPickFontsFolder = { animFontsFolderPicker.launch(null) },
+            onResetDefaultFontsFolder = { viewModel.setMangaFontsFolderUri(context, null) },
+            onSaveBalloon = { balloon ->
+                if (editingBalloon != null) {
+                    viewModel.updateAnimationBalloon(balloon)
+                } else {
+                    viewModel.addAnimationBalloon(balloon)
+                }
+                onDismissAnimText()
+            },
+            onSaveLooseText = { loose ->
+                if (editingLoose != null) {
+                    viewModel.updateAnimationLooseText(loose)
+                } else {
+                    viewModel.addAnimationLooseText(loose)
+                }
+                onDismissAnimText()
+            },
+            onDeleteExisting = if (editingBalloon != null || editingLoose != null) {
+                {
+                    editingBalloon?.let { viewModel.deleteAnimationBalloon(it.id) }
+                    editingLoose?.let { viewModel.deleteAnimationLooseText(it.id) }
+                    onDismissAnimText()
+                }
+            } else null,
+            onDismiss = onDismissAnimText
         )
     }
 }
@@ -2002,376 +2371,32 @@ private fun BoxScope.PcEditorBottomTimelineSection(
                 .background(Color(currentTheme.panel).copy(alpha = 0.98f))
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(currentTheme.bg).copy(alpha = 0.85f))
-                        .padding(horizontal = 6.dp, vertical = 3.dp)
-                        .horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    TimelineIconButton(icon = Icons.Default.Add, tooltip = "Nova camada", tint = themeText) {
-                        viewModel.addLayer()
-                    }
-                    TimelineIconButton(icon = Icons.Default.Delete, tooltip = "Excluir camada", tint = themeText) {
-                        viewModel.deleteLayer(uiState.activeLayerIndex)
-                    }
-                    TimelineIconButton(icon = Icons.Default.KeyboardArrowUp, tooltip = "Subir camada", tint = themeText) {
-                        viewModel.moveLayerUp(uiState.activeLayerIndex)
-                    }
-                    TimelineIconButton(icon = Icons.Default.KeyboardArrowDown, tooltip = "Descer camada", tint = themeText) {
-                        viewModel.moveLayerDown(uiState.activeLayerIndex)
-                    }
-                    val currLayer = uiState.project.frames.getOrNull(uiState.currentFrameIndex)?.layers?.getOrNull(uiState.activeLayerIndex)
-                    val isVis = currLayer?.isVisible ?: true
-                    TimelineIconButton(
-                        icon = if (isVis) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                        tooltip = "Visibilidade da camada",
-                        tint = themeText
-                    ) {
-                        viewModel.toggleLayerVisibility(uiState.activeLayerIndex)
-                    }
-                    TimelineIconButton(icon = Icons.Default.ColorLens, tooltip = "Mudar Tema", tint = themeText) {
-                        onShowThemeMenu()
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(18.dp)
-                            .clip(CircleShape)
-                            .background(Color(uiState.currentColor))
-                            .border(1.dp, themeText.copy(alpha = 0.5f), CircleShape)
-                            .clickable { viewModel.openDialog(EditorDialog.COLOR_PICKER) }
-                    )
-
-                    Spacer(modifier = Modifier.width(6.dp))
-
-                    val onionActive = uiState.onionSkinEnabled && uiState.project.onionSkin.isEnabled
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(if (onionActive) Color(currentTheme.accent).copy(alpha = 0.25f) else Color.Transparent)
-                            .border(1.dp, if (onionActive) Color(currentTheme.accent) else themeBorder, RoundedCornerShape(4.dp))
-                            .clickable { viewModel.toggleOnionSkin() }
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            Icons.Default.Lightbulb,
-                            contentDescription = "Onion Skin",
-                            tint = if (onionActive) Color(currentTheme.accent) else themeMuted,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(modifier = Modifier.width(2.dp))
-                        Text(
-                            text = "% ${(uiState.project.onionSkin.opacity * 100).toInt()}",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (onionActive) Color(currentTheme.accent) else themeMuted,
-                            modifier = Modifier.clickable { onShowOnionOpacityDialog() }
-                        )
-                    }
-
-                    val lampActive = uiState.project.onionSkin.isLampModeEnabled
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(if (lampActive) adaptiveOrange.copy(alpha = 0.25f) else Color.Transparent)
-                            .border(1.dp, if (lampActive) adaptiveOrange else themeBorder, RoundedCornerShape(4.dp))
-                            .clickable { viewModel.toggleOnionLampMode() }
-                            .padding(horizontal = 5.dp, vertical = 2.dp)
-                            .testTag("pc_onion_lamp_btn"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.Lightbulb,
-                            contentDescription = "Modo Lâmpada (Out-of-Pegs)",
-                            tint = if (lampActive) adaptiveOrange else themeMuted,
-                            modifier = Modifier.size(12.dp)
-                        )
-                        Text(
-                            text = "Lâmpada",
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (lampActive) adaptiveOrange else themeMuted
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.width(6.dp))
-
-                    TimelineIconButton(
-                        icon = if (uiState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        tooltip = if (uiState.isPlaying) "Pausar" else "Reproduzir",
-                        tint = if (uiState.isPlaying) adaptiveOrange else themeText
-                    ) {
-                        viewModel.togglePlayback()
-                    }
-                    TimelineIconButton(
-                        icon = Icons.Default.Repeat,
-                        tooltip = "Repetição contínua (Loop)",
-                        tint = if (uiState.isLooping) Color(currentTheme.accent) else themeMuted
-                    ) {
-                        viewModel.toggleLoop()
-                    }
-                    TimelineTextButton(text = "+ Quadro", tooltip = "Adicionar quadro no final", textColor = themeText) {
-                        viewModel.addNewFrame()
-                    }
-                    TimelineTextButton(text = "Inserir", tooltip = "Inserir quadro nesta posição", textColor = themeText) {
-                        viewModel.insertFrameAtCurrentPosition()
-                    }
-                    TimelineTextButton(text = "✕", tooltip = "Excluir quadro atual", textColor = adaptivePink) {
-                        viewModel.deleteCurrentFrame()
-                    }
-                    TimelineIconButton(icon = Icons.Default.Download, tooltip = "Importar Áudio / Vídeo", tint = themeText) {
-                        onShowMediaImportChoice()
-                    }
-
-                    val hasAudio = uiState.project.mediaAssets.any { it.type == "audio" }
-                    TimelineIconButton(
-                        icon = if (hasAudio) {
-                            Icons.AutoMirrored.Filled.VolumeUp
-                        } else {
-                            Icons.AutoMirrored.Filled.VolumeMute
-                        },
-                        tooltip = "Áudio da Timeline",
-                        tint = if (hasAudio) adaptiveGreen else themeMuted
-                    ) {
-                        if (!hasAudio) {
-                            onLaunchAudioPicker()
-                        } else {
-                            Toast.makeText(context, "Áudio já carregado na timeline", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-
-                    val activeCel = remember(uiState.project, uiState.activeLayerIndex, uiState.currentTimelineTick) {
-                        TimelineTrackEngine.resolveCelAtTick(uiState.project, uiState.activeLayerIndex, uiState.currentTimelineTick)
-                    }
-                    val activeHold = if (draggingCel?.first == uiState.activeLayerIndex && liveDraggingHold != null) {
-                        liveDraggingHold!!
-                    } else {
-                        activeCel?.durationTicks ?: (uiState.project.frames.getOrNull(uiState.currentFrameIndex)?.holdFrames ?: 1)
-                    }
-                    val frameDurSec = activeHold.toDouble() / fps
-                    Text(
-                        text = "Dur. ${String.format(java.util.Locale.US, "%.3f", frameDurSec)} (${activeHold}q)",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (draggingCel != null) adaptiveCyan else themeText.copy(alpha = 0.88f),
-                        modifier = Modifier
-                            .clickable { onShowDurationDialog() }
-                            .padding(horizontal = 4.dp)
-                            .testTag("timeline_frame_dur_btn")
-                    )
-
-                    Text(
-                        text = "FPS ${uiState.project.fps}",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(currentTheme.accent),
-                        modifier = Modifier
-                            .clickable { onShowFpsDialog() }
-                            .padding(horizontal = 4.dp)
-                    )
-
-                    Spacer(modifier = Modifier.width(6.dp))
-
-                    val isSnapActive = uiState.preferences.timelineSnapAssistant
-                    TimelineIconButton(
-                        icon = Icons.Default.AutoFixHigh,
-                        tooltip = if (isSnapActive) "Assistente de Encaixe por Bolinhas (ATIVADO)" else "Assistente de Encaixe (DESATIVADO)",
-                        tint = if (isSnapActive) adaptiveCyan else themeMuted
-                    ) {
-                        viewModel.toggleTimelineSnapAssistant()
-                        Toast.makeText(
-                            context,
-                            if (!isSnapActive) "Assistente de Encaixe Ativado!" else "Assistente Desativado",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-
-                    TimelineIconButton(
-                        icon = Icons.Default.Videocam,
-                        tooltip = "Câmera 3D & Pós-Efeitos",
-                        tint = if (uiState.project.camera3D.isEnabled) adaptiveOrange else themeText
-                    ) {
-                        viewModel.toggleCameraTimeline()
-                    }
-
-                    Spacer(modifier = Modifier.width(4.dp))
-                    val multiSelActive = isMultiSelectMode || uiState.hasTimelineMultiSelection
-                    Surface(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .clickable { isMultiSelectMode = !isMultiSelectMode }
-                            .border(
-                                0.8.dp,
-                                if (multiSelActive) Color(0xFFFFCA28) else themeBorder,
-                                RoundedCornerShape(4.dp)
-                            )
-                            .testTag("pc_timeline_multiselect_toggle"),
-                        color = if (multiSelActive) Color(0xFFFFB300).copy(alpha = 0.24f) else Color.Transparent
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Icon(
-                                if (multiSelActive) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
-                                contentDescription = "Seleção múltipla (Shift+Clique)",
-                                tint = if (multiSelActive) Color(0xFFFFCA28) else themeMuted,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Text("Sel.", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = if (multiSelActive) Color(0xFFFFCA28) else themeText)
-                        }
-                    }
-
-                    if (uiState.hasTimelineMultiSelection) {
-                        TimelineTextButton(
-                            text = "Criar Símbolo (F8)",
-                            tooltip = "Converter seleção em Símbolo (F8)",
-                            textColor = Color(currentTheme.accent)
-                        ) {
-                            viewModel.openCreateSymbolDialog()
-                        }
-                    }
-
-                    TimelineIconButton(
-                        icon = Icons.Default.FolderSpecial,
-                        tooltip = "Biblioteca de Símbolos (${uiState.project.symbols.size})",
-                        tint = Color(currentTheme.accent)
-                    ) {
-                        viewModel.setSymbolLibraryOpen(true)
-                    }
-
-                    Spacer(modifier = Modifier.weight(1f))
-
-                    val totalTicks = remember(uiState.project) {
-                        TimelineTrackEngine.computeTotalTicks(uiState.project, includeCameraRunway = uiState.project.camera3D.isEnabled)
-                    }
-                    val totalSecs = totalTicks.toDouble() / fps
-                    Text(
-                        text = "Total: ${uiState.project.frames.size} quadros | ${totalTicks}q (${String.format(java.util.Locale.US, "%.3f", totalSecs)}s)",
-                        fontSize = 10.sp,
-                        color = themeMuted,
-                        modifier = Modifier.padding(horizontal = 4.dp)
-                    )
-
-                    Spacer(modifier = Modifier.width(6.dp))
-
-                    TimelineIconButton(
-                        icon = Icons.AutoMirrored.Filled.Undo,
-                        tooltip = "Desfazer (Ctrl+Z)",
-                        tint = if (uiState.canUndo) themeText else themeMuted
-                    ) {
-                        if (uiState.canUndo) viewModel.undo()
-                    }
-                    TimelineIconButton(
-                        icon = Icons.AutoMirrored.Filled.Redo,
-                        tooltip = "Refazer (Ctrl+Y)",
-                        tint = if (uiState.canRedo) themeText else themeMuted
-                    ) {
-                        if (uiState.canRedo) viewModel.redo()
-                    }
-
-                    if (abs(uiState.rotation) > 0.5f) {
-                        TimelineTextButton(
-                            text = "Giro ${uiState.rotation.roundToInt()}°",
-                            tooltip = "Zerar giro da tela",
-                            textColor = adaptiveOrange
-                        ) {
-                            viewModel.resetRotation()
-                        }
-                    }
-
-                    TimelineTextButton(
-                        text = "${(uiState.zoom * 100).toInt()}%",
-                        tooltip = "Resetar zoom/câmera",
-                        textColor = themeText
-                    ) {
-                        viewModel.resetCanvasTransform()
-                    }
-
-                    Surface(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .border(0.8.dp, adaptiveCyan.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
-                            .clickable {
-                                Toast.makeText(context, "Foco: ${activeFocusZone.label} - ${activeFocusZone.hint}", Toast.LENGTH_SHORT).show()
-                            },
-                        color = adaptiveCyan.copy(alpha = 0.14f)
-                    ) {
-                        Text(
-                            text = activeFocusZone.label,
-                            color = adaptiveCyan,
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                        )
-                    }
-
-                    Surface(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .clickable {
-                                val nextMode = if (isProf) TimelineLayoutMode.HERITAGE_JUNIOR else TimelineLayoutMode.HERITAGE_PROFISSIONAL
-                                viewModel.setTimelineLayoutMode(nextMode)
-                            }
-                            .testTag("toggle_timeline_layout_btn"),
-                        color = Color(currentTheme.accent).copy(alpha = 0.2f),
-                        border = androidx.compose.foundation.BorderStroke(0.8.dp, Color(currentTheme.accent))
-                    ) {
-                        Text(
-                            text = if (isProf) "Profissional" else "Junior",
-                            color = Color(currentTheme.accent),
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                        )
-                    }
-
-                    TimelineIconButton(
-                        icon = Icons.Default.PhoneAndroid,
-                        tooltip = "Modo Mobile",
-                        tint = Color(currentTheme.text)
-                    ) {
-                        viewModel.setUiMode(AppUiMode.MOBILE)
-                    }
-                    TimelineIconButton(
-                        icon = Icons.Default.Language,
-                        tooltip = "Online & Servidor Local",
-                        tint = if (uiState.isLocalServerActive || uiState.multiplayerRole != MultiplayerRole.NONE) adaptiveGreen else themeText
-                    ) {
-                        viewModel.navigateTo(AppScreen.NETWORK_STUDIO)
-                    }
-                    TimelineIconButton(
-                        icon = Icons.Default.Settings,
-                        tooltip = "Configurações do App",
-                        tint = themeText
-                    ) {
-                        viewModel.navigateTo(AppScreen.SETTINGS)
-                    }
-                    TimelineIconButton(
-                        icon = Icons.Default.Fullscreen,
-                        tooltip = "Modo Foco / Zen (TAB)",
-                        tint = if (uiState.isZenModeActive) adaptiveCyan else themeText
-                    ) {
-                        viewModel.toggleZenMode()
-                    }
-                    TimelineIconButton(
-                        icon = Icons.AutoMirrored.Filled.ArrowBack,
-                        tooltip = "Voltar aos Projetos",
-                        tint = Color(currentTheme.text)
-                    ) {
-                        if (uiState.multiplayerRole == MultiplayerRole.CLIENT) {
-                            viewModel.leaveRemoteSessionAsVisitor(context, AppScreen.HOME)
-                        } else {
-                            viewModel.closeAndSaveCurrentProject(context)
-                            viewModel.navigateTo(AppScreen.HOME)
-                        }
-                    }
-                }
+                PcEditorTimelineToolbarRow(
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    context = context,
+                    currentTheme = currentTheme,
+                    themeText = themeText,
+                    themeMuted = themeMuted,
+                    themeBorder = themeBorder,
+                    adaptiveCyan = adaptiveCyan,
+                    adaptiveGreen = adaptiveGreen,
+                    adaptivePink = adaptivePink,
+                    adaptiveOrange = adaptiveOrange,
+                    activeFocusZone = activeFocusZone,
+                    isProf = isProf,
+                    fps = fps,
+                    draggingCel = draggingCel,
+                    liveDraggingHold = liveDraggingHold,
+                    isMultiSelectMode = isMultiSelectMode,
+                    onToggleMultiSelectMode = { isMultiSelectMode = !isMultiSelectMode },
+                    onShowThemeMenu = onShowThemeMenu,
+                    onShowOnionOpacityDialog = onShowOnionOpacityDialog,
+                    onShowMediaImportChoice = onShowMediaImportChoice,
+                    onShowDurationDialog = onShowDurationDialog,
+                    onShowFpsDialog = onShowFpsDialog,
+                    onLaunchAudioPicker = onLaunchAudioPicker
+                )
 
                 val projectLayers = uiState.project.frames.firstOrNull()?.layers ?: listOf(Layer(name = "Camada 1"))
                 val symbolTrackCount = if (uiState.project.symbolInstances.isEmpty()) 0
@@ -2385,940 +2410,1532 @@ private fun BoxScope.PcEditorBottomTimelineSection(
                 ) {
                     val layersScrollState = rememberScrollState()
 
-                    Column(
-                        modifier = Modifier
-                            .width(135.dp)
-                            .fillMaxHeight()
-                            .background(Color(currentTheme.panel))
-                            .border(androidx.compose.foundation.BorderStroke(1.dp, themeBorder))
-                            .pointerInput(Unit) {
-                                awaitPointerEventScope {
-                                    while (true) {
-                                        val event = awaitPointerEvent()
-                                        when (event.type) {
-                                            PointerEventType.Move, PointerEventType.Enter -> {
-                                                onFocusZoneChange(StudioFocusZone.LAYERS_ORDER)
-                                            }
-                                            PointerEventType.Scroll -> {
-                                                onFocusZoneChange(StudioFocusZone.LAYERS_ORDER)
-                                                val scrollChange = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
-                                                if (scrollChange != 0f) {
-                                                    coroutineScope.launch {
-                                                        layersScrollState.scrollBy(scrollChange * 35f)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(22.dp)
-                                .background(Color(currentTheme.bg))
-                                .padding(horizontal = 6.dp),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            Text(
-                                text = "CAMADAS / ORDEM",
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Black,
-                                color = themeMuted
-                            )
-                        }
+                    PcEditorTimelineLayersSidebar(
+                        uiState = uiState,
+                        viewModel = viewModel,
+                        context = context,
+                        currentTheme = currentTheme,
+                        themeText = themeText,
+                        themeMuted = themeMuted,
+                        themeBorder = themeBorder,
+                        adaptiveCyan = adaptiveCyan,
+                        adaptiveGreen = adaptiveGreen,
+                        adaptiveOrange = adaptiveOrange,
+                        coroutineScope = coroutineScope,
+                        layersScrollState = layersScrollState,
+                        projectLayers = projectLayers,
+                        symbolTrackCount = symbolTrackCount,
+                        audioAsset = audioAsset,
+                        videoAsset = videoAsset,
+                        isShiftHeld = isShiftHeld,
+                        isMultiSelectMode = isMultiSelectMode,
+                        onFocusZoneChange = onFocusZoneChange,
+                        onLaunchAudioPicker = onLaunchAudioPicker,
+                        onLaunchVideoPicker = onLaunchVideoPicker
+                    )
 
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .verticalScroll(layersScrollState)
-                        ) {
-                            projectLayers.indices.reversed().forEach { index ->
-                                val layer = projectLayers[index]
-                                val isSelected = index == uiState.activeLayerIndex
-                                val isMultiSelLayer = index in uiState.selectedTimelineLayers
-                                val currFrameLayer = uiState.project.frames.getOrNull(uiState.currentFrameIndex)?.layers?.getOrNull(index)
-                                val isVis = currFrameLayer?.isVisible ?: layer.isVisible
-
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(26.dp)
-                                        .background(
-                                            when {
-                                                isMultiSelLayer -> Color(0xFFFFB300).copy(alpha = 0.25f)
-                                                isSelected -> Color(currentTheme.accent).copy(alpha = 0.28f)
-                                                else -> Color.Transparent
-                                            }
-                                        )
-                                        .border(
-                                            width = if (isSelected || isMultiSelLayer) 1.dp else 0.5.dp,
-                                            color = when {
-                                                isMultiSelLayer -> Color(0xFFFFCA28)
-                                                isSelected -> Color(currentTheme.accent)
-                                                else -> themeBorder.copy(alpha = 0.4f)
-                                            }
-                                        )
-                                        .clickable {
-                                            if (isShiftHeld || isMultiSelectMode) {
-                                                viewModel.toggleTimelineLayerSelection(index, additive = true)
-                                            } else {
-                                                viewModel.selectLayer(index)
-                                            }
-                                        }
-                                        .padding(horizontal = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = if (isVis) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                        contentDescription = "Visibilidade",
-                                        tint = if (isVis) (if (isSelected) Color(currentTheme.accent) else themeText.copy(alpha = 0.8f)) else themeMuted,
-                                        modifier = Modifier
-                                            .size(12.dp)
-                                            .clickable { viewModel.toggleLayerVisibility(index) }
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = layer.name,
-                                        fontSize = 11.sp,
-                                        fontWeight = if (isSelected || isMultiSelLayer) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (isMultiSelLayer) Color(0xFFFFCA28) else if (isSelected) Color(currentTheme.accent) else themeText,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                            for (trackIdx in 0 until symbolTrackCount) {
-                                val trackCount = uiState.project.symbolInstances.count { it.layerIndex.coerceAtLeast(0) == trackIdx }
-                                val isSymTrackActive = trackIdx == uiState.activeSymbolTrackIndex
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(26.dp)
-                                        .background(
-                                            if (isSymTrackActive) Color(currentTheme.accent).copy(alpha = 0.24f)
-                                            else Color(currentTheme.accent).copy(alpha = 0.10f)
-                                        )
-                                        .border(
-                                            width = if (isSymTrackActive) 1.dp else 0.5.dp,
-                                            color = if (isSymTrackActive) Color(currentTheme.accent) else Color(currentTheme.accent).copy(alpha = 0.4f)
-                                        )
-                                        .clickable { viewModel.selectSymbolTrackIndex(trackIdx) }
-                                        .padding(horizontal = 6.dp)
-                                        .testTag("pc_symbol_track_row_$trackIdx"),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        Icons.Default.Extension,
-                                        contentDescription = "Símbolos S${trackIdx + 1}",
-                                        tint = Color(currentTheme.accent),
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(5.dp))
-                                    Text(
-                                        text = "Símbolo ${trackIdx + 1} ($trackCount)",
-                                        fontSize = 10.sp,
-                                        fontWeight = if (isSymTrackActive) FontWeight.ExtraBold else FontWeight.Bold,
-                                        color = Color(currentTheme.accent),
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(24.dp)
-                                .background(Color(currentTheme.bg).copy(alpha = 0.6f))
-                                .border(0.5.dp, themeBorder)
-                                .clickable {
-                                    if (audioAsset == null) onLaunchAudioPicker()
-                                    else Toast.makeText(context, "Faixa de áudio: ${audioAsset.name}", Toast.LENGTH_SHORT).show()
-                                }
-                                .padding(horizontal = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                Icons.Default.Audiotrack,
-                                contentDescription = null,
-                                tint = if (audioAsset != null) adaptiveGreen else themeMuted,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = if (audioAsset != null) audioAsset.name else "Música",
-                                fontSize = 10.sp,
-                                color = if (audioAsset != null) adaptiveGreen else themeMuted,
-                                maxLines = 1
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(24.dp)
-                                .background(Color(currentTheme.bg).copy(alpha = 0.6f))
-                                .border(0.5.dp, themeBorder)
-                                .padding(horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.clickable {
-                                    if (videoAsset == null) onLaunchVideoPicker()
-                                    else Toast.makeText(context, "Mídia: ${videoAsset.name}", Toast.LENGTH_SHORT).show()
-                                }
-                            ) {
-                                Icon(
-                                    Icons.Default.VideoFile,
-                                    contentDescription = null,
-                                    tint = if (videoAsset != null) adaptiveOrange else themeMuted,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "Vídeo / ...",
-                                    fontSize = 10.sp,
-                                    color = if (videoAsset != null) adaptiveOrange else themeMuted
-                                )
-                            }
-
-                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = "tr",
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (uiState.isVideoTransformMode) Color.White else themeText,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(if (uiState.isVideoTransformMode) adaptiveOrange else themeBorder.copy(alpha = 0.45f))
-                                        .padding(horizontal = 3.dp)
-                                        .clickable {
-                                            if (videoAsset != null) viewModel.toggleVideoTransformMode()
-                                            else onLaunchVideoPicker()
-                                        }
-                                        .testTag("pc_video_tr_button")
-                                )
-                                Text(
-                                    text = "a%",
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = themeText,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(themeBorder.copy(alpha = 0.45f))
-                                        .padding(horizontal = 2.dp)
-                                        .clickable {
-                                            if (videoAsset != null) viewModel.updateSpecialAssetOpacity(videoAsset.id, 0.5)
-                                        }
-                                )
-                                Text(
-                                    text = "↺",
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = themeText,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(themeBorder.copy(alpha = 0.45f))
-                                        .padding(horizontal = 2.dp)
-                                        .clickable {
-                                            if (videoAsset != null) viewModel.resetSpecialAssetTransform(videoAsset.id)
-                                        }
-                                )
-                            }
-                        }
-                    }
-
-                    val tickWidth = (24 * uiState.timelineZoom).dp
-                    val totalProjectTicks = remember(uiState.project) {
-                        TimelineTrackEngine.computeTotalTicks(
-                            uiState.project,
-                            includeCameraRunway = uiState.project.camera3D.isEnabled
-                        )
-                    }
-                    val numTicks = maxOf(totalProjectTicks + 24, fps * 3, 48)
-                    val totalTrackWidth = (numTicks * 24 * uiState.timelineZoom).dp
-                    val timelineScrollState = rememberScrollState()
-
-                    val density = LocalDensity.current
-                    val playheadTickFloat = (uiState.activeScrubTimeMs ?: uiState.playbackTimeMs)?.let {
-                        TimelineTrackEngine.timeMsToTickFloat(it, fps).coerceIn(0f, (numTicks - 1).toFloat())
-                    } ?: uiState.currentTimelineTick.toFloat().coerceIn(0f, (numTicks - 1).toFloat())
-                    val playheadTickRounded = kotlin.math.round(playheadTickFloat).toInt()
-
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .horizontalScroll(timelineScrollState)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .width(totalTrackWidth)
-                                .fillMaxHeight()
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(28.dp)
-                                    .background(Color(currentTheme.bg))
-                                    .border(androidx.compose.foundation.BorderStroke(0.5.dp, themeBorder))
-                                    .pointerInput(fps, uiState.timelineZoom, totalProjectTicks) {
-                                        val tickPx = with(density) { tickWidth.toPx() }.coerceAtLeast(1f)
-                                        val maxScrubMs = ((totalProjectTicks.coerceAtLeast(1).toDouble() / fps.toDouble()) * 1000.0).toLong()
-                                        detectHorizontalDragGestures(
-                                            onDragStart = { startOffset ->
-                                                onFocusZoneChange(StudioFocusZone.TIMELINE_RULER)
-                                                val tickPos = (startOffset.x / tickPx).coerceAtLeast(0f)
-                                                val targetMs = ((tickPos / fps.toFloat()) * 1000.0).toLong().coerceIn(0L, maxScrubMs)
-                                                viewModel.scrubToTimelineMs(targetMs)
-                                            },
-                                            onDragEnd = { viewModel.endAudioScrub() },
-                                            onDragCancel = { viewModel.endAudioScrub() }
-                                        ) { change, _ ->
-                                            change.consume()
-                                            val tickPos = (change.position.x / tickPx).coerceAtLeast(0f)
-                                            val targetMs = ((tickPos / fps.toFloat()) * 1000.0).toLong().coerceIn(0L, maxScrubMs)
-                                            viewModel.scrubToTimelineMs(targetMs)
-                                        }
-                                    }
-                                    .pointerInput(Unit) {
-                                        awaitPointerEventScope {
-                                            while (true) {
-                                                val event = awaitPointerEvent()
-                                                when (event.type) {
-                                                    PointerEventType.Move, PointerEventType.Enter -> {
-                                                        onFocusZoneChange(StudioFocusZone.TIMELINE_RULER)
-                                                    }
-                                                    PointerEventType.Scroll -> {
-                                                        onFocusZoneChange(StudioFocusZone.TIMELINE_RULER)
-                                                        val scrollChange = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
-                                                        if (scrollChange != 0f) {
-                                                            coroutineScope.launch {
-                                                                timelineScrollState.scrollBy(scrollChange * 60f)
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    },
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                (0 until numTicks).forEach { t ->
-                                    val isSnapHover = snapHoverTick == t
-                                    val isSecondMark = t % fps == 0
-                                    val isPlayheadTick = t == playheadTickRounded
-
-                                    Column(
-                                        modifier = Modifier
-                                            .width(tickWidth)
-                                            .fillMaxHeight()
-                                            .clickable {
-                                                viewModel.goToTimelineTick(t)
-                                            },
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(13.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            if (isSecondMark) {
-                                                Text(
-                                                    text = "${t / fps}",
-                                                    fontSize = 9.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = Color(currentTheme.text).copy(alpha = 0.9f)
-                                                )
-                                            }
-                                        }
-
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(15.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            if (isPlayheadTick) {
-                                                Icon(
-                                                    Icons.Default.ArrowDropDown,
-                                                    contentDescription = "Agulha da Timeline (Pinça)",
-                                                    tint = adaptiveCyan,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            } else {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(if (isSnapHover) 7.dp else if (isSecondMark) 4.dp else 2.5.dp)
-                                                        .clip(CircleShape)
-                                                        .background(
-                                                            when {
-                                                                isSnapHover -> adaptiveCyan
-                                                                isSecondMark -> Color(currentTheme.accent).copy(alpha = 0.85f)
-                                                                else -> themeMuted.copy(alpha = 0.45f)
-                                                            }
-                                                        )
-                                                        .then(
-                                                            if (isSnapHover) Modifier.border(1.dp, themeText, CircleShape)
-                                                            else Modifier
-                                                        )
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth()
-                                    .verticalScroll(layersScrollState)
-                                    .pointerInput(Unit) {
-                                        awaitPointerEventScope {
-                                            while (true) {
-                                                val event = awaitPointerEvent()
-                                                when (event.type) {
-                                                    PointerEventType.Move, PointerEventType.Enter -> {
-                                                        onFocusZoneChange(StudioFocusZone.TIMELINE_FRAMES)
-                                                    }
-                                                    PointerEventType.Scroll -> {
-                                                        onFocusZoneChange(StudioFocusZone.TIMELINE_FRAMES)
-                                                        val scrollChange = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
-                                                        if (scrollChange < 0f) {
-                                                            viewModel.zoomTimeline(1.15f)
-                                                        } else if (scrollChange > 0f) {
-                                                            viewModel.zoomTimeline(0.85f)
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                            ) {
-                                projectLayers.indices.reversed().forEach { lIdx ->
-                                    val isCurrentLayer = lIdx == uiState.activeLayerIndex
-                                    val layerCels = remember(uiState.project, lIdx) {
-                                        TimelineTrackEngine.computeLayerCels(uiState.project, lIdx)
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(26.dp)
-                                            .background(
-                                                if (isCurrentLayer) Color(currentTheme.panel).copy(alpha = 0.5f)
-                                                else Color(currentTheme.bg).copy(alpha = 0.25f)
-                                            )
-                                            .border(0.5.dp, themeBorder)
-                                            .pointerInput(lIdx, numTicks, uiState.timelineZoom) {
-                                                val tickPx = with(density) { tickWidth.toPx() }.coerceAtLeast(1f)
-                                                detectTapGestures { offset ->
-                                                    val tappedTick = (offset.x / tickPx).toInt().coerceIn(0, (numTicks - 1).coerceAtLeast(0))
-                                                    viewModel.activateOrAddCelOnLayerAtTick(lIdx, tappedTick)
-                                                }
-                                            }
-                                    ) {
-                                        layerCels.forEach { cel ->
-                                            val celKey = lIdx to cel.frameIndex
-                                            val displayStart = if (movingCel == celKey && liveMoveTick != null) {
-                                                liveMoveTick!!
-                                            } else cel.startTick
-                                            val displayHold = if (draggingCel == celKey && liveDraggingHold != null) {
-                                                liveDraggingHold!!
-                                            } else cel.durationTicks
-                                            val cellWidth = (tickWidth * displayHold).coerceAtLeast(tickWidth)
-                                            val isCurrentFrame = uiState.currentTimelineTick in displayStart until (displayStart + displayHold)
-                                            val isCurrentCell = isCurrentLayer && isCurrentFrame
-                                            val isMultiSelCell = celKey in uiState.selectedTimelineCellKeys ||
-                                                cel.frameIndex in uiState.selectedTimelineFrames ||
-                                                lIdx in uiState.selectedTimelineLayers
-                                            val hasStrokes = cel.layer.strokes.isNotEmpty() || cel.layer.imageAttachment != null
-
-                                            Box(
-                                                modifier = Modifier
-                                                    .offset(x = tickWidth * displayStart)
-                                                    .width(cellWidth)
-                                                    .fillMaxHeight()
-                                                    .padding(horizontal = 0.5.dp, vertical = 2.dp)
-                                                    .clip(RoundedCornerShape(3.dp))
-                                                    .background(
-                                                        when {
-                                                            movingCel == celKey -> adaptiveGreen.copy(alpha = 0.42f)
-                                                            isMultiSelCell -> Color(0xFFFFB300).copy(alpha = 0.34f)
-                                                            isCurrentCell -> Color(currentTheme.accent).copy(alpha = 0.5f)
-                                                            isCurrentFrame -> Color(currentTheme.accent).copy(alpha = 0.2f)
-                                                            isCurrentLayer -> Color(currentTheme.panel).copy(alpha = 0.8f)
-                                                            else -> themeText.copy(alpha = 0.08f)
-                                                        }
-                                                    )
-                                                    .border(
-                                                        width = if (movingCel == celKey || isCurrentCell || isMultiSelCell) 1.5.dp else if (isCurrentFrame) 1.dp else 0.5.dp,
-                                                        color = when {
-                                                            movingCel == celKey -> adaptiveGreen
-                                                            isMultiSelCell -> Color(0xFFFFCA28)
-                                                            isCurrentCell -> Color(currentTheme.accent)
-                                                            isCurrentFrame -> Color(currentTheme.accent).copy(alpha = 0.6f)
-                                                            else -> Color.Transparent
-                                                        },
-                                                        shape = RoundedCornerShape(3.dp)
-                                                    )
-                                                    .pointerInput(celKey) {
-                                                        awaitPointerEventScope {
-                                                            while (true) {
-                                                                val ev = awaitPointerEvent()
-                                                                if (ev.type == PointerEventType.Press && ev.buttons.isSecondaryPressed) {
-                                                                    if (celKey !in uiState.selectedTimelineCellKeys) {
-                                                                        viewModel.toggleTimelineCellSelection(lIdx, cel.frameIndex, additive = false)
-                                                                    }
-                                                                    timelineContextMenuCel = celKey
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                    .pointerInput(celKey, cel.startTick, numTicks, uiState.timelineZoom) {
-                                                        var accum = 0f
-                                                        val unitPx = with(density) { tickWidth.toPx() }.coerceAtLeast(1f)
-                                                        detectDragGesturesAfterLongPress(
-                                                            onDragStart = {
-                                                                accum = 0f
-                                                                movingCel = celKey
-                                                                liveMoveTick = cel.startTick
-                                                            },
-                                                            onDrag = { change, dragAmount ->
-                                                                change.consume()
-                                                                accum += dragAmount.x
-                                                                val delta = (accum / unitPx).toInt()
-                                                                liveMoveTick = (cel.startTick + delta).coerceIn(0, (numTicks - 1).coerceAtLeast(0))
-                                                                if (uiState.preferences.timelineSnapAssistant) {
-                                                                    snapHoverTick = liveMoveTick
-                                                                }
-                                                            },
-                                                            onDragEnd = {
-                                                                val dst = liveMoveTick ?: cel.startTick
-                                                                movingCel = null
-                                                                liveMoveTick = null
-                                                                snapHoverTick = null
-                                                                if (dst != cel.startTick) {
-                                                                    viewModel.moveLayerCelToTick(lIdx, cel.frameIndex, dst)
-                                                                }
-                                                            },
-                                                            onDragCancel = {
-                                                                movingCel = null
-                                                                liveMoveTick = null
-                                                                snapHoverTick = null
-                                                            }
-                                                        )
-                                                    }
-                                                    .clickable {
-                                                        if (isShiftHeld || isMultiSelectMode) {
-                                                            viewModel.toggleTimelineCellSelection(lIdx, cel.frameIndex, additive = true)
-                                                        } else {
-                                                            viewModel.selectLayerCel(lIdx, cel.frameIndex, cel.startTick)
-                                                        }
-                                                    }
-                                                    .testTag("pc_cel_${lIdx}_${cel.frameIndex}"),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                if (timelineContextMenuCel == celKey) {
-                                                    DropdownMenu(
-                                                        expanded = true,
-                                                        onDismissRequest = { timelineContextMenuCel = null }
-                                                    ) {
-                                                        DropdownMenuItem(
-                                                            text = { Text("Converter em Símbolo (F8)") },
-                                                            leadingIcon = { Icon(Icons.Default.Extension, contentDescription = null) },
-                                                            onClick = {
-                                                                timelineContextMenuCel = null
-                                                                viewModel.openCreateSymbolDialog()
-                                                            }
-                                                        )
-                                                        if (uiState.hasTimelineMultiSelection) {
-                                                            DropdownMenuItem(
-                                                                text = { Text("Limpar Seleção") },
-                                                                onClick = {
-                                                                    timelineContextMenuCel = null
-                                                                    viewModel.clearTimelineSelection()
-                                                                }
-                                                            )
-                                                        }
-                                                        DropdownMenuItem(
-                                                            text = { Text("Biblioteca de Símbolos") },
-                                                            onClick = {
-                                                                timelineContextMenuCel = null
-                                                                viewModel.setSymbolLibraryOpen(true)
-                                                            }
-                                                        )
-                                                    }
-                                                }
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.Center,
-                                                    modifier = Modifier.padding(horizontal = 4.dp)
-                                                ) {
-                                                    if (cel.frameIndex == 0) {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .size(7.dp)
-                                                                .clip(RoundedCornerShape(1.dp))
-                                                                .background(if (hasStrokes) NeonGreen else NeonGreen.copy(alpha = 0.5f))
-                                                        )
-                                                    } else {
-                                                        Text(
-                                                            text = "${cel.frameIndex + 1}",
-                                                            fontSize = 9.sp,
-                                                            fontWeight = if (isCurrentCell) FontWeight.Bold else FontWeight.Normal,
-                                                            color = if (isCurrentCell) themeText else themeMuted
-                                                        )
-                                                    }
-
-                                                    if (hasStrokes && cel.frameIndex != 0) {
-                                                        Spacer(modifier = Modifier.width(2.dp))
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .size(4.dp)
-                                                                .clip(CircleShape)
-                                                                .background(Color(currentTheme.accent))
-                                                        )
-                                                    }
-
-                                                    if (displayHold > 1) {
-                                                        Spacer(modifier = Modifier.width(3.dp))
-                                                        Text(
-                                                            text = "${displayHold}q",
-                                                            fontSize = 8.sp,
-                                                            color = Color(currentTheme.accent).copy(alpha = 0.9f),
-                                                            fontWeight = FontWeight.Bold
-                                                        )
-                                                    }
-                                                }
-
-                                                // Independent per-layer right-edge stretch handle on EVERY layer
-                                                Box(
-                                                    modifier = Modifier
-                                                        .align(Alignment.CenterEnd)
-                                                        .padding(end = 1.dp)
-                                                        .size(10.dp)
-                                                        .clip(CircleShape)
-                                                        .background(
-                                                            when {
-                                                                draggingCel == celKey -> adaptiveCyan
-                                                                isCurrentCell -> adaptiveCyan
-                                                                isCurrentLayer -> themeText.copy(alpha = 0.55f)
-                                                                else -> themeText.copy(alpha = 0.30f)
-                                                            }
-                                                        )
-                                                        .border(1.dp, Color(currentTheme.panel).copy(alpha = 0.9f), CircleShape)
-                                                        .pointerInput(celKey, cel.durationTicks, cel.startTick, uiState.timelineZoom) {
-                                                            var accum = 0f
-                                                            detectHorizontalDragGestures(
-                                                                onDragStart = {
-                                                                    draggingCel = celKey
-                                                                    accum = 0f
-                                                                    liveDraggingHold = cel.durationTicks
-                                                                },
-                                                                onDragEnd = {
-                                                                    val finalHold = liveDraggingHold ?: cel.durationTicks
-                                                                    viewModel.setLayerCelDuration(lIdx, cel.frameIndex, finalHold)
-                                                                    draggingCel = null
-                                                                    snapHoverTick = null
-                                                                    liveDraggingHold = null
-                                                                },
-                                                                onDragCancel = {
-                                                                    draggingCel = null
-                                                                    snapHoverTick = null
-                                                                    liveDraggingHold = null
-                                                                }
-                                                            ) { change, dragAmount ->
-                                                                change.consume()
-                                                                accum += dragAmount
-                                                                val unitPx = tickWidth.toPx().coerceAtLeast(1f)
-                                                                val delta = kotlin.math.round(accum / unitPx).toInt()
-                                                                val candidateHold = (cel.durationTicks + delta).coerceIn(1, 240)
-                                                                liveDraggingHold = candidateHold
-
-                                                                if (uiState.preferences.timelineSnapAssistant) {
-                                                                    snapHoverTick = cel.startTick + candidateHold
-                                                                }
-                                                            }
-                                                        }
-                                                        .testTag("pc_stretch_${lIdx}_${cel.frameIndex}")
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // PC Dedicated Symbol Instances Track Rows (Multi-Track, Move, Stretch, [G]/[MC], Diamonds, Double-Click Edit)
-                                for (trackIdx in 0 until symbolTrackCount) {
-                                    val trackSymbols = uiState.project.symbolInstances.filter { it.layerIndex.coerceAtLeast(0) == trackIdx }
-                                    val isSymTrackActive = trackIdx == uiState.activeSymbolTrackIndex
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(26.dp)
-                                            .background(
-                                                if (isSymTrackActive) Color(currentTheme.accent).copy(alpha = 0.12f)
-                                                else Color(currentTheme.accent).copy(alpha = 0.06f)
-                                            )
-                                            .border(0.5.dp, Color(currentTheme.accent).copy(alpha = 0.35f))
-                                    ) {
-                                        trackSymbols.forEach { inst ->
-                                            val displayDur = if (draggingSymbolId == inst.id && liveSymbolDur != null) {
-                                                liveSymbolDur!!
-                                            } else inst.durationTicks.coerceAtLeast(1)
-                                            val displayStart = (if (movingSymbolId == inst.id && liveSymbolStart != null) {
-                                                liveSymbolStart!!
-                                            } else inst.startTick).coerceAtLeast(0)
-                                            val isInstSelected = inst.id == uiState.selectedSymbolInstanceId
-                                            val barAccent = if (inst.behavior == SymbolBehavior.MOVIE_CLIP) adaptiveGreen else Color(currentTheme.accent)
-                                            val behTag = if (inst.behavior == SymbolBehavior.MOVIE_CLIP) "MC" else "G"
-                                            val playShort = when {
-                                                inst.behavior == SymbolBehavior.MOVIE_CLIP -> "LOOP"
-                                                inst.playMode == SymbolPlayMode.LOOP -> "LOOP"
-                                                inst.playMode == SymbolPlayMode.PLAY_ONCE -> "1x"
-                                                else -> "1F"
-                                            }
-                                            Box(
-                                                modifier = Modifier
-                                                    .offset(x = tickWidth * displayStart)
-                                                    .width((tickWidth * displayDur).coerceAtLeast(tickWidth))
-                                                    .fillMaxHeight()
-                                                    .padding(horizontal = 0.5.dp, vertical = 2.dp)
-                                                    .clip(RoundedCornerShape(4.dp))
-                                                    .background(
-                                                        if (isInstSelected) barAccent.copy(alpha = 0.36f)
-                                                        else barAccent.copy(alpha = 0.2f)
-                                                    )
-                                                    .border(
-                                                        width = if (isInstSelected) 1.5.dp else 0.8.dp,
-                                                        color = if (isInstSelected) barAccent else barAccent.copy(alpha = 0.65f),
-                                                        shape = RoundedCornerShape(4.dp)
-                                                    )
-                                                    .pointerInput(inst.id, inst.startTick, uiState.timelineZoom) {
-                                                        var accum = 0f
-                                                        detectHorizontalDragGestures(
-                                                            onDragStart = {
-                                                                accum = 0f
-                                                                movingSymbolId = inst.id
-                                                                liveSymbolStart = inst.startTick
-                                                                viewModel.selectSymbolTrackIndex(trackIdx)
-                                                                viewModel.selectSymbolInstance(inst.id)
-                                                            },
-                                                            onDragEnd = {
-                                                                val finalStart = liveSymbolStart ?: inst.startTick
-                                                                movingSymbolId = null
-                                                                liveSymbolStart = null
-                                                                if (finalStart != inst.startTick) {
-                                                                    viewModel.moveSymbolInstanceStart(inst.id, finalStart)
-                                                                }
-                                                            },
-                                                            onDragCancel = {
-                                                                movingSymbolId = null
-                                                                liveSymbolStart = null
-                                                            }
-                                                        ) { change, dragAmount ->
-                                                            change.consume()
-                                                            accum += dragAmount
-                                                            val unitPx = tickWidth.toPx().coerceAtLeast(1f)
-                                                            val delta = kotlin.math.round(accum / unitPx).toInt()
-                                                            liveSymbolStart = (inst.startTick + delta).coerceAtLeast(0)
-                                                        }
-                                                    }
-                                                    .combinedClickable(
-                                                        onClick = {
-                                                            viewModel.selectSymbolTrackIndex(trackIdx)
-                                                            viewModel.selectSymbolInstance(inst.id)
-                                                        },
-                                                        onDoubleClick = { viewModel.enterSymbolEdit(inst.id) }
-                                                    )
-                                                    .testTag("pc_symbol_span_${inst.id}")
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .align(Alignment.CenterStart)
-                                                        .padding(start = 4.dp, end = 12.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                                ) {
-                                                    Text("[$behTag]", fontSize = 8.sp, fontWeight = FontWeight.ExtraBold, color = barAccent)
-                                                    Text(
-                                                        "${inst.name} • $playShort",
-                                                        fontSize = 8.5.sp,
-                                                        color = themeText,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
-                                                inst.keyframes.forEach { kf ->
-                                                    val kfX = tickWidth * kf.frameIndex.coerceIn(0, displayDur - 1)
-                                                    Text(
-                                                        text = "◆",
-                                                        fontSize = 7.sp,
-                                                        color = Color(0xFFFFCA28),
-                                                        modifier = Modifier
-                                                            .align(Alignment.BottomStart)
-                                                            .offset(x = kfX + 3.dp, y = (-1).dp)
-                                                    )
-                                                }
-                                                Box(
-                                                    modifier = Modifier
-                                                        .align(Alignment.CenterEnd)
-                                                        .padding(end = 1.dp)
-                                                        .size(10.dp)
-                                                        .clip(CircleShape)
-                                                        .background(barAccent)
-                                                        .pointerInput(inst.id, inst.durationTicks, uiState.timelineZoom) {
-                                                            var accum = 0f
-                                                            detectHorizontalDragGestures(
-                                                                onDragStart = {
-                                                                    draggingSymbolId = inst.id
-                                                                    accum = 0f
-                                                                    liveSymbolDur = inst.durationTicks
-                                                                },
-                                                                onDragEnd = {
-                                                                    val finalDur = liveSymbolDur ?: inst.durationTicks
-                                                                    draggingSymbolId = null
-                                                                    liveSymbolDur = null
-                                                                    if (finalDur != inst.durationTicks) {
-                                                                        viewModel.resizeSymbolInstanceDuration(inst.id, finalDur)
-                                                                    }
-                                                                },
-                                                                onDragCancel = {
-                                                                    draggingSymbolId = null
-                                                                    liveSymbolDur = null
-                                                                }
-                                                            ) { change, dragAmount ->
-                                                                change.consume()
-                                                                accum += dragAmount
-                                                                val unitPx = tickWidth.toPx().coerceAtLeast(1f)
-                                                                val delta = kotlin.math.round(accum / unitPx).toInt()
-                                                                liveSymbolDur = (inst.durationTicks + delta).coerceIn(1, 480)
-                                                            }
-                                                        }
-                                                        .testTag("pc_symbol_stretch_${inst.id}")
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier
-                                    .height(24.dp)
-                                    .fillMaxWidth()
-                                    .background(Color(currentTheme.bg).copy(alpha = 0.7f))
-                                    .border(0.5.dp, themeBorder)
-                                    .padding(horizontal = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (audioAsset != null) {
-                                    val peaks = if (audioAsset.waveformPeaks.isNotEmpty()) {
-                                        audioAsset.waveformPeaks
-                                    } else {
-                                        listOf(0.25f, 0.55f, 0.8f, 0.4f, 0.65f, 0.9f, 0.5f, 0.7f)
-                                    }
-                                    val audioTicks = if (audioAsset.durationSeconds > 0.0) {
-                                        (audioAsset.durationSeconds * fps).toFloat().coerceIn(4f, numTicks.toFloat())
-                                    } else {
-                                        totalProjectTicks.coerceAtLeast(12).toFloat()
-                                    }
-                                    val audioWidthDp = tickWidth * audioTicks
-                                    val barColor = if (audioAsset.audioMuted) themeMuted else adaptiveGreen
-
-                                    androidx.compose.foundation.Canvas(
-                                        modifier = Modifier
-                                            .width(audioWidthDp)
-                                            .height(18.dp)
-                                    ) {
-                                        val w = size.width
-                                        val h = size.height
-                                        val midY = h * 0.5f
-                                        val barCount = ((w / 4f).toInt()).coerceIn(peaks.size, 320)
-                                        val stepX = w / barCount.toFloat()
-                                        val strokeW = (stepX * 0.56f).coerceIn(1.5f, 3.2f)
-                                        for (i in 0 until barCount) {
-                                            val peakIdx = ((i.toFloat() / barCount.toFloat()) * peaks.size).toInt()
-                                                .coerceIn(0, peaks.lastIndex)
-                                            val amp = peaks[peakIdx].coerceIn(0.08f, 1f)
-                                            val halfH = (amp * h * 0.46f).coerceAtLeast(1.5f)
-                                            val x = i * stepX + stepX * 0.5f
-                                            drawLine(
-                                                color = barColor.copy(alpha = 0.88f),
-                                                start = androidx.compose.ui.geometry.Offset(x, midY - halfH),
-                                                end = androidx.compose.ui.geometry.Offset(x, midY + halfH),
-                                                strokeWidth = strokeW,
-                                                cap = androidx.compose.ui.graphics.StrokeCap.Round
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    Text(
-                                        text = "Nenhuma trilha de áudio carregada",
-                                        fontSize = 9.sp,
-                                        color = themeMuted,
-                                        modifier = Modifier.padding(start = 8.dp)
-                                    )
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier
-                                    .height(24.dp)
-                                    .fillMaxWidth()
-                                    .background(Color(currentTheme.bg).copy(alpha = 0.6f))
-                                    .border(0.5.dp, themeBorder)
-                                    .padding(horizontal = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (videoAsset != null) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(18.dp)
-                                            .clip(RoundedCornerShape(3.dp))
-                                            .background(adaptiveOrange.copy(alpha = 0.25f))
-                                            .border(1.dp, adaptiveOrange, RoundedCornerShape(3.dp)),
-                                        contentAlignment = Alignment.CenterStart
-                                    ) {
-                                        Text(
-                                            text = "Mídia de Referência: ${videoAsset.name} (Opacidade ${videoAsset.opacityPercent}%, Escala ${videoAsset.scalePercent.toInt()}%)",
-                                            fontSize = 9.sp,
-                                            color = adaptiveOrange,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(start = 6.dp)
-                                        )
-                                    }
-                                } else {
-                                    Text(
-                                        text = "Nenhuma mídia de vídeo/referência carregada",
-                                        fontSize = 9.sp,
-                                        color = themeMuted,
-                                        modifier = Modifier.padding(start = 8.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        val playheadOffset = (tickWidth * playheadTickFloat) + (tickWidth / 2)
-                        Box(
-                            modifier = Modifier
-                                .padding(start = playheadOffset)
-                                .width(1.8.dp)
-                                .fillMaxHeight()
-                                .background(adaptiveCyan.copy(alpha = 0.92f))
-                        )
-                    }
+                    PcEditorTimelineTracksArea(
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        uiState = uiState,
+                        viewModel = viewModel,
+                        currentTheme = currentTheme,
+                        themeText = themeText,
+                        themeMuted = themeMuted,
+                        themeBorder = themeBorder,
+                        adaptiveCyan = adaptiveCyan,
+                        adaptiveGreen = adaptiveGreen,
+                        adaptiveOrange = adaptiveOrange,
+                        coroutineScope = coroutineScope,
+                        layersScrollState = layersScrollState,
+                        projectLayers = projectLayers,
+                        symbolTrackCount = symbolTrackCount,
+                        fps = fps,
+                        audioAsset = audioAsset,
+                        videoAsset = videoAsset,
+                        isShiftHeld = isShiftHeld,
+                        isMultiSelectMode = isMultiSelectMode,
+                        draggingCel = draggingCel,
+                        onDraggingCelChange = { draggingCel = it },
+                        movingCel = movingCel,
+                        onMovingCelChange = { movingCel = it },
+                        liveMoveTick = liveMoveTick,
+                        onLiveMoveTickChange = { liveMoveTick = it },
+                        snapHoverTick = snapHoverTick,
+                        onSnapHoverTickChange = { snapHoverTick = it },
+                        liveDraggingHold = liveDraggingHold,
+                        onLiveDraggingHoldChange = { liveDraggingHold = it },
+                        timelineContextMenuCel = timelineContextMenuCel,
+                        onTimelineContextMenuCelChange = { timelineContextMenuCel = it },
+                        draggingSymbolId = draggingSymbolId,
+                        onDraggingSymbolIdChange = { draggingSymbolId = it },
+                        liveSymbolDur = liveSymbolDur,
+                        onLiveSymbolDurChange = { liveSymbolDur = it },
+                        movingSymbolId = movingSymbolId,
+                        onMovingSymbolIdChange = { movingSymbolId = it },
+                        liveSymbolStart = liveSymbolStart,
+                        onLiveSymbolStartChange = { liveSymbolStart = it },
+                        onFocusZoneChange = onFocusZoneChange
+                    )
                 }
             }
         }
     }
+    }
+}
+
+@Composable
+private fun PcEditorTimelineToolbarRow(
+    uiState: EditorUiState,
+    viewModel: KodanimaViewModel,
+    context: Context,
+    currentTheme: KodanimaTheme,
+    themeText: Color,
+    themeMuted: Color,
+    themeBorder: Color,
+    adaptiveCyan: Color,
+    adaptiveGreen: Color,
+    adaptivePink: Color,
+    adaptiveOrange: Color,
+    activeFocusZone: StudioFocusZone,
+    isProf: Boolean,
+    fps: Int,
+    draggingCel: Pair<Int, Int>?,
+    liveDraggingHold: Int?,
+    isMultiSelectMode: Boolean,
+    onToggleMultiSelectMode: () -> Unit,
+    onShowThemeMenu: () -> Unit,
+    onShowOnionOpacityDialog: () -> Unit,
+    onShowMediaImportChoice: () -> Unit,
+    onShowDurationDialog: () -> Unit,
+    onShowFpsDialog: () -> Unit,
+    onLaunchAudioPicker: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(currentTheme.bg).copy(alpha = 0.85f))
+            .padding(horizontal = 6.dp, vertical = 3.dp)
+            .horizontalScroll(rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        TimelineIconButton(icon = Icons.Default.Add, tooltip = "Nova camada", tint = themeText) {
+            viewModel.addLayer()
+        }
+        TimelineIconButton(icon = Icons.Default.Delete, tooltip = "Excluir camada", tint = themeText) {
+            viewModel.deleteLayer(uiState.activeLayerIndex)
+        }
+        TimelineIconButton(icon = Icons.Default.KeyboardArrowUp, tooltip = "Subir camada", tint = themeText) {
+            viewModel.moveLayerUp(uiState.activeLayerIndex)
+        }
+        TimelineIconButton(icon = Icons.Default.KeyboardArrowDown, tooltip = "Descer camada", tint = themeText) {
+            viewModel.moveLayerDown(uiState.activeLayerIndex)
+        }
+        val currLayer = uiState.project.frames.getOrNull(uiState.currentFrameIndex)?.layers?.getOrNull(uiState.activeLayerIndex)
+        val isVis = currLayer?.isVisible ?: true
+        TimelineIconButton(
+            icon = if (isVis) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+            tooltip = "Visibilidade da camada",
+            tint = themeText
+        ) {
+            viewModel.toggleLayerVisibility(uiState.activeLayerIndex)
+        }
+        TimelineIconButton(icon = Icons.Default.ColorLens, tooltip = "Mudar Tema", tint = themeText) {
+            onShowThemeMenu()
+        }
+        Box(
+            modifier = Modifier
+                .size(18.dp)
+                .clip(CircleShape)
+                .background(Color(uiState.currentColor))
+                .border(1.dp, themeText.copy(alpha = 0.5f), CircleShape)
+                .clickable { viewModel.openDialog(EditorDialog.COLOR_PICKER) }
+        )
+
+        Spacer(modifier = Modifier.width(6.dp))
+
+        val onionActive = uiState.onionSkinEnabled && uiState.project.onionSkin.isEnabled
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .background(if (onionActive) Color(currentTheme.accent).copy(alpha = 0.25f) else Color.Transparent)
+                .border(1.dp, if (onionActive) Color(currentTheme.accent) else themeBorder, RoundedCornerShape(4.dp))
+                .clickable { viewModel.toggleOnionSkin() }
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.Default.Lightbulb,
+                contentDescription = "Onion Skin",
+                tint = if (onionActive) Color(currentTheme.accent) else themeMuted,
+                modifier = Modifier.size(13.dp)
+            )
+            Spacer(modifier = Modifier.width(2.dp))
+            Text(
+                text = "% ${(uiState.project.onionSkin.opacity * 100).toInt()}",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (onionActive) Color(currentTheme.accent) else themeMuted,
+                modifier = Modifier.clickable { onShowOnionOpacityDialog() }
+            )
+        }
+
+        val lampActive = uiState.project.onionSkin.isLampModeEnabled
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .background(if (lampActive) adaptiveOrange.copy(alpha = 0.25f) else Color.Transparent)
+                .border(1.dp, if (lampActive) adaptiveOrange else themeBorder, RoundedCornerShape(4.dp))
+                .clickable { viewModel.toggleOnionLampMode() }
+                .padding(horizontal = 5.dp, vertical = 2.dp)
+                .testTag("pc_onion_lamp_btn"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Icon(
+                Icons.Default.Lightbulb,
+                contentDescription = "Modo Lâmpada (Out-of-Pegs)",
+                tint = if (lampActive) adaptiveOrange else themeMuted,
+                modifier = Modifier.size(12.dp)
+            )
+            Text(
+                text = "Lâmpada",
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (lampActive) adaptiveOrange else themeMuted
+            )
+        }
+
+        Spacer(modifier = Modifier.width(6.dp))
+
+        TimelineIconButton(
+            icon = if (uiState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+            tooltip = if (uiState.isPlaying) "Pausar" else "Reproduzir",
+            tint = if (uiState.isPlaying) adaptiveOrange else themeText
+        ) {
+            viewModel.togglePlayback()
+        }
+        TimelineIconButton(
+            icon = Icons.Default.Repeat,
+            tooltip = "Repetição contínua (Loop)",
+            tint = if (uiState.isLooping) Color(currentTheme.accent) else themeMuted
+        ) {
+            viewModel.toggleLoop()
+        }
+        TimelineTextButton(text = "+ Quadro", tooltip = "Adicionar quadro no final", textColor = themeText) {
+            viewModel.addNewFrame()
+        }
+        TimelineTextButton(text = "Inserir", tooltip = "Inserir quadro nesta posição", textColor = themeText) {
+            viewModel.insertFrameAtCurrentPosition()
+        }
+        TimelineTextButton(text = "✕", tooltip = "Excluir quadro atual", textColor = adaptivePink) {
+            viewModel.deleteCurrentFrame()
+        }
+        TimelineIconButton(icon = Icons.Default.Download, tooltip = "Importar Áudio / Vídeo", tint = themeText) {
+            onShowMediaImportChoice()
+        }
+
+        val hasAudio = uiState.project.mediaAssets.any { it.type == "audio" }
+        TimelineIconButton(
+            icon = if (hasAudio) {
+                Icons.AutoMirrored.Filled.VolumeUp
+            } else {
+                Icons.AutoMirrored.Filled.VolumeMute
+            },
+            tooltip = "Áudio da Timeline",
+            tint = if (hasAudio) adaptiveGreen else themeMuted
+        ) {
+            if (!hasAudio) {
+                onLaunchAudioPicker()
+            } else {
+                Toast.makeText(context, "Áudio já carregado na timeline", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        val activeCel = remember(uiState.project, uiState.activeLayerIndex, uiState.currentTimelineTick) {
+            TimelineTrackEngine.resolveCelAtTick(uiState.project, uiState.activeLayerIndex, uiState.currentTimelineTick)
+        }
+        val activeHold = if (draggingCel?.first == uiState.activeLayerIndex && liveDraggingHold != null) {
+            liveDraggingHold
+        } else {
+            activeCel?.durationTicks ?: (uiState.project.frames.getOrNull(uiState.currentFrameIndex)?.holdFrames ?: 1)
+        }
+        val frameDurSec = activeHold.toDouble() / fps
+        Text(
+            text = "Dur. ${String.format(java.util.Locale.US, "%.3f", frameDurSec)} (${activeHold}q)",
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (draggingCel != null) adaptiveCyan else themeText.copy(alpha = 0.88f),
+            modifier = Modifier
+                .clickable { onShowDurationDialog() }
+                .padding(horizontal = 4.dp)
+                .testTag("timeline_frame_dur_btn")
+        )
+
+        Text(
+            text = "FPS ${uiState.project.fps}",
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color(currentTheme.accent),
+            modifier = Modifier
+                .clickable { onShowFpsDialog() }
+                .padding(horizontal = 4.dp)
+        )
+
+        Spacer(modifier = Modifier.width(6.dp))
+
+        val isSnapActive = uiState.preferences.timelineSnapAssistant
+        TimelineIconButton(
+            icon = Icons.Default.AutoFixHigh,
+            tooltip = if (isSnapActive) "Assistente de Encaixe por Bolinhas (ATIVADO)" else "Assistente de Encaixe (DESATIVADO)",
+            tint = if (isSnapActive) adaptiveCyan else themeMuted
+        ) {
+            viewModel.toggleTimelineSnapAssistant()
+            Toast.makeText(
+                context,
+                if (!isSnapActive) "Assistente de Encaixe Ativado!" else "Assistente Desativado",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
+        TimelineIconButton(
+            icon = Icons.Default.Videocam,
+            tooltip = "Câmera 3D & Pós-Efeitos",
+            tint = if (uiState.project.camera3D.isEnabled) adaptiveOrange else themeText
+        ) {
+            viewModel.toggleCameraTimeline()
+        }
+
+        Spacer(modifier = Modifier.width(4.dp))
+        val multiSelActive = isMultiSelectMode || uiState.hasTimelineMultiSelection
+        Surface(
+            modifier = Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .clickable { onToggleMultiSelectMode() }
+                .border(
+                    0.8.dp,
+                    if (multiSelActive) Color(0xFFFFCA28) else themeBorder,
+                    RoundedCornerShape(4.dp)
+                )
+                .testTag("pc_timeline_multiselect_toggle"),
+            color = if (multiSelActive) Color(0xFFFFB300).copy(alpha = 0.24f) else Color.Transparent
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Icon(
+                    if (multiSelActive) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
+                    contentDescription = "Seleção múltipla (Shift+Clique)",
+                    tint = if (multiSelActive) Color(0xFFFFCA28) else themeMuted,
+                    modifier = Modifier.size(12.dp)
+                )
+                Text("Sel.", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = if (multiSelActive) Color(0xFFFFCA28) else themeText)
+            }
+        }
+
+        if (uiState.hasTimelineMultiSelection) {
+            TimelineTextButton(
+                text = "Criar Símbolo (F8)",
+                tooltip = "Converter seleção em Símbolo (F8)",
+                textColor = Color(currentTheme.accent)
+            ) {
+                viewModel.openCreateSymbolDialog()
+            }
+        }
+
+        TimelineIconButton(
+            icon = Icons.Default.FolderSpecial,
+            tooltip = "Biblioteca de Símbolos (${uiState.project.symbols.size})",
+            tint = Color(currentTheme.accent)
+        ) {
+            viewModel.setSymbolLibraryOpen(true)
+        }
+
+        Spacer(modifier = Modifier.weight(1f))
+
+        val totalTicks = remember(uiState.project) {
+            TimelineTrackEngine.computeTotalTicks(uiState.project, includeCameraRunway = uiState.project.camera3D.isEnabled)
+        }
+        val totalSecs = totalTicks.toDouble() / fps
+        Text(
+            text = "Total: ${uiState.project.frames.size} quadros | ${totalTicks}q (${String.format(java.util.Locale.US, "%.3f", totalSecs)}s)",
+            fontSize = 10.sp,
+            color = themeMuted,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+
+        Spacer(modifier = Modifier.width(6.dp))
+
+        TimelineIconButton(
+            icon = Icons.AutoMirrored.Filled.Undo,
+            tooltip = "Desfazer (Ctrl+Z)",
+            tint = if (uiState.canUndo) themeText else themeMuted
+        ) {
+            if (uiState.canUndo) viewModel.undo()
+        }
+        TimelineIconButton(
+            icon = Icons.AutoMirrored.Filled.Redo,
+            tooltip = "Refazer (Ctrl+Y)",
+            tint = if (uiState.canRedo) themeText else themeMuted
+        ) {
+            if (uiState.canRedo) viewModel.redo()
+        }
+
+        if (abs(uiState.rotation) > 0.5f) {
+            TimelineTextButton(
+                text = "Giro ${uiState.rotation.roundToInt()}°",
+                tooltip = "Zerar giro da tela",
+                textColor = adaptiveOrange
+            ) {
+                viewModel.resetRotation()
+            }
+        }
+
+        TimelineTextButton(
+            text = "${(uiState.zoom * 100).toInt()}%",
+            tooltip = "Resetar zoom/câmera",
+            textColor = themeText
+        ) {
+            viewModel.resetCanvasTransform()
+        }
+
+        Surface(
+            modifier = Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .border(0.8.dp, adaptiveCyan.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
+                .clickable {
+                    Toast.makeText(context, "Foco: ${activeFocusZone.label} - ${activeFocusZone.hint}", Toast.LENGTH_SHORT).show()
+                },
+            color = adaptiveCyan.copy(alpha = 0.14f)
+        ) {
+            Text(
+                text = activeFocusZone.label,
+                color = adaptiveCyan,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+            )
+        }
+
+        Surface(
+            modifier = Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .clickable {
+                    val nextMode = if (isProf) TimelineLayoutMode.HERITAGE_JUNIOR else TimelineLayoutMode.HERITAGE_PROFISSIONAL
+                    viewModel.setTimelineLayoutMode(nextMode)
+                }
+                .testTag("toggle_timeline_layout_btn"),
+            color = Color(currentTheme.accent).copy(alpha = 0.2f),
+            border = androidx.compose.foundation.BorderStroke(0.8.dp, Color(currentTheme.accent))
+        ) {
+            Text(
+                text = if (isProf) "Profissional" else "Junior",
+                color = Color(currentTheme.accent),
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+            )
+        }
+
+        TimelineIconButton(
+            icon = Icons.Default.PhoneAndroid,
+            tooltip = "Modo Mobile",
+            tint = Color(currentTheme.text)
+        ) {
+            viewModel.setUiMode(AppUiMode.MOBILE)
+        }
+        TimelineIconButton(
+            icon = Icons.Default.Language,
+            tooltip = "Online & Servidor Local",
+            tint = if (uiState.isLocalServerActive || uiState.multiplayerRole != MultiplayerRole.NONE) adaptiveGreen else themeText
+        ) {
+            viewModel.navigateTo(AppScreen.NETWORK_STUDIO)
+        }
+        TimelineIconButton(
+            icon = Icons.Default.Settings,
+            tooltip = "Configurações do App",
+            tint = themeText
+        ) {
+            viewModel.navigateTo(AppScreen.SETTINGS)
+        }
+        TimelineIconButton(
+            icon = Icons.Default.Fullscreen,
+            tooltip = "Modo Foco / Zen (TAB)",
+            tint = if (uiState.isZenModeActive) adaptiveCyan else themeText
+        ) {
+            viewModel.toggleZenMode()
+        }
+        TimelineIconButton(
+            icon = Icons.AutoMirrored.Filled.ArrowBack,
+            tooltip = "Voltar aos Projetos",
+            tint = Color(currentTheme.text)
+        ) {
+            if (uiState.multiplayerRole == MultiplayerRole.CLIENT) {
+                viewModel.leaveRemoteSessionAsVisitor(context, AppScreen.HOME)
+            } else {
+                viewModel.closeAndSaveCurrentProject(context)
+                viewModel.navigateTo(AppScreen.HOME)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PcEditorTimelineLayersSidebar(
+    uiState: EditorUiState,
+    viewModel: KodanimaViewModel,
+    context: Context,
+    currentTheme: KodanimaTheme,
+    themeText: Color,
+    themeMuted: Color,
+    themeBorder: Color,
+    adaptiveCyan: Color,
+    adaptiveGreen: Color,
+    adaptiveOrange: Color,
+    coroutineScope: CoroutineScope,
+    layersScrollState: androidx.compose.foundation.ScrollState,
+    projectLayers: List<Layer>,
+    symbolTrackCount: Int,
+    audioAsset: com.example.model.SpecialMediaAsset?,
+    videoAsset: com.example.model.MediaAsset?,
+    isShiftHeld: Boolean,
+    isMultiSelectMode: Boolean,
+    onFocusZoneChange: (StudioFocusZone) -> Unit,
+    onLaunchAudioPicker: () -> Unit,
+    onLaunchVideoPicker: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .width(135.dp)
+            .fillMaxHeight()
+            .background(Color(currentTheme.panel))
+            .border(androidx.compose.foundation.BorderStroke(1.dp, themeBorder))
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        when (event.type) {
+                            PointerEventType.Move, PointerEventType.Enter -> {
+                                onFocusZoneChange(StudioFocusZone.LAYERS_ORDER)
+                            }
+                            PointerEventType.Scroll -> {
+                                onFocusZoneChange(StudioFocusZone.LAYERS_ORDER)
+                                val scrollChange = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                                if (scrollChange != 0f) {
+                                    coroutineScope.launch {
+                                        layersScrollState.scrollBy(scrollChange * 35f)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(22.dp)
+                .background(Color(currentTheme.bg))
+                .padding(horizontal = 6.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Text(
+                text = "CAMADAS / ORDEM",
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Black,
+                color = themeMuted
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(layersScrollState)
+        ) {
+            projectLayers.indices.reversed().forEach { index ->
+                val layer = projectLayers[index]
+                val isSelected = index == uiState.activeLayerIndex
+                val isMultiSelLayer = index in uiState.selectedTimelineLayers
+                val currFrameLayer = uiState.project.frames.getOrNull(uiState.currentFrameIndex)?.layers?.getOrNull(index)
+                val isVis = currFrameLayer?.isVisible ?: layer.isVisible
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(26.dp)
+                        .background(
+                            when {
+                                isMultiSelLayer -> Color(0xFFFFB300).copy(alpha = 0.25f)
+                                isSelected -> Color(currentTheme.accent).copy(alpha = 0.28f)
+                                else -> Color.Transparent
+                            }
+                        )
+                        .border(
+                            width = if (isSelected || isMultiSelLayer) 1.dp else 0.5.dp,
+                            color = when {
+                                isMultiSelLayer -> Color(0xFFFFCA28)
+                                isSelected -> Color(currentTheme.accent)
+                                else -> themeBorder.copy(alpha = 0.4f)
+                            }
+                        )
+                        .clickable {
+                            if (isShiftHeld || isMultiSelectMode) {
+                                viewModel.toggleTimelineLayerSelection(index, additive = true)
+                            } else {
+                                viewModel.selectLayer(index)
+                            }
+                        }
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (isVis) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                        contentDescription = "Visibilidade",
+                        tint = if (isVis) (if (isSelected) Color(currentTheme.accent) else themeText.copy(alpha = 0.8f)) else themeMuted,
+                        modifier = Modifier
+                            .size(12.dp)
+                            .clickable { viewModel.toggleLayerVisibility(index) }
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = layer.name,
+                        fontSize = 11.sp,
+                        fontWeight = if (isSelected || isMultiSelLayer) FontWeight.Bold else FontWeight.Normal,
+                        color = if (isMultiSelLayer) Color(0xFFFFCA28) else if (isSelected) Color(currentTheme.accent) else themeText,
+                        maxLines = 1
+                    )
+                }
+            }
+            for (trackIdx in 0 until symbolTrackCount) {
+                val trackCount = uiState.project.symbolInstances.count { it.layerIndex.coerceAtLeast(0) == trackIdx }
+                val isSymTrackActive = trackIdx == uiState.activeSymbolTrackIndex
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(26.dp)
+                        .background(
+                            if (isSymTrackActive) Color(currentTheme.accent).copy(alpha = 0.24f)
+                            else Color(currentTheme.accent).copy(alpha = 0.10f)
+                        )
+                        .border(
+                            width = if (isSymTrackActive) 1.dp else 0.5.dp,
+                            color = if (isSymTrackActive) Color(currentTheme.accent) else Color(currentTheme.accent).copy(alpha = 0.4f)
+                        )
+                        .clickable { viewModel.selectSymbolTrackIndex(trackIdx) }
+                        .padding(horizontal = 6.dp)
+                        .testTag("pc_symbol_track_row_$trackIdx"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Default.Extension,
+                        contentDescription = "Símbolos S${trackIdx + 1}",
+                        tint = Color(currentTheme.accent),
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = "Símbolo ${trackIdx + 1} ($trackCount)",
+                        fontSize = 10.sp,
+                        fontWeight = if (isSymTrackActive) FontWeight.ExtraBold else FontWeight.Bold,
+                        color = Color(currentTheme.accent),
+                        maxLines = 1
+                    )
+                }
+            }
+            if (uiState.project.rigSetups.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(24.dp)
+                        .background(adaptiveCyan.copy(alpha = 0.10f))
+                        .border(0.5.dp, adaptiveCyan.copy(alpha = 0.45f))
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Default.Hub,
+                        contentDescription = "Rig",
+                        tint = adaptiveCyan,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = "Rig (${uiState.project.rigSetups.size})",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = adaptiveCyan,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(24.dp)
+                .background(Color(currentTheme.bg).copy(alpha = 0.6f))
+                .border(0.5.dp, themeBorder)
+                .clickable {
+                    if (audioAsset == null) onLaunchAudioPicker()
+                    else Toast.makeText(context, "Faixa de áudio: ${audioAsset.name}", Toast.LENGTH_SHORT).show()
+                }
+                .padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.Default.Audiotrack,
+                contentDescription = null,
+                tint = if (audioAsset != null) adaptiveGreen else themeMuted,
+                modifier = Modifier.size(12.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = if (audioAsset != null) audioAsset.name else "Música",
+                fontSize = 10.sp,
+                color = if (audioAsset != null) adaptiveGreen else themeMuted,
+                maxLines = 1
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(24.dp)
+                .background(Color(currentTheme.bg).copy(alpha = 0.6f))
+                .border(0.5.dp, themeBorder)
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.clickable {
+                    if (videoAsset == null) onLaunchVideoPicker()
+                    else Toast.makeText(context, "Mídia: ${videoAsset.name}", Toast.LENGTH_SHORT).show()
+                }
+            ) {
+                Icon(
+                    Icons.Default.VideoFile,
+                    contentDescription = null,
+                    tint = if (videoAsset != null) adaptiveOrange else themeMuted,
+                    modifier = Modifier.size(12.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = "Vídeo / ...",
+                    fontSize = 10.sp,
+                    color = if (videoAsset != null) adaptiveOrange else themeMuted
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "tr",
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (uiState.isVideoTransformMode) Color.White else themeText,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(if (uiState.isVideoTransformMode) adaptiveOrange else themeBorder.copy(alpha = 0.45f))
+                        .padding(horizontal = 3.dp)
+                        .clickable {
+                            if (videoAsset != null) viewModel.toggleVideoTransformMode()
+                            else onLaunchVideoPicker()
+                        }
+                        .testTag("pc_video_tr_button")
+                )
+                Text(
+                    text = "a%",
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = themeText,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(themeBorder.copy(alpha = 0.45f))
+                        .padding(horizontal = 2.dp)
+                        .clickable {
+                            if (videoAsset != null) viewModel.updateSpecialAssetOpacity(videoAsset.id, 0.5)
+                        }
+                )
+                Text(
+                    text = "↺",
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = themeText,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(themeBorder.copy(alpha = 0.45f))
+                        .padding(horizontal = 2.dp)
+                        .clickable {
+                            if (videoAsset != null) viewModel.resetSpecialAssetTransform(videoAsset.id)
+                        }
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PcEditorTimelineTracksArea(
+    modifier: Modifier,
+    uiState: EditorUiState,
+    viewModel: KodanimaViewModel,
+    currentTheme: KodanimaTheme,
+    themeText: Color,
+    themeMuted: Color,
+    themeBorder: Color,
+    adaptiveCyan: Color,
+    adaptiveGreen: Color,
+    adaptiveOrange: Color,
+    coroutineScope: CoroutineScope,
+    layersScrollState: androidx.compose.foundation.ScrollState,
+    projectLayers: List<Layer>,
+    symbolTrackCount: Int,
+    fps: Int,
+    audioAsset: com.example.model.MediaAsset?,
+    videoAsset: com.example.model.MediaAsset?,
+    isShiftHeld: Boolean,
+    isMultiSelectMode: Boolean,
+    draggingCel: Pair<Int, Int>?,
+    onDraggingCelChange: (Pair<Int, Int>?) -> Unit,
+    movingCel: Pair<Int, Int>?,
+    onMovingCelChange: (Pair<Int, Int>?) -> Unit,
+    liveMoveTick: Int?,
+    onLiveMoveTickChange: (Int?) -> Unit,
+    snapHoverTick: Int?,
+    onSnapHoverTickChange: (Int?) -> Unit,
+    liveDraggingHold: Int?,
+    onLiveDraggingHoldChange: (Int?) -> Unit,
+    timelineContextMenuCel: Pair<Int, Int>?,
+    onTimelineContextMenuCelChange: (Pair<Int, Int>?) -> Unit,
+    draggingSymbolId: String?,
+    onDraggingSymbolIdChange: (String?) -> Unit,
+    liveSymbolDur: Int?,
+    onLiveSymbolDurChange: (Int?) -> Unit,
+    movingSymbolId: String?,
+    onMovingSymbolIdChange: (String?) -> Unit,
+    liveSymbolStart: Int?,
+    onLiveSymbolStartChange: (Int?) -> Unit,
+    onFocusZoneChange: (StudioFocusZone) -> Unit
+) {
+    val tickWidth = (24 * uiState.timelineZoom).dp
+    val totalProjectTicks = remember(uiState.project) {
+        TimelineTrackEngine.computeTotalTicks(
+            uiState.project,
+            includeCameraRunway = uiState.project.camera3D.isEnabled
+        )
+    }
+    val numTicks = maxOf(totalProjectTicks + 24, fps * 3, 48)
+    val totalTrackWidth = (numTicks * 24 * uiState.timelineZoom).dp
+    val timelineScrollState = rememberScrollState()
+
+    val density = LocalDensity.current
+    val playheadTickFloat = (uiState.activeScrubTimeMs ?: uiState.playbackTimeMs)?.let {
+        TimelineTrackEngine.timeMsToTickFloat(it, fps).coerceIn(0f, (numTicks - 1).toFloat())
+    } ?: uiState.currentTimelineTick.toFloat().coerceIn(0f, (numTicks - 1).toFloat())
+    val playheadTickRounded = kotlin.math.round(playheadTickFloat).toInt()
+
+    Box(
+        modifier = modifier.horizontalScroll(timelineScrollState)
+    ) {
+        Column(
+            modifier = Modifier
+                .width(totalTrackWidth)
+                .fillMaxHeight()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(28.dp)
+                    .background(Color(currentTheme.bg))
+                    .border(androidx.compose.foundation.BorderStroke(0.5.dp, themeBorder))
+                    .pointerInput(fps, uiState.timelineZoom, totalProjectTicks) {
+                        val tickPx = with(density) { tickWidth.toPx() }.coerceAtLeast(1f)
+                        val maxScrubMs = ((totalProjectTicks.coerceAtLeast(1).toDouble() / fps.toDouble()) * 1000.0).toLong()
+                        detectHorizontalDragGestures(
+                            onDragStart = { startOffset ->
+                                onFocusZoneChange(StudioFocusZone.TIMELINE_RULER)
+                                val tickPos = (startOffset.x / tickPx).coerceAtLeast(0f)
+                                val targetMs = ((tickPos / fps.toFloat()) * 1000.0).toLong().coerceIn(0L, maxScrubMs)
+                                viewModel.scrubToTimelineMs(targetMs)
+                            },
+                            onDragEnd = { viewModel.endAudioScrub() },
+                            onDragCancel = { viewModel.endAudioScrub() }
+                        ) { change, _ ->
+                            change.consume()
+                            val tickPos = (change.position.x / tickPx).coerceAtLeast(0f)
+                            val targetMs = ((tickPos / fps.toFloat()) * 1000.0).toLong().coerceIn(0L, maxScrubMs)
+                            viewModel.scrubToTimelineMs(targetMs)
+                        }
+                    }
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                when (event.type) {
+                                    PointerEventType.Move, PointerEventType.Enter -> {
+                                        onFocusZoneChange(StudioFocusZone.TIMELINE_RULER)
+                                    }
+                                    PointerEventType.Scroll -> {
+                                        onFocusZoneChange(StudioFocusZone.TIMELINE_RULER)
+                                        val scrollChange = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                                        if (scrollChange != 0f) {
+                                            coroutineScope.launch {
+                                                timelineScrollState.scrollBy(scrollChange * 60f)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                (0 until numTicks).forEach { t ->
+                    val isSnapHover = snapHoverTick == t
+                    val isSecondMark = t % fps == 0
+                    val isPlayheadTick = t == playheadTickRounded
+
+                    Column(
+                        modifier = Modifier
+                            .width(tickWidth)
+                            .fillMaxHeight()
+                            .clickable {
+                                viewModel.goToTimelineTick(t)
+                            },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(13.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isSecondMark) {
+                                Text(
+                                    text = "${t / fps}",
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(currentTheme.text).copy(alpha = 0.9f)
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(15.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isPlayheadTick) {
+                                Icon(
+                                    Icons.Default.ArrowDropDown,
+                                    contentDescription = "Agulha da Timeline (Pinça)",
+                                    tint = adaptiveCyan,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(if (isSnapHover) 7.dp else if (isSecondMark) 4.dp else 2.5.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            when {
+                                                isSnapHover -> adaptiveCyan
+                                                isSecondMark -> Color(currentTheme.accent).copy(alpha = 0.85f)
+                                                else -> themeMuted.copy(alpha = 0.45f)
+                                            }
+                                        )
+                                        .then(
+                                            if (isSnapHover) Modifier.border(1.dp, themeText, CircleShape)
+                                            else Modifier
+                                        )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(layersScrollState)
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                when (event.type) {
+                                    PointerEventType.Move, PointerEventType.Enter -> {
+                                        onFocusZoneChange(StudioFocusZone.TIMELINE_FRAMES)
+                                    }
+                                    PointerEventType.Scroll -> {
+                                        onFocusZoneChange(StudioFocusZone.TIMELINE_FRAMES)
+                                        val scrollChange = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                                        if (scrollChange < 0f) {
+                                            viewModel.zoomTimeline(1.15f)
+                                        } else if (scrollChange > 0f) {
+                                            viewModel.zoomTimeline(0.85f)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+            ) {
+                projectLayers.indices.reversed().forEach { lIdx ->
+                    val isCurrentLayer = lIdx == uiState.activeLayerIndex
+                    val layerCels = remember(uiState.project, lIdx) {
+                        TimelineTrackEngine.computeLayerCels(uiState.project, lIdx)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(26.dp)
+                            .background(
+                                if (isCurrentLayer) Color(currentTheme.panel).copy(alpha = 0.5f)
+                                else Color(currentTheme.bg).copy(alpha = 0.25f)
+                            )
+                            .border(0.5.dp, themeBorder)
+                            .pointerInput(lIdx, numTicks, uiState.timelineZoom) {
+                                val tickPx = with(density) { tickWidth.toPx() }.coerceAtLeast(1f)
+                                detectTapGestures { offset ->
+                                    val tappedTick = (offset.x / tickPx).toInt().coerceIn(0, (numTicks - 1).coerceAtLeast(0))
+                                    viewModel.activateOrAddCelOnLayerAtTick(lIdx, tappedTick)
+                                }
+                            }
+                    ) {
+                        layerCels.forEach { cel ->
+                            val celKey = lIdx to cel.frameIndex
+                            val displayStart = if (movingCel == celKey && liveMoveTick != null) {
+                                liveMoveTick
+                            } else cel.startTick
+                            val displayHold = if (draggingCel == celKey && liveDraggingHold != null) {
+                                liveDraggingHold
+                            } else cel.durationTicks
+                            val cellWidth = (tickWidth * displayHold).coerceAtLeast(tickWidth)
+                            val isCurrentFrame = uiState.currentTimelineTick in displayStart until (displayStart + displayHold)
+                            val isCurrentCell = isCurrentLayer && isCurrentFrame
+                            val isMultiSelCell = celKey in uiState.selectedTimelineCellKeys ||
+                                cel.frameIndex in uiState.selectedTimelineFrames ||
+                                lIdx in uiState.selectedTimelineLayers
+                            val hasStrokes = cel.layer.strokes.isNotEmpty() || cel.layer.imageAttachment != null
+
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = tickWidth * displayStart)
+                                    .width(cellWidth)
+                                    .fillMaxHeight()
+                                    .padding(horizontal = 0.5.dp, vertical = 2.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(
+                                        when {
+                                            movingCel == celKey -> adaptiveGreen.copy(alpha = 0.42f)
+                                            isMultiSelCell -> Color(0xFFFFB300).copy(alpha = 0.34f)
+                                            isCurrentCell -> Color(currentTheme.accent).copy(alpha = 0.5f)
+                                            isCurrentFrame -> Color(currentTheme.accent).copy(alpha = 0.2f)
+                                            isCurrentLayer -> Color(currentTheme.panel).copy(alpha = 0.8f)
+                                            else -> themeText.copy(alpha = 0.08f)
+                                        }
+                                    )
+                                    .border(
+                                        width = if (movingCel == celKey || isCurrentCell || isMultiSelCell) 1.5.dp else if (isCurrentFrame) 1.dp else 0.5.dp,
+                                        color = when {
+                                            movingCel == celKey -> adaptiveGreen
+                                            isMultiSelCell -> Color(0xFFFFCA28)
+                                            isCurrentCell -> Color(currentTheme.accent)
+                                            isCurrentFrame -> Color(currentTheme.accent).copy(alpha = 0.6f)
+                                            else -> Color.Transparent
+                                        },
+                                        shape = RoundedCornerShape(3.dp)
+                                    )
+                                    .pointerInput(celKey) {
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                val ev = awaitPointerEvent()
+                                                if (ev.type == PointerEventType.Press && ev.buttons.isSecondaryPressed) {
+                                                    if (celKey !in uiState.selectedTimelineCellKeys) {
+                                                        viewModel.toggleTimelineCellSelection(lIdx, cel.frameIndex, additive = false)
+                                                    }
+                                                    onTimelineContextMenuCelChange(celKey)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .pointerInput(celKey, cel.startTick, numTicks, uiState.timelineZoom) {
+                                        var accum = 0f
+                                        val unitPx = with(density) { tickWidth.toPx() }.coerceAtLeast(1f)
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = {
+                                                accum = 0f
+                                                onMovingCelChange(celKey)
+                                                onLiveMoveTickChange(cel.startTick)
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                accum += dragAmount.x
+                                                val delta = (accum / unitPx).toInt()
+                                                val nextTick = (cel.startTick + delta).coerceIn(0, (numTicks - 1).coerceAtLeast(0))
+                                                onLiveMoveTickChange(nextTick)
+                                                if (uiState.preferences.timelineSnapAssistant) {
+                                                    onSnapHoverTickChange(nextTick)
+                                                }
+                                            },
+                                            onDragEnd = {
+                                                val dst = liveMoveTick ?: cel.startTick
+                                                onMovingCelChange(null)
+                                                onLiveMoveTickChange(null)
+                                                onSnapHoverTickChange(null)
+                                                if (dst != cel.startTick) {
+                                                    viewModel.moveLayerCelToTick(lIdx, cel.frameIndex, dst)
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                onMovingCelChange(null)
+                                                onLiveMoveTickChange(null)
+                                                onSnapHoverTickChange(null)
+                                            }
+                                        )
+                                    }
+                                    .clickable {
+                                        if (isShiftHeld || isMultiSelectMode) {
+                                            viewModel.toggleTimelineCellSelection(lIdx, cel.frameIndex, additive = true)
+                                        } else {
+                                            viewModel.selectLayerCel(lIdx, cel.frameIndex, cel.startTick)
+                                        }
+                                    }
+                                    .testTag("pc_cel_${lIdx}_${cel.frameIndex}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (timelineContextMenuCel == celKey) {
+                                    DropdownMenu(
+                                        expanded = true,
+                                        onDismissRequest = { onTimelineContextMenuCelChange(null) }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Converter em Símbolo (F8)") },
+                                            leadingIcon = { Icon(Icons.Default.Extension, contentDescription = null) },
+                                            onClick = {
+                                                onTimelineContextMenuCelChange(null)
+                                                viewModel.openCreateSymbolDialog()
+                                            }
+                                        )
+                                        if (uiState.hasTimelineMultiSelection) {
+                                            DropdownMenuItem(
+                                                text = { Text("Limpar Seleção") },
+                                                onClick = {
+                                                    onTimelineContextMenuCelChange(null)
+                                                    viewModel.clearTimelineSelection()
+                                                }
+                                            )
+                                        }
+                                        DropdownMenuItem(
+                                            text = { Text("Biblioteca de Símbolos") },
+                                            onClick = {
+                                                onTimelineContextMenuCelChange(null)
+                                                viewModel.setSymbolLibraryOpen(true)
+                                            }
+                                        )
+                                    }
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                ) {
+                                    if (cel.frameIndex == 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(RoundedCornerShape(1.dp))
+                                                .background(if (hasStrokes) NeonGreen else NeonGreen.copy(alpha = 0.5f))
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "${cel.frameIndex + 1}",
+                                            fontSize = 9.sp,
+                                            fontWeight = if (isCurrentCell) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (isCurrentCell) themeText else themeMuted
+                                        )
+                                    }
+
+                                    if (hasStrokes && cel.frameIndex != 0) {
+                                        Spacer(modifier = Modifier.width(2.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .size(4.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(currentTheme.accent))
+                                        )
+                                    }
+
+                                    if (displayHold > 1) {
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text(
+                                            text = "${displayHold}q",
+                                            fontSize = 8.sp,
+                                            color = Color(currentTheme.accent).copy(alpha = 0.9f),
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+
+                                // Independent per-layer right-edge stretch handle on EVERY layer
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .padding(end = 1.dp)
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            when {
+                                                draggingCel == celKey -> adaptiveCyan
+                                                isCurrentCell -> adaptiveCyan
+                                                isCurrentLayer -> themeText.copy(alpha = 0.55f)
+                                                else -> themeText.copy(alpha = 0.30f)
+                                            }
+                                        )
+                                        .border(1.dp, Color(currentTheme.panel).copy(alpha = 0.9f), CircleShape)
+                                        .pointerInput(celKey, cel.durationTicks, cel.startTick, uiState.timelineZoom) {
+                                            var accum = 0f
+                                            detectHorizontalDragGestures(
+                                                onDragStart = {
+                                                    onDraggingCelChange(celKey)
+                                                    accum = 0f
+                                                    onLiveDraggingHoldChange(cel.durationTicks)
+                                                },
+                                                onDragEnd = {
+                                                    val finalHold = liveDraggingHold ?: cel.durationTicks
+                                                    viewModel.setLayerCelDuration(lIdx, cel.frameIndex, finalHold)
+                                                    onDraggingCelChange(null)
+                                                    onSnapHoverTickChange(null)
+                                                    onLiveDraggingHoldChange(null)
+                                                },
+                                                onDragCancel = {
+                                                    onDraggingCelChange(null)
+                                                    onSnapHoverTickChange(null)
+                                                    onLiveDraggingHoldChange(null)
+                                                }
+                                            ) { change, dragAmount ->
+                                                change.consume()
+                                                accum += dragAmount
+                                                val unitPx = tickWidth.toPx().coerceAtLeast(1f)
+                                                val delta = kotlin.math.round(accum / unitPx).toInt()
+                                                val candidateHold = (cel.durationTicks + delta).coerceIn(1, 240)
+                                                onLiveDraggingHoldChange(candidateHold)
+
+                                                if (uiState.preferences.timelineSnapAssistant) {
+                                                    onSnapHoverTickChange(cel.startTick + candidateHold)
+                                                }
+                                            }
+                                        }
+                                        .testTag("pc_stretch_${lIdx}_${cel.frameIndex}")
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // PC Dedicated Symbol Instances Track Rows (Multi-Track, Move, Stretch, [G]/[MC], Diamonds, Double-Click Edit)
+                for (trackIdx in 0 until symbolTrackCount) {
+                    val trackSymbols = uiState.project.symbolInstances.filter { it.layerIndex.coerceAtLeast(0) == trackIdx }
+                    val isSymTrackActive = trackIdx == uiState.activeSymbolTrackIndex
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(26.dp)
+                            .background(
+                                if (isSymTrackActive) Color(currentTheme.accent).copy(alpha = 0.12f)
+                                else Color(currentTheme.accent).copy(alpha = 0.06f)
+                            )
+                            .border(0.5.dp, Color(currentTheme.accent).copy(alpha = 0.35f))
+                    ) {
+                        trackSymbols.forEach { inst ->
+                            val displayDur = if (draggingSymbolId == inst.id && liveSymbolDur != null) {
+                                liveSymbolDur
+                            } else inst.durationTicks.coerceAtLeast(1)
+                            val displayStart = (if (movingSymbolId == inst.id && liveSymbolStart != null) {
+                                liveSymbolStart
+                            } else inst.startTick).coerceAtLeast(0)
+                            val isInstSelected = inst.id == uiState.selectedSymbolInstanceId
+                            val barAccent = if (inst.behavior == SymbolBehavior.MOVIE_CLIP) adaptiveGreen else Color(currentTheme.accent)
+                            val behTag = if (inst.behavior == SymbolBehavior.MOVIE_CLIP) "MC" else "G"
+                            val playShort = when {
+                                inst.behavior == SymbolBehavior.MOVIE_CLIP -> "LOOP"
+                                inst.playMode == SymbolPlayMode.LOOP -> "LOOP"
+                                inst.playMode == SymbolPlayMode.PLAY_ONCE -> "1x"
+                                else -> "1F"
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = tickWidth * displayStart)
+                                    .width((tickWidth * displayDur).coerceAtLeast(tickWidth))
+                                    .fillMaxHeight()
+                                    .padding(horizontal = 0.5.dp, vertical = 2.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(
+                                        if (isInstSelected) barAccent.copy(alpha = 0.36f)
+                                        else barAccent.copy(alpha = 0.2f)
+                                    )
+                                    .border(
+                                        width = if (isInstSelected) 1.5.dp else 0.8.dp,
+                                        color = if (isInstSelected) barAccent else barAccent.copy(alpha = 0.65f),
+                                        shape = RoundedCornerShape(4.dp)
+                                    )
+                                    .pointerInput(inst.id, inst.startTick, uiState.timelineZoom) {
+                                        var accum = 0f
+                                        detectHorizontalDragGestures(
+                                            onDragStart = {
+                                                accum = 0f
+                                                onMovingSymbolIdChange(inst.id)
+                                                onLiveSymbolStartChange(inst.startTick)
+                                                viewModel.selectSymbolTrackIndex(trackIdx)
+                                                viewModel.selectSymbolInstance(inst.id)
+                                            },
+                                            onDragEnd = {
+                                                val finalStart = liveSymbolStart ?: inst.startTick
+                                                onMovingSymbolIdChange(null)
+                                                onLiveSymbolStartChange(null)
+                                                if (finalStart != inst.startTick) {
+                                                    viewModel.moveSymbolInstanceStart(inst.id, finalStart)
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                onMovingSymbolIdChange(null)
+                                                onLiveSymbolStartChange(null)
+                                            }
+                                        ) { change, dragAmount ->
+                                            change.consume()
+                                            accum += dragAmount
+                                            val unitPx = tickWidth.toPx().coerceAtLeast(1f)
+                                            val delta = kotlin.math.round(accum / unitPx).toInt()
+                                            onLiveSymbolStartChange((inst.startTick + delta).coerceAtLeast(0))
+                                        }
+                                    }
+                                    .combinedClickable(
+                                        onClick = {
+                                            viewModel.selectSymbolTrackIndex(trackIdx)
+                                            viewModel.selectSymbolInstance(inst.id)
+                                        },
+                                        onDoubleClick = { viewModel.enterSymbolEdit(inst.id) }
+                                    )
+                                    .testTag("pc_symbol_span_${inst.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterStart)
+                                        .padding(start = 4.dp, end = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text("[$behTag]", fontSize = 8.sp, fontWeight = FontWeight.ExtraBold, color = barAccent)
+                                    Text(
+                                        "${inst.name} • $playShort",
+                                        fontSize = 8.5.sp,
+                                        color = themeText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                inst.keyframes.forEach { kf ->
+                                    val kfX = tickWidth * kf.frameIndex.coerceIn(0, displayDur - 1)
+                                    Text(
+                                        text = "◆",
+                                        fontSize = 7.sp,
+                                        color = Color(0xFFFFCA28),
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .offset(x = kfX + 3.dp, y = (-1).dp)
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .padding(end = 1.dp)
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(barAccent)
+                                        .pointerInput(inst.id, inst.durationTicks, uiState.timelineZoom) {
+                                            var accum = 0f
+                                            detectHorizontalDragGestures(
+                                                onDragStart = {
+                                                    onDraggingSymbolIdChange(inst.id)
+                                                    accum = 0f
+                                                    onLiveSymbolDurChange(inst.durationTicks)
+                                                },
+                                                onDragEnd = {
+                                                    val finalDur = liveSymbolDur ?: inst.durationTicks
+                                                    onDraggingSymbolIdChange(null)
+                                                    onLiveSymbolDurChange(null)
+                                                    if (finalDur != inst.durationTicks) {
+                                                        viewModel.resizeSymbolInstanceDuration(inst.id, finalDur)
+                                                    }
+                                                },
+                                                onDragCancel = {
+                                                    onDraggingSymbolIdChange(null)
+                                                    onLiveSymbolDurChange(null)
+                                                }
+                                            ) { change, dragAmount ->
+                                                change.consume()
+                                                accum += dragAmount
+                                                val unitPx = tickWidth.toPx().coerceAtLeast(1f)
+                                                val delta = kotlin.math.round(accum / unitPx).toInt()
+                                                onLiveSymbolDurChange((inst.durationTicks + delta).coerceIn(1, 480))
+                                            }
+                                        }
+                                        .testTag("pc_symbol_stretch_${inst.id}")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (uiState.project.rigSetups.isNotEmpty()) {
+                val rigKeyTicks = remember(uiState.project.rigSetups) {
+                    uiState.project.rigSetups.flatMap { rig ->
+                        rig.tracks.flatMap { tr -> tr.keyframes.map { it.tick } }
+                    }.distinct()
+                }
+                Box(
+                    modifier = Modifier
+                        .height(24.dp)
+                        .fillMaxWidth()
+                        .background(adaptiveCyan.copy(alpha = 0.08f))
+                        .border(0.5.dp, adaptiveCyan.copy(alpha = 0.35f))
+                        .testTag("pc_rig_keyframe_track")
+                ) {
+                    rigKeyTicks.forEach { kfTick ->
+                        Box(
+                            modifier = Modifier
+                                .offset(x = tickWidth * kfTick)
+                                .width(tickWidth)
+                                .fillMaxHeight()
+                                .clickable { viewModel.goToTimelineTick(kfTick) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "◆",
+                                fontSize = 10.sp,
+                                color = adaptiveCyan
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .height(24.dp)
+                    .fillMaxWidth()
+                    .background(Color(currentTheme.bg).copy(alpha = 0.7f))
+                    .border(0.5.dp, themeBorder)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (audioAsset != null) {
+                    val peaks = if (audioAsset.waveformPeaks.isNotEmpty()) {
+                        audioAsset.waveformPeaks
+                    } else {
+                        listOf(0.25f, 0.55f, 0.8f, 0.4f, 0.65f, 0.9f, 0.5f, 0.7f)
+                    }
+                    val audioTicks = if (audioAsset.durationSeconds > 0.0) {
+                        (audioAsset.durationSeconds * fps).toFloat().coerceIn(4f, numTicks.toFloat())
+                    } else {
+                        totalProjectTicks.coerceAtLeast(12).toFloat()
+                    }
+                    val audioWidthDp = tickWidth * audioTicks
+                    val barColor = if (audioAsset.audioMuted) themeMuted else adaptiveGreen
+
+                    androidx.compose.foundation.Canvas(
+                        modifier = Modifier
+                            .width(audioWidthDp)
+                            .height(18.dp)
+                    ) {
+                        val w = size.width
+                        val h = size.height
+                        val midY = h * 0.5f
+                        val barCount = ((w / 4f).toInt()).coerceIn(peaks.size, 320)
+                        val stepX = w / barCount.toFloat()
+                        val strokeW = (stepX * 0.56f).coerceIn(1.5f, 3.2f)
+                        for (i in 0 until barCount) {
+                            val peakIdx = ((i.toFloat() / barCount.toFloat()) * peaks.size).toInt()
+                                .coerceIn(0, peaks.lastIndex)
+                            val amp = peaks[peakIdx].coerceIn(0.08f, 1f)
+                            val halfH = (amp * h * 0.46f).coerceAtLeast(1.5f)
+                            val x = i * stepX + stepX * 0.5f
+                            drawLine(
+                                color = barColor.copy(alpha = 0.88f),
+                                start = androidx.compose.ui.geometry.Offset(x, midY - halfH),
+                                end = androidx.compose.ui.geometry.Offset(x, midY + halfH),
+                                strokeWidth = strokeW,
+                                cap = androidx.compose.ui.graphics.StrokeCap.Round
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Nenhuma trilha de áudio carregada",
+                        fontSize = 9.sp,
+                        color = themeMuted,
+                        modifier = Modifier.padding(start = 8.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .height(24.dp)
+                    .fillMaxWidth()
+                    .background(Color(currentTheme.bg).copy(alpha = 0.6f))
+                    .border(0.5.dp, themeBorder)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (videoAsset != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(18.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(adaptiveOrange.copy(alpha = 0.25f))
+                            .border(1.dp, adaptiveOrange, RoundedCornerShape(3.dp)),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        Text(
+                            text = "Mídia de Referência: ${videoAsset.name} (Opacidade ${videoAsset.opacityPercent}%, Escala ${videoAsset.scalePercent.toInt()}%)",
+                            fontSize = 9.sp,
+                            color = adaptiveOrange,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(start = 6.dp)
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "Nenhuma mídia de vídeo/referência carregada",
+                        fontSize = 9.sp,
+                        color = themeMuted,
+                        modifier = Modifier.padding(start = 8.dp)
+                    )
+                }
+            }
+        }
+
+        val playheadOffset = (tickWidth * playheadTickFloat) + (tickWidth / 2)
+        Box(
+            modifier = Modifier
+                .padding(start = playheadOffset)
+                .width(1.8.dp)
+                .fillMaxHeight()
+                .background(adaptiveCyan.copy(alpha = 0.92f))
+        )
     }
 }
 
@@ -3341,7 +3958,8 @@ private fun PcEditorDialogsAndModals(
     showDurationDialog: Boolean,
     onDismissDurationDialog: () -> Unit,
     onLaunchAudioPicker: () -> Unit,
-    onLaunchVideoPicker: () -> Unit
+    onLaunchVideoPicker: () -> Unit,
+    onOpenPaperBackground: () -> Unit = {}
 ) {
     var pendingSafDestMode by remember { mutableStateOf(ExportDestinationMode.UNIVERSAL) }
     var pendingSafSaveAfterPick by remember { mutableStateOf<Triple<ExportDestinationMode, String, String>?>(null) }
@@ -3406,6 +4024,7 @@ private fun PcEditorDialogsAndModals(
                 onAddBucketLayer = { viewModel.addBucketLayer(insertBelowActive = true) },
                 onSelectBucketTargetLayer = { viewModel.setActiveBucketTargetLayer(it) },
                 onToggleBucketReference = { viewModel.toggleTimelineLayerBucketReference(it) },
+                onOpenPaperBackground = onOpenPaperBackground,
                 onDismiss = { viewModel.closeDialog() }
             )
         }
@@ -3976,13 +4595,15 @@ private fun DesktopToolButton(
     isSelected: Boolean,
     accentColor: Color,
     defaultTint: Color = MaterialTheme.colorScheme.onSurface,
+    testTag: String? = null,
     onClick: () -> Unit
 ) {
     Surface(
         modifier = Modifier
             .size(36.dp)
             .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick),
+            .clickable(onClick = onClick)
+            .let { if (testTag != null) it.testTag(testTag) else it },
         color = if (isSelected) accentColor.copy(alpha = 0.25f) else Color.Transparent,
         border = androidx.compose.foundation.BorderStroke(
             width = if (isSelected) 1.5.dp else 0.dp,

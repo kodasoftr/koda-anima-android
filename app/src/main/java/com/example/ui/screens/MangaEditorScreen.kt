@@ -32,6 +32,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
@@ -45,12 +46,14 @@ import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoNotTouch
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.FormatColorFill
+import androidx.compose.material.icons.filled.FormatPaint
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.NearMe
+import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.Icon
@@ -91,6 +94,8 @@ import com.example.engine.HardwareCapabilitiesEngine
 import com.example.engine.MangaBalloonEngine
 import com.example.engine.MangaLayerCompositor
 import com.example.engine.MangaPanelEngine
+import com.example.engine.PaperTextureEngine
+import com.example.engine.SelectionGeometryHelper
 import com.example.model.DrawingStroke
 import com.example.model.KomaDrawTool
 import com.example.model.MangaBrushType
@@ -107,6 +112,7 @@ import com.example.ui.components.ColorPaletteTrayModal
 import com.example.ui.components.ColorPickerDialog
 import com.example.ui.components.EraserVectorIcon
 import com.example.ui.components.KritaBrushStrokeWaveformPreview
+import com.example.ui.components.LassoVectorIcon
 import com.example.ui.components.MangaCompactLayersSheet
 import com.example.ui.components.MangaExtraToolsMenu
 import com.example.ui.components.MangaPagesPopover
@@ -116,6 +122,7 @@ import com.example.ui.components.MangaResizeCanvasDialog
 import com.example.ui.components.MangaSaveAndShareModal
 import com.example.ui.components.MangaTextAndFontsDialog
 import com.example.ui.components.MultiFingerGestureMath
+import com.example.ui.components.PaperBackgroundDialog
 import com.example.ui.components.ProcreateBrushPickerSheet
 import com.example.ui.components.QuickCopyPasteGestureMenu
 import com.example.ui.components.QuickPaletteFloatingWindow
@@ -137,9 +144,11 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private enum class MangaToolMode {
+    SELECTION_ARROW,
     INK_BRUSH,
     ERASER,
     BUCKET,
+    LASSO,
     EYEDROPPER,
     PANEL_DRAW,
     PANEL_KNIFE,
@@ -196,6 +205,7 @@ fun MangaEditorScreen(
     var activeShapeTool by remember { mutableStateOf<ToolType?>(null) }
     var activeKomaDrawTool by remember { mutableStateOf(KomaDrawTool.RECT) }
     var bucketTolerance by remember { mutableIntStateOf(36) }
+    var bucketCloseGaps by remember { mutableIntStateOf(2) }
     var eyedropperPreviewColor by remember { mutableStateOf<Long?>(null) }
 
     var showMobileBrushSheet by remember { mutableStateOf(false) }
@@ -203,6 +213,7 @@ fun MangaEditorScreen(
     var showPagesPopover by remember { mutableStateOf(false) }
     var showExtraMenu by remember { mutableStateOf(false) }
     var showLayersSheet by remember { mutableStateOf(false) }
+    var showPaperBgDialog by remember { mutableStateOf(false) }
     var showResizeDialog by remember { mutableStateOf(false) }
     var showPanelsSheet by remember { mutableStateOf(false) }
     var showTextModal by remember { mutableStateOf(false) }
@@ -227,6 +238,8 @@ fun MangaEditorScreen(
 
     val activeStrokePoints = remember { mutableStateListOf<StrokePoint>() }
     val livePanelDrawPoints = remember { mutableStateListOf<Pair<Float, Float>>() }
+    val liveLassoPoints = remember { mutableStateListOf<StrokePoint>() }
+    var isDraggingMangaSelection by remember { mutableStateOf(false) }
     var strokeRenderNonce by remember { mutableIntStateOf(0) }
     var knifeStart by remember { mutableStateOf<Offset?>(null) }
     var knifeEnd by remember { mutableStateOf<Offset?>(null) }
@@ -365,7 +378,7 @@ fun MangaEditorScreen(
         }
         val ptW = screenToPage(sx, sy)
         return if (ptW.x in 0f..page.widthPx.toFloat() && ptW.y in 0f..page.heightPx.toFloat()) {
-            project.paperStyle.paperArgb
+            project.effectivePaperBackground().primaryColor
         } else {
             currentTheme.bg
         }
@@ -632,7 +645,118 @@ fun MangaEditorScreen(
 
                         when (motionEvent.actionMasked) {
                             MotionEvent.ACTION_DOWN -> {
+                                val maskedPanelGuard = uiState.mangaActiveMaskedPanelId?.let { pid ->
+                                    page.panels.firstOrNull { it.id == pid }
+                                }
                                 when (toolMode) {
+                                    MangaToolMode.SELECTION_ARROW -> {
+                                        lastDragWorldPos = ptWorld
+                                        isDraggingMangaSelection = false
+                                        activeTextHitTarget = BalloonHitTarget.NONE
+
+                                        // Check inside existing lasso selection first to allow dragging multi-selection
+                                        val hasLassoDrag = uiState.mangaLassoPoints.size >= 3 &&
+                                            SelectionGeometryHelper.isPointInPolygon(ptWorld.x, ptWorld.y, uiState.mangaLassoPoints) &&
+                                            (uiState.mangaSelectedStrokeIds.isNotEmpty() || uiState.mangaSelectedBalloonId != null || uiState.mangaSelectedLooseTextId != null)
+                                        if (hasLassoDrag) {
+                                            isDraggingMangaSelection = true
+                                        } else {
+                                            var matchedLoose: Pair<MangaLooseText, BalloonHitTarget>? = null
+                                            for (lt in page.looseTexts.asReversed()) {
+                                                if (maskedPanelGuard != null && !MangaPanelEngine.isPointInsidePanel(maskedPanelGuard, lt.x, lt.y)) continue
+                                                val ht = MangaBalloonEngine.hitTestLooseTextHandle(lt, ptWorld.x, ptWorld.y, handleRadius = 42f)
+                                                if (ht != BalloonHitTarget.NONE) {
+                                                    matchedLoose = lt to ht
+                                                    break
+                                                }
+                                            }
+                                            if (matchedLoose != null) {
+                                                val (lt, ht) = matchedLoose
+                                                selectedLooseTextId = lt.id
+                                                selectedBalloonId = null
+                                                viewModel.selectMangaLooseText(lt.id)
+                                                activeTextHitTarget = ht
+                                                isDraggingMangaSelection = true
+                                                val now = SystemClock.uptimeMillis()
+                                                if (ht == BalloonHitTarget.BODY && lastTextTapId == lt.id && now - lastTextTapTimeMs <= 340L) {
+                                                    editingLooseTextSnapshot = lt
+                                                    editingBalloonSnapshot = null
+                                                    showTextModal = true
+                                                    activeTextHitTarget = BalloonHitTarget.NONE
+                                                    isDraggingMangaSelection = false
+                                                }
+                                                lastTextTapId = lt.id
+                                                lastTextTapTimeMs = now
+                                            } else {
+                                                var matchedBalloon: Pair<SpeechBalloon, BalloonHitTarget>? = null
+                                                for (b in page.balloons.asReversed()) {
+                                                    if (maskedPanelGuard != null && !MangaPanelEngine.isPointInsidePanel(maskedPanelGuard, b.centerX, b.centerY)) continue
+                                                    val ht = MangaBalloonEngine.hitTestBalloonHandle(b, ptWorld.x, ptWorld.y, handleRadius = 42f)
+                                                    if (ht != BalloonHitTarget.NONE) {
+                                                        matchedBalloon = b to ht
+                                                        break
+                                                    }
+                                                }
+                                                if (matchedBalloon != null) {
+                                                    val (b, ht) = matchedBalloon
+                                                    selectedBalloonId = b.id
+                                                    selectedLooseTextId = null
+                                                    viewModel.selectMangaBalloon(b.id)
+                                                    activeTextHitTarget = ht
+                                                    isDraggingMangaSelection = true
+                                                    val now = SystemClock.uptimeMillis()
+                                                    if (ht == BalloonHitTarget.BODY && lastTextTapId == b.id && now - lastTextTapTimeMs <= 340L) {
+                                                        editingBalloonSnapshot = b
+                                                        editingLooseTextSnapshot = null
+                                                        showTextModal = true
+                                                        activeTextHitTarget = BalloonHitTarget.NONE
+                                                        isDraggingMangaSelection = false
+                                                    }
+                                                    lastTextTapId = b.id
+                                                    lastTextTapTimeMs = now
+                                                } else {
+                                                    val hitStrokeId = viewModel.selectMangaStrokeAt(ptWorld.x, ptWorld.y)
+                                                    if (hitStrokeId != null) {
+                                                        selectedBalloonId = null
+                                                        selectedLooseTextId = null
+                                                        isDraggingMangaSelection = true
+                                                    } else {
+                                                        val hitPanel = page.panels.lastOrNull { it.containsPoint(ptWorld.x, ptWorld.y) }
+                                                        if (hitPanel != null) {
+                                                            val now = SystemClock.uptimeMillis()
+                                                            if (lastPanelTapId == hitPanel.id && now - lastPanelTapTimeMs <= 340L) {
+                                                                if (uiState.mangaActiveMaskedPanelId == hitPanel.id) {
+                                                                    viewModel.exitMangaPanelMaskMode()
+                                                                } else {
+                                                                    viewModel.enterMangaPanelMaskMode(hitPanel.id)
+                                                                }
+                                                                lastPanelTapId = null
+                                                            } else {
+                                                                lastPanelTapId = hitPanel.id
+                                                                lastPanelTapTimeMs = now
+                                                                if (uiState.mangaActiveMaskedPanelId == null) {
+                                                                    viewModel.selectMangaPanel(hitPanel.id)
+                                                                    isDraggingMangaSelection = true
+                                                                }
+                                                            }
+                                                        } else {
+                                                            selectedBalloonId = null
+                                                            selectedLooseTextId = null
+                                                            viewModel.clearMangaSelection()
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    MangaToolMode.LASSO -> {
+                                        if (maskedPanelGuard != null && !MangaPanelEngine.isPointInsidePanel(maskedPanelGuard, ptWorld.x, ptWorld.y)) {
+                                            return@pointerInteropFilter true
+                                        }
+                                        liveLassoPoints.clear()
+                                        liveLassoPoints.add(StrokePoint(ptWorld.x, ptWorld.y, 1.0f))
+                                        strokeRenderNonce++
+                                    }
                                     MangaToolMode.INK_BRUSH, MangaToolMode.ERASER -> {
                                         if (isActiveMangaLayerLocked()) {
                                             val lname = page.layers.getOrNull(page.activeLayerIndex)?.name ?: "Atual"
@@ -753,6 +877,63 @@ fun MangaEditorScreen(
                             }
                             MotionEvent.ACTION_MOVE -> {
                                 when (toolMode) {
+                                    MangaToolMode.SELECTION_ARROW -> {
+                                        if (isDraggingMangaSelection) {
+                                            val ht = activeTextHitTarget
+                                            val bid = selectedBalloonId
+                                            val lid = selectedLooseTextId
+                                            if (ht != BalloonHitTarget.NONE && ht != BalloonHitTarget.BODY && (bid != null || lid != null)) {
+                                                if (bid != null) {
+                                                    page.balloons.firstOrNull { it.id == bid && !it.isLocked }?.let { b ->
+                                                        when (ht) {
+                                                            BalloonHitTarget.TAIL_TIP -> viewModel.updateMangaBalloon(b.copy(tailTipX = ptWorld.x, tailTipY = ptWorld.y), recordUndo = false)
+                                                            BalloonHitTarget.ROTATE_HANDLE -> {
+                                                                val deg = Math.toDegrees(atan2((ptWorld.y - b.centerY).toDouble(), (ptWorld.x - b.centerX).toDouble())).toFloat() + 90f
+                                                                viewModel.updateMangaBalloon(b.copy(rotationDeg = deg), recordUndo = false)
+                                                            }
+                                                            BalloonHitTarget.RESIZE_CORNER -> {
+                                                                val newW = (abs(ptWorld.x - b.centerX) * 2f).coerceIn(80f, 1800f)
+                                                                val newH = (abs(ptWorld.y - b.centerY) * 2f).coerceIn(60f, 1800f)
+                                                                viewModel.updateMangaBalloon(b.copy(width = newW, height = newH), recordUndo = false)
+                                                            }
+                                                            else -> Unit
+                                                        }
+                                                    }
+                                                } else if (lid != null) {
+                                                    page.looseTexts.firstOrNull { it.id == lid && !it.isLocked }?.let { lt ->
+                                                        when (ht) {
+                                                            BalloonHitTarget.ROTATE_HANDLE -> {
+                                                                val deg = Math.toDegrees(atan2((ptWorld.y - lt.y).toDouble(), (ptWorld.x - lt.x).toDouble())).toFloat() + 90f
+                                                                viewModel.updateMangaLooseText(lt.copy(rotationDeg = deg), recordUndo = false)
+                                                            }
+                                                            BalloonHitTarget.RESIZE_CORNER -> {
+                                                                val newW = (abs(ptWorld.x - lt.x) * 2f).coerceIn(80f, 1800f)
+                                                                val newH = (abs(ptWorld.y - lt.y) * 2f).coerceIn(50f, 1400f)
+                                                                viewModel.updateMangaLooseText(lt.copy(width = newW, height = newH), recordUndo = false)
+                                                            }
+                                                            else -> Unit
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                val dx = ptWorld.x - lastDragWorldPos.x
+                                                val dy = ptWorld.y - lastDragWorldPos.y
+                                                if (abs(dx) > 0.1f || abs(dy) > 0.1f) {
+                                                    viewModel.moveSelectedMangaElements(dx, dy)
+                                                }
+                                            }
+                                            lastDragWorldPos = ptWorld
+                                        }
+                                    }
+                                    MangaToolMode.LASSO -> {
+                                        if (liveLassoPoints.isNotEmpty()) {
+                                            val prev = liveLassoPoints.last()
+                                            if (hypot(ptWorld.x - prev.x, ptWorld.y - prev.y) >= 10f) {
+                                                liveLassoPoints.add(StrokePoint(ptWorld.x, ptWorld.y, 1.0f))
+                                                strokeRenderNonce++
+                                            }
+                                        }
+                                    }
                                     MangaToolMode.INK_BRUSH, MangaToolMode.ERASER -> {
                                         if (isDrawingActive) {
                                             if (activeShapeTool != null && activeStrokePoints.isNotEmpty()) {
@@ -856,6 +1037,32 @@ fun MangaEditorScreen(
                             }
                             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                                 when (toolMode) {
+                                    MangaToolMode.SELECTION_ARROW -> {
+                                        if (activeTextHitTarget != BalloonHitTarget.NONE) {
+                                            selectedBalloonId?.let { bid ->
+                                                page.balloons.firstOrNull { it.id == bid }?.let {
+                                                    viewModel.updateMangaBalloon(it, recordUndo = false)
+                                                }
+                                            }
+                                            selectedLooseTextId?.let { lid ->
+                                                page.looseTexts.firstOrNull { it.id == lid }?.let {
+                                                    viewModel.updateMangaLooseText(it, recordUndo = false)
+                                                }
+                                            }
+                                        }
+                                        isDraggingMangaSelection = false
+                                        activeTextHitTarget = BalloonHitTarget.NONE
+                                    }
+                                    MangaToolMode.LASSO -> {
+                                        if (liveLassoPoints.size >= 3) {
+                                            viewModel.setMangaLassoPoints(liveLassoPoints.toList())
+                                            viewModel.selectMangaElementsInLasso()
+                                        } else {
+                                            viewModel.clearMangaSelection()
+                                        }
+                                        liveLassoPoints.clear()
+                                        strokeRenderNonce++
+                                    }
                                     MangaToolMode.INK_BRUSH, MangaToolMode.ERASER -> {
                                         if (isDrawingActive && activeStrokePoints.isNotEmpty()) {
                                             viewModel.commitMangaStroke(buildCurrentDrawingStroke(activeStrokePoints.toList()))
@@ -876,18 +1083,14 @@ fun MangaEditorScreen(
                                     }
                                     MangaToolMode.BUCKET -> {
                                         if (motionEvent.actionMasked == MotionEvent.ACTION_UP && !isActiveMangaLayerLocked()) {
-                                            val bucketStroke = MangaLayerCompositor.buildMangaBucketStroke(
-                                                page = page,
-                                                project = project,
+                                            viewModel.performMangaBucketFill(
                                                 worldX = ptWorld.x,
                                                 worldY = ptWorld.y,
-                                                fillColorArgb = uiState.currentColor,
-                                                opacity = uiState.brushOpacity,
-                                                tolerance = bucketTolerance
+                                                colorArgb = uiState.currentColor,
+                                                tolerance = bucketTolerance,
+                                                closeGapsPixels = bucketCloseGaps,
+                                                expandPixels = 1
                                             )
-                                            if (bucketStroke != null) {
-                                                viewModel.commitMangaStroke(bucketStroke)
-                                            }
                                         }
                                     }
                                     MangaToolMode.PANEL_DRAW -> {
@@ -971,12 +1174,14 @@ fun MangaEditorScreen(
                 val sPad = 14f / totalScale.coerceAtLeast(0.2f)
                 nc.drawRect(sPad, sPad, page.widthPx + sPad, page.heightPx + sPad, shadowPaint)
 
-                // Paper Fill
-                val paperPaint = AndroidPaint().apply {
-                    color = project.paperStyle.paperArgb.toInt()
-                    style = AndroidPaint.Style.FILL
-                }
-                nc.drawRect(0f, 0f, page.widthPx.toFloat(), page.heightPx.toFloat(), paperPaint)
+                // Unified Paper / Background Fill (Solid, Transparent Checkerboard, Gradient, Procedural Paper, Image)
+                PaperTextureEngine.drawBackgroundSettingsToCanvas(
+                    canvas = nc,
+                    width = page.widthPx.toFloat(),
+                    height = page.heightPx.toFloat(),
+                    bg = project.effectivePaperBackground(),
+                    drawCheckerboardWhenTransparent = true
+                )
 
                 // Grid Ruler overlay
                 if (uiState.gridRulerSettings.isEnabled) {
@@ -1144,7 +1349,7 @@ fun MangaEditorScreen(
                 if (activeStrokePoints.isNotEmpty()) {
                     val rawPreview = buildCurrentDrawingStroke(activeStrokePoints)
                     val previewStroke = if (rawPreview.tool == ToolType.ERASER) {
-                        rawPreview.copy(tool = ToolType.PEN, color = project.paperStyle.paperArgb, opacity = 1f)
+                        rawPreview.copy(tool = ToolType.PEN, color = project.effectivePaperBackground().primaryColor, opacity = 1f)
                     } else {
                         rawPreview
                     }
@@ -1240,7 +1445,8 @@ fun MangaEditorScreen(
                         balloon = balloon,
                         embeddedFonts = project.embeddedFonts,
                         context = context,
-                        isSelected = balloon.id == selectedBalloonId && toolMode == MangaToolMode.BALLOON_EDIT
+                        isSelected = (balloon.id == selectedBalloonId || balloon.id == uiState.mangaSelectedBalloonId) &&
+                            (toolMode == MangaToolMode.BALLOON_EDIT || toolMode == MangaToolMode.SELECTION_ARROW)
                     )
                 }
 
@@ -1251,8 +1457,26 @@ fun MangaEditorScreen(
                         item = lt,
                         embeddedFonts = project.embeddedFonts,
                         context = context,
-                        isSelected = lt.id == selectedLooseTextId && toolMode == MangaToolMode.BALLOON_EDIT
+                        isSelected = (lt.id == selectedLooseTextId || lt.id == uiState.mangaSelectedLooseTextId) &&
+                            (toolMode == MangaToolMode.BALLOON_EDIT || toolMode == MangaToolMode.SELECTION_ARROW)
                     )
+                }
+
+                // Lasso Marquee Overlay (live or committed)
+                val lassoDrawPts = if (liveLassoPoints.size >= 2) liveLassoPoints else uiState.mangaLassoPoints
+                if (lassoDrawPts.size >= 2) {
+                    val lassoPath = AndroidPath().apply {
+                        moveTo(lassoDrawPts.first().x, lassoDrawPts.first().y)
+                        for (pt in lassoDrawPts.drop(1)) lineTo(pt.x, pt.y)
+                        if (liveLassoPoints.isEmpty()) close()
+                    }
+                    val lassoPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                        style = AndroidPaint.Style.STROKE
+                        strokeWidth = 3f * invScale
+                        color = 0xFF00D2FF.toInt()
+                        pathEffect = android.graphics.DashPathEffect(floatArrayOf(12f * invScale, 8f * invScale), 0f)
+                    }
+                    nc.drawPath(lassoPath, lassoPaint)
                 }
 
                 // Knife Cut Preview
@@ -1383,6 +1607,8 @@ fun MangaEditorScreen(
                                 )
                             }
                             val activeLabel = when {
+                                toolMode == MangaToolMode.SELECTION_ARROW -> "Seta de Seleção"
+                                toolMode == MangaToolMode.LASSO -> "Laço"
                                 toolMode == MangaToolMode.ERASER -> "Borracha"
                                 toolMode == MangaToolMode.BUCKET -> "Balde"
                                 toolMode == MangaToolMode.EYEDROPPER -> "Conta-gotas"
@@ -1478,11 +1704,11 @@ fun MangaEditorScreen(
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Tolerância: $bucketTolerance",
+                                    text = "Tol: $bucketTolerance",
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = textColor
@@ -1503,6 +1729,16 @@ fun MangaEditorScreen(
                                 ) {
                                     Text(" + ", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = textColor, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
                                 }
+                                Text(
+                                    text = "Fresta: ${bucketCloseGaps}px",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = accentColor,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { bucketCloseGaps = (bucketCloseGaps + 1) % 7 }
+                                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                                )
                             }
                         }
                     }
@@ -1628,6 +1864,50 @@ fun MangaEditorScreen(
                 }
             }
 
+            // Selected Lasso / Selection Arrow Contextual Pill
+            val hasMangaSelection = uiState.mangaSelectedStrokeIds.isNotEmpty() ||
+                uiState.mangaSelectedBalloonId != null ||
+                uiState.mangaSelectedLooseTextId != null ||
+                uiState.mangaLassoPoints.size >= 3
+            if (hasMangaSelection && (toolMode == MangaToolMode.LASSO || toolMode == MangaToolMode.SELECTION_ARROW)) {
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 14.dp)
+                        .shadow(10.dp, RoundedCornerShape(999.dp))
+                        .border(1.dp, accentColor, RoundedCornerShape(999.dp))
+                        .testTag("manga_selection_action_pill"),
+                    shape = RoundedCornerShape(999.dp),
+                    color = panelColor.copy(alpha = 0.94f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        IconButton(
+                            onClick = { toolMode = MangaToolMode.SELECTION_ARROW },
+                            modifier = Modifier.size(32.dp).testTag("manga_selection_move_btn")
+                        ) {
+                            Icon(Icons.Default.OpenWith, contentDescription = "Mover Seleção", tint = accentColor, modifier = Modifier.size(16.dp))
+                        }
+                        IconButton(
+                            onClick = { viewModel.deleteSelectedMangaElements() },
+                            modifier = Modifier.size(32.dp).testTag("manga_selection_delete_btn")
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = "Excluir Seleção", tint = NeonPink, modifier = Modifier.size(16.dp))
+                        }
+                        IconButton(
+                            onClick = { viewModel.clearMangaSelection() },
+                            modifier = Modifier.size(32.dp).testTag("manga_selection_clear_btn")
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Limpar Seleção", tint = textColor, modifier = Modifier.size(15.dp))
+                        }
+                    }
+                }
+            }
+
             // Selected Balloon or Loose Text Quick Contextual Pill
             val selBalloon = page.balloons.firstOrNull { it.id == selectedBalloonId }
             val selLoose = page.looseTexts.firstOrNull { it.id == selectedLooseTextId }
@@ -1722,30 +2002,30 @@ fun MangaEditorScreen(
             }
         }
 
-        // 3. Minimal Left Vertical Floating Dock
+        // 3. Left Floating Dock aligned visually with ToolboxPalette (Animation 2D minus Timeline/Onion Skin)
         if (!uiState.isZenModeActive) {
             Surface(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(start = 8.dp, top = 56.dp, bottom = 8.dp)
-                    .shadow(10.dp, RoundedCornerShape(16.dp))
-                    .border(1.dp, borderCol, RoundedCornerShape(16.dp)),
-                shape = RoundedCornerShape(16.dp),
-                color = panelColor.copy(alpha = 0.92f)
+                    .padding(start = 8.dp, top = 56.dp, bottom = 8.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = panelColor.copy(alpha = 0.95f),
+                shadowElevation = 10.dp,
+                border = BorderStroke(1.dp, borderCol)
             ) {
                 Column(
                     modifier = Modifier
                         .verticalScroll(rememberScrollState())
-                        .padding(vertical = 6.dp, horizontal = 5.dp),
+                        .padding(4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     // Color Swatch
                     Box(
                         modifier = Modifier
-                            .size(32.dp)
+                            .size(34.dp)
                             .clip(CircleShape)
                             .border(2.dp, accentColor, CircleShape)
                             .background(Color(uiState.currentColor))
@@ -1753,15 +2033,15 @@ fun MangaEditorScreen(
                             .testTag("manga_color_picker_btn"),
                         contentAlignment = Alignment.Center
                     ) {
-                        Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.25f)))
+                        Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.25f)))
                     }
 
                     // Quick Size/Opacity/Stabilizer/1-Bit Toggle
                     Box(
                         modifier = Modifier
                             .size(34.dp)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(if (showQuickSizePopover) accentColor.copy(alpha = 0.24f) else bgColor.copy(alpha = 0.55f))
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (showQuickSizePopover) accentColor.copy(alpha = 0.25f) else bgColor.copy(alpha = 0.6f))
                             .clickable {
                                 showQuickSizePopover = !showQuickSizePopover
                                 showExtraMenu = false
@@ -1773,7 +2053,7 @@ fun MangaEditorScreen(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Box(
                                 modifier = Modifier
-                                    .size((activeBrushSizePx / 4.5f).coerceIn(4f, 13f).dp)
+                                    .size((activeBrushSizePx / 4.5f).coerceIn(4f, 14f).dp)
                                     .clip(CircleShape)
                                     .background(if (toolMode == MangaToolMode.ERASER) NeonPink else accentColor)
                             )
@@ -1785,7 +2065,18 @@ fun MangaEditorScreen(
                         }
                     }
 
-                    Box(modifier = Modifier.width(22.dp).height(1.dp).background(borderCol))
+                    Box(modifier = Modifier.width(24.dp).height(1.dp).background(borderCol))
+
+                    DockToolIcon(
+                        selected = toolMode == MangaToolMode.SELECTION_ARROW,
+                        accentColor = accentColor,
+                        bgColor = bgColor,
+                        textColor = textColor,
+                        tag = "manga_tool_selection_arrow",
+                        onClick = { toolMode = MangaToolMode.SELECTION_ARROW }
+                    ) { tint ->
+                        Icon(Icons.Default.NearMe, contentDescription = "Seta de Seleção", tint = tint, modifier = Modifier.size(18.dp))
+                    }
 
                     DockToolIcon(
                         selected = toolMode == MangaToolMode.INK_BRUSH,
@@ -1798,7 +2089,7 @@ fun MangaEditorScreen(
                             toolMode = MangaToolMode.INK_BRUSH
                         }
                     ) { tint ->
-                        Icon(Icons.Default.Brush, contentDescription = "Pincel", tint = tint, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.Edit, contentDescription = "Pincel", tint = tint, modifier = Modifier.size(18.dp))
                     }
 
                     DockToolIcon(
@@ -1820,7 +2111,18 @@ fun MangaEditorScreen(
                         tag = "manga_tool_bucket",
                         onClick = { toolMode = MangaToolMode.BUCKET }
                     ) { tint ->
-                        Icon(Icons.Default.FormatColorFill, contentDescription = "Balde de Tinta", tint = tint, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.FormatPaint, contentDescription = "Balde de Tinta", tint = tint, modifier = Modifier.size(18.dp))
+                    }
+
+                    DockToolIcon(
+                        selected = toolMode == MangaToolMode.LASSO,
+                        accentColor = accentColor,
+                        bgColor = bgColor,
+                        textColor = textColor,
+                        tag = "manga_tool_lasso",
+                        onClick = { toolMode = MangaToolMode.LASSO }
+                    ) { tint ->
+                        LassoVectorIcon(tint = tint, modifier = Modifier.size(18.dp))
                     }
 
                     DockToolIcon(
@@ -2314,7 +2616,17 @@ fun MangaEditorScreen(
             onRenameLayer = { layerId, name -> viewModel.renameMangaLayer(layerId, name) },
             onMoveLayer = { from, to -> viewModel.moveMangaLayer(from, to) },
             onDeleteLayer = { viewModel.deleteMangaLayer(it) },
+            onOpenPaperBackground = { showPaperBgDialog = true },
             onDismiss = { showLayersSheet = false }
+        )
+    }
+
+    if (showPaperBgDialog) {
+        PaperBackgroundDialog(
+            initialBackground = project.effectivePaperBackground(),
+            onApply = { updatedBg -> viewModel.updateMangaPaperBackground(updatedBg) },
+            onPickImageUri = { uri -> viewModel.importPickedBackgroundImage(context, uri, isManga = true) },
+            onDismiss = { showPaperBgDialog = false }
         )
     }
 
@@ -2345,11 +2657,15 @@ private fun DockToolIcon(
     onClick: () -> Unit,
     iconContent: @Composable (Color) -> Unit
 ) {
+    val btnBg by animateColorAsState(
+        targetValue = if (selected) accentColor else Color.Transparent,
+        label = "mangaToolBg"
+    )
     Box(
         modifier = Modifier
             .size(34.dp)
-            .clip(RoundedCornerShape(9.dp))
-            .background(if (selected) accentColor else Color.Transparent)
+            .clip(RoundedCornerShape(8.dp))
+            .background(btnBg)
             .clickable(onClick = onClick)
             .testTag(tag),
         contentAlignment = Alignment.Center

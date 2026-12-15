@@ -32,6 +32,9 @@ import com.example.model.Frame
 import com.example.model.KritaBrushEngineKind
 import com.example.model.Layer
 import com.example.model.LayerBlendEffect
+import com.example.model.MangaFontAsset
+import com.example.model.RigMesh
+import com.example.model.RigSetup
 import com.example.model.SkyBackdropMode
 import com.example.model.StrokePoint
 import com.example.model.TimelineSymbolDefinition
@@ -793,6 +796,8 @@ object KodanimaGraphicsEngine {
 
         val scratch = scratchThreadLocal.get()!!
         val hasTextureOverlay = bgSettings.style == CanvasBackgroundStyle.TEXTURA ||
+            bgSettings.style == CanvasBackgroundStyle.PAPEL ||
+            bgSettings.style == CanvasBackgroundStyle.IMAGEM ||
             (bgSettings.texturePattern != CanvasTexturePattern.NENHUMA && bgSettings.textureIntensity > 0.01f)
         if (bgSettings.style == CanvasBackgroundStyle.SOLIDO && !hasTextureOverlay) {
             val p = scratch.fillPaint
@@ -838,117 +843,13 @@ object KodanimaGraphicsEngine {
         height: Float,
         bgSettings: CanvasBackgroundSettings
     ) {
-        val c1 = bgSettings.primaryColor.toInt()
-        val c2 = bgSettings.secondaryColor.toInt()
-        val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-
-        when (bgSettings.style) {
-            CanvasBackgroundStyle.SOLIDO -> {
-                basePaint.color = c1
-                canvas.drawRect(0f, 0f, width, height, basePaint)
-            }
-            CanvasBackgroundStyle.DEGRADE -> {
-                val rad = Math.toRadians(bgSettings.gradientAngleDeg.toDouble())
-                val dx = cos(rad).toFloat() * width * 0.5f
-                val dy = sin(rad).toFloat() * height * 0.5f
-                val cx = width * 0.5f
-                val cy = height * 0.5f
-                basePaint.shader = LinearGradient(
-                    cx - dx, cy - dy, cx + dx, cy + dy,
-                    intArrayOf(c1, c2),
-                    null,
-                    Shader.TileMode.CLAMP
-                )
-                canvas.drawRect(0f, 0f, width, height, basePaint)
-            }
-            CanvasBackgroundStyle.TEXTURA -> {
-                basePaint.color = c1
-                canvas.drawRect(0f, 0f, width, height, basePaint)
-            }
-            CanvasBackgroundStyle.TRANSPARENTE -> Unit
-        }
-
-        val pattern = if (bgSettings.style == CanvasBackgroundStyle.TEXTURA &&
-            bgSettings.texturePattern == CanvasTexturePattern.NENHUMA
-        ) {
-            CanvasTexturePattern.PAPEL_GRANULADO
-        } else {
-            bgSettings.texturePattern
-        }
-
-        if (pattern != CanvasTexturePattern.NENHUMA &&
-            (bgSettings.style == CanvasBackgroundStyle.TEXTURA || bgSettings.textureIntensity > 0.01f)
-        ) {
-            val inten = bgSettings.textureIntensity.coerceIn(0.05f, 1.0f)
-            val tintRgb = if (bgSettings.secondaryColor != bgSettings.primaryColor) {
-                c2 and 0x00FFFFFF
-            } else {
-                val lum = (((c1 ushr 16) and 0xFF) * 299 + ((c1 ushr 8) and 0xFF) * 587 + (c1 and 0xFF) * 114) / 1000
-                if (lum > 140) 0x004B5A78 else 0x00D8E2FF
-            }
-            val patAlpha = (inten * 155f).toInt().coerceIn(16, 185)
-            val patColor = (patAlpha shl 24) or tintRgb
-            val patPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = patColor
-                strokeWidth = max(1f, min(width, height) * 0.0018f)
-            }
-            val step = max(16f, min(width, height) / 22f)
-            when (pattern) {
-                CanvasTexturePattern.GRADE_FINA -> {
-                    patPaint.style = Paint.Style.STROKE
-                    var x = step
-                    while (x < width) {
-                        canvas.drawLine(x, 0f, x, height, patPaint)
-                        x += step
-                    }
-                    var y = step
-                    while (y < height) {
-                        canvas.drawLine(0f, y, width, y, patPaint)
-                        y += step
-                    }
-                }
-                CanvasTexturePattern.PONTILHADO -> {
-                    patPaint.style = Paint.Style.FILL
-                    val r = max(1.2f, step * 0.085f)
-                    var y = step * 0.5f
-                    while (y < height) {
-                        var x = step * 0.5f
-                        while (x < width) {
-                            canvas.drawCircle(x, y, r, patPaint)
-                            x += step
-                        }
-                        y += step
-                    }
-                }
-                CanvasTexturePattern.LINHAS_CADERNO -> {
-                    patPaint.style = Paint.Style.STROKE
-                    var y = step
-                    while (y < height) {
-                        canvas.drawLine(0f, y, width, y, patPaint)
-                        y += step
-                    }
-                    val marginPaint = Paint(patPaint).apply {
-                        color = (patAlpha shl 24) or 0x00E57373
-                        strokeWidth = max(1.3f, min(width, height) * 0.0024f)
-                    }
-                    val marginX = width * 0.11f
-                    canvas.drawLine(marginX, 0f, marginX, height, marginPaint)
-                }
-                CanvasTexturePattern.PAPEL_GRANULADO -> {
-                    patPaint.style = Paint.Style.FILL
-                    val grainCount = 480
-                    val rad = max(0.8f, min(width, height) * 0.0022f)
-                    for (i in 0 until grainCount) {
-                        val gx = fastHashNoise(i * 11f, 37f, 101) * width
-                        val gy = fastHashNoise(43f, i * 19f, 307) * height
-                        val a = ((0.35f + fastHashNoise(gx, gy, i) * 0.65f) * patAlpha).toInt().coerceIn(8, 160)
-                        patPaint.color = (a shl 24) or tintRgb
-                        canvas.drawCircle(gx, gy, rad, patPaint)
-                    }
-                }
-                CanvasTexturePattern.NENHUMA -> Unit
-            }
-        }
+        PaperTextureEngine.drawBackgroundSettingsToCanvas(
+            canvas = canvas,
+            width = width,
+            height = height,
+            bg = bgSettings,
+            drawCheckerboardWhenTransparent = false
+        )
     }
 
     /**
@@ -1151,6 +1052,119 @@ object KodanimaGraphicsEngine {
         return bitmap
     }
 
+    fun drawFrameTextsToCanvas(
+        frame: Frame,
+        canvas: Canvas,
+        embeddedFonts: List<MangaFontAsset>,
+        context: Context? = null,
+        selectedBalloonId: String? = null,
+        selectedLooseTextId: String? = null
+    ) {
+        if (frame.balloons.isEmpty() && frame.looseTexts.isEmpty()) return
+        for (balloon in frame.balloons) {
+            MangaBalloonEngine.drawBalloon(
+                canvas = canvas,
+                balloon = balloon,
+                embeddedFonts = embeddedFonts,
+                context = context,
+                isSelected = (selectedBalloonId != null && balloon.id == selectedBalloonId)
+            )
+        }
+        for (item in frame.looseTexts) {
+            MangaBalloonEngine.drawLooseText(
+                canvas = canvas,
+                item = item,
+                embeddedFonts = embeddedFonts,
+                context = context,
+                isSelected = (selectedLooseTextId != null && item.id == selectedLooseTextId)
+            )
+        }
+    }
+
+    private fun tryDrawRiggedLayer(
+        layer: Layer,
+        canvas: Canvas,
+        targetWidth: Int,
+        targetHeight: Int,
+        alphaMultiplier: Float,
+        colorFilterOverride: ColorFilter?,
+        extraStrokes: List<DrawingStroke>?,
+        densityMultiplier: Float,
+        rigSetups: List<RigSetup>,
+        tickFloat: Float
+    ): Boolean {
+        if (rigSetups.isEmpty()) return false
+        var matchedRig: RigSetup? = null
+        var matchedMesh: RigMesh? = null
+        for (rig in rigSetups) {
+            if (!rig.isVisible) continue
+            val m = rig.meshes.firstOrNull { it.ownerLayerId == layer.id }
+            if (m != null && m.vertices.isNotEmpty() && m.triangles.isNotEmpty()) {
+                matchedRig = rig
+                matchedMesh = m
+                break
+            }
+        }
+        val rig = matchedRig ?: return false
+        val mesh = matchedMesh ?: return false
+        if (rig.bones.isEmpty() && mesh.pins.isEmpty()) return false
+
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        for (v in mesh.vertices) {
+            if (v.x < minX) minX = v.x
+            if (v.y < minY) minY = v.y
+            if (v.x > maxX) maxX = v.x
+            if (v.y > maxY) maxY = v.y
+        }
+        val meshW = (maxX - minX).coerceAtLeast(16f)
+        val meshH = (maxY - minY).coerceAtLeast(16f)
+        val bmpW = meshW.roundToInt().coerceIn(32, 1280)
+        val bmpH = meshH.roundToInt().coerceIn(32, 1280)
+        val scaleX = bmpW.toFloat() / meshW
+        val scaleY = bmpH.toFloat() / meshH
+
+        val srcBmp = KodanimaBitmapPool.acquire(bmpW, bmpH, Bitmap.Config.ARGB_8888, android.graphics.Color.TRANSPARENT)
+        try {
+            val sc = Canvas(srcBmp)
+            sc.save()
+            sc.scale(scaleX, scaleY)
+            sc.translate(-minX, -minY)
+            drawLayerToCanvas(
+                layer = layer.copy(opacity = 1.0f),
+                canvas = sc,
+                targetWidth = targetWidth,
+                targetHeight = targetHeight,
+                alphaMultiplier = 1.0f,
+                colorFilterOverride = colorFilterOverride,
+                visibleBounds = null,
+                extraStrokes = extraStrokes,
+                densityMultiplier = densityMultiplier,
+                allowOutOfBounds = true
+            )
+            sc.restore()
+
+            val bonePoses = RigSkinningEngine.evaluateRigPoseAtTick(rig, tickFloat)
+            val deformedXy = RigSkinningEngine.deformMesh(mesh, bonePoses)
+            RigSkinningEngine.drawWarpedBitmapWithMesh(
+                canvas = canvas,
+                sourceBitmap = srcBmp,
+                mesh = mesh,
+                deformedXy = deformedXy,
+                meshLeft = minX,
+                meshTop = minY,
+                meshWidth = meshW,
+                meshHeight = meshH,
+                opacity = (layer.opacity * alphaMultiplier).coerceIn(0f, 1f)
+            )
+        } finally {
+            KodanimaBitmapPool.release(srcBmp)
+        }
+        return true
+    }
+
     /**
      * Renders a complete Frame directly into a caller-supplied mutable Bitmap (zero allocation).
      */
@@ -1163,7 +1177,8 @@ object KodanimaGraphicsEngine {
         drawSkyWhenTransparent: Boolean = false,
         project: AnimationProject? = null,
         tickFloat: Float = 0f,
-        applyFilterSmoothing: Boolean = true
+        applyFilterSmoothing: Boolean = true,
+        context: Context? = null
     ) {
         val canvas = Canvas(targetBitmap)
         val w = targetBitmap.width
@@ -1184,12 +1199,15 @@ object KodanimaGraphicsEngine {
             }
         }
         val combinedLayers = composeOrderedFrameLayers(frame)
+        val rigs = project?.rigSetups ?: emptyList()
         drawLayersStackToCanvas(
             layers = combinedLayers,
             canvas = canvas,
             targetWidth = w,
             targetHeight = h,
-            applyFilterSmoothing = applyFilterSmoothing
+            applyFilterSmoothing = applyFilterSmoothing,
+            rigSetups = rigs,
+            tickFloat = tickFloat
         )
         if (project != null && project.symbolInstances.isNotEmpty()) {
             drawActiveSymbolsToCanvas(
@@ -1201,6 +1219,12 @@ object KodanimaGraphicsEngine {
                 allowOutOfBounds = false
             )
         }
+        drawFrameTextsToCanvas(
+            frame = frame,
+            canvas = canvas,
+            embeddedFonts = project?.embeddedFonts ?: emptyList(),
+            context = context
+        )
     }
 
     data class SymbolWorldProjection(
@@ -1374,7 +1398,8 @@ object KodanimaGraphicsEngine {
             alphaMultiplier = alphaMultiplier,
             movieClipElapsedTicks = movieClipElapsedTicks,
             depth = 0,
-            visitedSymbolIds = emptySet()
+            visitedSymbolIds = emptySet(),
+            rigSetups = project.rigSetups
         )
     }
 
@@ -1394,7 +1419,8 @@ object KodanimaGraphicsEngine {
         alphaMultiplier: Float,
         movieClipElapsedTicks: Float?,
         depth: Int,
-        visitedSymbolIds: Set<String>
+        visitedSymbolIds: Set<String>,
+        rigSetups: List<RigSetup> = emptyList()
     ) {
         if (depth > 12 || instances.isEmpty()) return
         val curTick = kotlin.math.floor(tickFloat.toDouble()).toInt().coerceAtLeast(0)
@@ -1475,11 +1501,46 @@ object KodanimaGraphicsEngine {
         } else null
 
         for ((idx, inst) in activeInstances.withIndex()) {
-            val sym = symById[inst.symbolId] ?: continue
-            if (cullPlan != null && inst.id !in cullPlan.visibleInstanceIds) continue
+            // Check if a Rig binds this symbol instance (and may swap symbol definition at current tick!)
+            var rigForInst: RigSetup? = null
+            var meshForInst: RigMesh? = null
+            var evaluatedPosesForInst: List<RigSkinningEngine.EvaluatedBonePose>? = null
+            var effectiveSymbolId = inst.symbolId
+            if (rigSetups.isNotEmpty()) {
+                for (r in rigSetups) {
+                    if (!r.isVisible) continue
+                    val m = r.meshes.firstOrNull { it.ownerSymbolInstanceId == inst.id }
+                    val bAttached = r.bones.firstOrNull { it.attachedSymbolInstanceId == inst.id }
+                    if (m != null || bAttached != null) {
+                        rigForInst = r
+                        meshForInst = m
+                        val poses = RigSkinningEngine.evaluateRigPoseAtTick(r, tickFloat)
+                        evaluatedPosesForInst = poses
+                        val swapOverride = poses.firstOrNull {
+                            it.bone.attachedSymbolInstanceId == inst.id && !it.effectiveSymbolId.isNullOrBlank()
+                        }?.effectiveSymbolId
+                        if (!swapOverride.isNullOrBlank() && symById.containsKey(swapOverride)) {
+                            effectiveSymbolId = swapOverride
+                        }
+                        break
+                    }
+                }
+            }
+
+            val sym = symById[effectiveSymbolId] ?: continue
+            if (cullPlan != null && inst.id !in cullPlan.visibleInstanceIds && rigForInst == null) continue
 
             val evalTf = TimelineTrackEngine.evaluateSymbolInstanceAtTick(inst, tickFloat)
-            val internalTickIdx = resolvedTicks[idx]
+            val internalTickIdx = if (effectiveSymbolId == inst.symbolId) {
+                resolvedTicks[idx]
+            } else {
+                TimelineTrackEngine.resolveSymbolInternalTickIndex(
+                    symbol = sym,
+                    instance = inst,
+                    timelineTickFloat = tickFloat,
+                    movieClipElapsedTicks = movieClipElapsedTicks
+                )
+            }
             val internalFrame = TimelineTrackEngine.resolveSymbolInternalFrame(
                 symbol = sym,
                 instance = inst,
@@ -1507,7 +1568,7 @@ object KodanimaGraphicsEngine {
                 else -> cy
             }
 
-            val isSharedFlyweight = (symIdCounts["${inst.symbolId}:$internalTickIdx"] ?: 1) > 1
+            val isSharedFlyweight = (symIdCounts["$effectiveSymbolId:$internalTickIdx"] ?: 1) > 1
             val needsOffscreenBuffer = isSharedFlyweight || effAlpha < 0.99f || (sym.type == TimelineSymbolType.EFFECTS && (
                 effGlow > 0.5f ||
                     effBlur > 0.5f ||
@@ -1528,6 +1589,88 @@ object KodanimaGraphicsEngine {
 
             val nextVisited = visitedSymbolIds + sym.id
             val childTickFloat = internalTickIdx.toFloat()
+
+            // If bound to a 2D Mesh + Bone Rig, deform symbol source cleanly using Dual Quaternion Skinning
+            val mesh = meshForInst
+            val poses = evaluatedPosesForInst
+            if (rigForInst != null && mesh != null && mesh.vertices.isNotEmpty() && mesh.triangles.isNotEmpty() &&
+                poses != null && (poses.isNotEmpty() || mesh.pins.isNotEmpty())
+            ) {
+                var minX = Float.MAX_VALUE
+                var minY = Float.MAX_VALUE
+                var maxX = -Float.MAX_VALUE
+                var maxY = -Float.MAX_VALUE
+                for (v in mesh.vertices) {
+                    if (v.x < minX) minX = v.x
+                    if (v.y < minY) minY = v.y
+                    if (v.x > maxX) maxX = v.x
+                    if (v.y > maxY) maxY = v.y
+                }
+                val meshW = (maxX - minX).coerceAtLeast(16f)
+                val meshH = (maxY - minY).coerceAtLeast(16f)
+                val warpBmpW = meshW.roundToInt().coerceIn(32, 1280)
+                val warpBmpH = meshH.roundToInt().coerceIn(32, 1280)
+                val sx = warpBmpW.toFloat() / meshW
+                val sy = warpBmpH.toFloat() / meshH
+                val srcBmp = KodanimaBitmapPool.acquire(warpBmpW, warpBmpH, Bitmap.Config.ARGB_8888, android.graphics.Color.TRANSPARENT)
+                try {
+                    val sc = Canvas(srcBmp)
+                    sc.save()
+                    sc.scale(sx, sy)
+                    sc.translate(-minX, -minY)
+                    if (internalLayers.isNotEmpty()) {
+                        drawLayersStackToCanvas(
+                            layers = internalLayers,
+                            canvas = sc,
+                            targetWidth = targetWidth,
+                            targetHeight = targetHeight,
+                            allowOutOfBounds = true
+                        )
+                    }
+                    if (hasNested) {
+                        drawSymbolInstancesRecursive(
+                            instances = sym.symbolInstances,
+                            symById = symById,
+                            tickFloat = childTickFloat,
+                            canvas = sc,
+                            targetWidth = targetWidth,
+                            targetHeight = targetHeight,
+                            allowOutOfBounds = true,
+                            parentMatrix = null,
+                            viewportWidth = warpBmpW,
+                            viewportHeight = warpBmpH,
+                            excludeSymbolId = excludeSymbolId,
+                            excludeInstanceId = excludeInstanceId,
+                            alphaMultiplier = 1.0f,
+                            movieClipElapsedTicks = movieClipElapsedTicks,
+                            depth = depth + 1,
+                            visitedSymbolIds = nextVisited,
+                            rigSetups = rigSetups
+                        )
+                    }
+                    sc.restore()
+                    val deformedXy = RigSkinningEngine.deformMesh(mesh, poses)
+                    canvas.save()
+                    if (parentMatrix != null) {
+                        canvas.concat(parentMatrix)
+                    }
+                    RigSkinningEngine.drawWarpedBitmapWithMesh(
+                        canvas = canvas,
+                        sourceBitmap = srcBmp,
+                        mesh = mesh,
+                        deformedXy = deformedXy,
+                        meshLeft = minX,
+                        meshTop = minY,
+                        meshWidth = meshW,
+                        meshHeight = meshH,
+                        opacity = effAlpha
+                    )
+                    canvas.restore()
+                } finally {
+                    KodanimaBitmapPool.release(srcBmp)
+                }
+                continue
+            }
 
             if (!needsOffscreenBuffer && effAlpha >= 0.99f) {
                 if (internalLayers.isNotEmpty()) {
@@ -1559,7 +1702,8 @@ object KodanimaGraphicsEngine {
                         alphaMultiplier = 1.0f,
                         movieClipElapsedTicks = movieClipElapsedTicks,
                         depth = depth + 1,
-                        visitedSymbolIds = nextVisited
+                        visitedSymbolIds = nextVisited,
+                        rigSetups = rigSetups
                     )
                 }
             } else {
@@ -1718,7 +1862,9 @@ object KodanimaGraphicsEngine {
         viewportWidth: Int = 0,
         viewportHeight: Int = 0,
         alphaMultiplier: Float = 1.0f,
-        applyFilterSmoothing: Boolean = true
+        applyFilterSmoothing: Boolean = true,
+        rigSetups: List<RigSetup> = emptyList(),
+        tickFloat: Float = 0f
     ) {
         val clampedAlpha = alphaMultiplier.coerceIn(0f, 1f)
         if (layers.isEmpty() || clampedAlpha <= 0.001f) return
@@ -1740,6 +1886,21 @@ object KodanimaGraphicsEngine {
                 val layer = layers[i]
                 val extra = extraStrokesByLayerIndex?.get(i)
                 if (!layer.isVisible || layer.opacity <= 0f) continue
+                if (rigSetups.isNotEmpty() && tryDrawRiggedLayer(
+                        layer = layer,
+                        canvas = canvas,
+                        targetWidth = targetWidth,
+                        targetHeight = targetHeight,
+                        alphaMultiplier = clampedAlpha,
+                        colorFilterOverride = colorFilterOverride,
+                        extraStrokes = extra,
+                        densityMultiplier = densityMultiplier,
+                        rigSetups = rigSetups,
+                        tickFloat = tickFloat
+                    )
+                ) {
+                    continue
+                }
                 drawLayerToCanvas(
                     layer = layer,
                     canvas = canvas,
@@ -2339,6 +2500,8 @@ object KodanimaGraphicsEngine {
                         colorFilter = colorFilterOverride
                         shader = null
                     }
+                    val step = stroke.brushSize.coerceAtLeast(1f)
+                    val seamPad = 0.35f
                     val pairCount = (points.size / 2) * 2
                     if (pairCount >= 2) {
                         val path = scratch.path
@@ -2357,14 +2520,14 @@ object KodanimaGraphicsEngine {
                             val pt0 = points[i]
                             val pt1 = points[i + 1]
                             val sx0 = min(pt0.x, pt1.x)
-                            val sx1 = max(pt0.x, pt1.x) + 1f
+                            val sx1 = max(pt0.x, pt1.x) + step + seamPad
                             val sy = pt0.y
                             if (sx0 < minBx) minBx = sx0
                             if (sx1 > maxBx) maxBx = sx1
                             if (sy < minBy) minBy = sy
-                            if (sy + 1f > maxBy) maxBy = sy + 1f
-                            if (!runX0.isNaN() && abs(sx0 - runX0) < 0.01f && abs(sx1 - runX1) < 0.01f && abs(sy - runY1) < 0.05f) {
-                                runY1 = sy + 1f
+                            if (sy + step + seamPad > maxBy) maxBy = sy + step + seamPad
+                            if (!runX0.isNaN() && abs(sx0 - runX0) < 0.05f && abs(sx1 - runX1) < 0.05f && abs(sy - (runY1 - seamPad)) < step * 0.45f) {
+                                runY1 = sy + step + seamPad
                             } else {
                                 if (!runX0.isNaN()) {
                                     path.addRect(runX0, runY0, runX1, runY1, Path.Direction.CW)
@@ -2372,7 +2535,7 @@ object KodanimaGraphicsEngine {
                                 runX0 = sx0
                                 runX1 = sx1
                                 runY0 = sy
-                                runY1 = sy + 1f
+                                runY1 = sy + step + seamPad
                             }
                             i += 2
                         }
@@ -2457,6 +2620,7 @@ object KodanimaGraphicsEngine {
                         // Live Lasso selection outlines are rendered exclusively as dashed marching-ants
                     }
                 }
+                ToolType.TEXT, ToolType.RIG_BONES -> Unit
                 ToolType.PEN, ToolType.PENCIL, ToolType.BRUSH, ToolType.EYEDROPPER, ToolType.MAGIC_WAND -> {
                     drawCustomTexturedBrushStroke(
                         canvas = canvas,
@@ -4518,6 +4682,117 @@ object KodanimaGraphicsEngine {
         return spans
     }
 
+    data class SafeBucketResult(
+        val spans: List<StrokePoint>,
+        val isUnboundedVoid: Boolean = false
+    )
+
+    /**
+     * Unified high-precision Rust/Kotlin Scanline Flood Fill with:
+     * - Morphological micro-gap closing ([closeGapsPixels])
+     * - Anti-aliasing edge feathering ([aaFeather])
+     * - Perimeter sentinel anti-infinity lock ([abortOnOuterPerimeter]) for out-of-canvas shapes
+     * - Coordinate remapping back to project world space (`offset + px / worldScale`).
+     */
+    fun createSafeFloodFillSpans(
+        bitmap: Bitmap,
+        startX: Int,
+        startY: Int,
+        offsetX: Float = 0f,
+        offsetY: Float = 0f,
+        worldScale: Float = 1f,
+        tolerance: Int = 20,
+        selectionPoly: List<StrokePoint>? = null,
+        isSelectionInverted: Boolean = false,
+        expandPixels: Int = 0,
+        closeGapsPixels: Int = 2,
+        abortOnOuterPerimeter: Boolean = true,
+        aaFeather: Float = 0.75f
+    ): SafeBucketResult {
+        val width = bitmap.width
+        val height = bitmap.height
+        if (startX !in 0 until width || startY !in 0 until height) {
+            return SafeBucketResult(emptyList(), isUnboundedVoid = false)
+        }
+        val safeScale = worldScale.coerceAtLeast(0.05f)
+        val hasSelectionClip = selectionPoly != null && selectionPoly.size >= 3
+        if (hasSelectionClip) {
+            val wx = offsetX + startX / safeScale
+            val wy = offsetY + startY / safeScale
+            val inPoly = SelectionGeometryHelper.isPointInPolygon(wx, wy, selectionPoly!!)
+            val allowed = if (isSelectionInverted) !inPoly else inPoly
+            if (!allowed) return SafeBucketResult(emptyList(), isUnboundedVoid = false)
+        }
+
+        val pixels = IntArray(width * height)
+        bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+        val result = NativeRustBridge.floodFillBoundedSafe(
+            refArgb = pixels,
+            width = width,
+            height = height,
+            seedX = startX,
+            seedY = startY,
+            tolerance = tolerance,
+            expandPx = expandPixels,
+            closeGapsPx = closeGapsPixels,
+            abortOnOuterPerimeter = abortOnOuterPerimeter,
+            aaFeather = aaFeather > 0f
+        )
+        if (result.status == NativeRustBridge.FloodFillSafeStatus.UNBOUNDED_VOID) {
+            return SafeBucketResult(emptyList(), isUnboundedVoid = true)
+        }
+        val mask = result.mask
+        if (result.status != NativeRustBridge.FloodFillSafeStatus.OK || mask == null || mask.size != width * height) {
+            return SafeBucketResult(emptyList(), isUnboundedVoid = false)
+        }
+
+        val invScale = 1f / safeScale
+        val y0 = result.minY.coerceIn(0, height - 1)
+        val y1 = result.maxY.coerceIn(y0, height - 1)
+        val x0Bound = result.minX.coerceIn(0, width - 1)
+        val x1Bound = result.maxX.coerceIn(x0Bound, width - 1)
+        val spans = ArrayList<StrokePoint>(256)
+
+        for (y in y0..y1) {
+            val rowOff = y * width
+            var inSpan = false
+            var spanStartX = 0
+            val wy = offsetY + y * invScale
+            for (x in x0Bound..x1Bound) {
+                val filled = (mask[rowOff + x].toInt() and 0xFF) > 0
+                if (filled && !inSpan) {
+                    inSpan = true
+                    spanStartX = x
+                } else if (!filled && inSpan) {
+                    inSpan = false
+                    val wx0 = offsetX + spanStartX * invScale
+                    val wx1 = offsetX + (x - 1) * invScale
+                    if (!hasSelectionClip || run {
+                            val mx = (wx0 + wx1) * 0.5f
+                            val inPoly = SelectionGeometryHelper.isPointInPolygon(mx, wy, selectionPoly!!)
+                            if (isSelectionInverted) !inPoly else inPoly
+                        }) {
+                        spans.add(StrokePoint(wx0, wy))
+                        spans.add(StrokePoint(wx1, wy))
+                    }
+                }
+            }
+            if (inSpan) {
+                val wx0 = offsetX + spanStartX * invScale
+                val wx1 = offsetX + x1Bound * invScale
+                if (!hasSelectionClip || run {
+                        val mx = (wx0 + wx1) * 0.5f
+                        val inPoly = SelectionGeometryHelper.isPointInPolygon(mx, wy, selectionPoly!!)
+                        if (isSelectionInverted) !inPoly else inPoly
+                    }) {
+                    spans.add(StrokePoint(wx0, wy))
+                    spans.add(StrokePoint(wx1, wy))
+                }
+            }
+        }
+        return SafeBucketResult(spans = spans, isUnboundedVoid = false)
+    }
+
     data class MagicWandResult(
         val boundary: List<StrokePoint>,
         val minX: Float,
@@ -4865,6 +5140,8 @@ object KodanimaGraphicsEngine {
             h = 31 * h + f.holdFrames
             h = 31 * h + computeLayersContentHash(f.layers)
             h = 31 * h + computeLayersContentHash(f.localLayers)
+            h = 31 * h + f.balloons.hashCode()
+            h = 31 * h + f.looseTexts.hashCode()
         }
         return h
     }

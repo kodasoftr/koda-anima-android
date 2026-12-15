@@ -139,6 +139,10 @@ pub struct TranslationCatalogDto {
     pub onion_lamp_mode: &'static str,
     pub symbol_rotate: &'static str,
     pub symbol_scale: &'static str,
+    pub bucket_open_area_aborted: &'static str,
+    pub paper_background_title: &'static str,
+    pub tool_text_label: &'static str,
+    pub tool_rig_bones_label: &'static str,
 }
 
 pub fn build_catalog_for(lang: SupportedLang) -> TranslationCatalogDto {
@@ -183,6 +187,10 @@ pub fn build_catalog_for(lang: SupportedLang) -> TranslationCatalogDto {
             onion_lamp_mode: "Modo Lâmpada",
             symbol_rotate: "Rotacionar",
             symbol_scale: "Escalonar",
+            bucket_open_area_aborted: "Área aberta fora dos limites dos traços!",
+            paper_background_title: "Papel e Fundo do Canvas",
+            tool_text_label: "Texto / Balões",
+            tool_rig_bones_label: "Ossos / Rigging",
         },
         SupportedLang::Es => TranslationCatalogDto {
             code: "es",
@@ -224,6 +232,10 @@ pub fn build_catalog_for(lang: SupportedLang) -> TranslationCatalogDto {
             onion_lamp_mode: "Modo Lámpara",
             symbol_rotate: "Rotar",
             symbol_scale: "Escalar",
+            bucket_open_area_aborted: "¡Área abierta fuera de los trazos!",
+            paper_background_title: "Papel y Fondo del Lienzo",
+            tool_text_label: "Texto / Globos",
+            tool_rig_bones_label: "Huesos / Rigging",
         },
         SupportedLang::Ja => TranslationCatalogDto {
             code: "ja",
@@ -265,6 +277,10 @@ pub fn build_catalog_for(lang: SupportedLang) -> TranslationCatalogDto {
             onion_lamp_mode: "ランプシフトモード",
             symbol_rotate: "回転",
             symbol_scale: "拡大縮小",
+            bucket_open_area_aborted: "線の外側の開いた領域です！",
+            paper_background_title: "用紙とキャンバス背景",
+            tool_text_label: "テキスト / フキダシ",
+            tool_rig_bones_label: "ボーン / リギング",
         },
         SupportedLang::Ko => TranslationCatalogDto {
             code: "ko",
@@ -306,6 +322,10 @@ pub fn build_catalog_for(lang: SupportedLang) -> TranslationCatalogDto {
             onion_lamp_mode: "램프 시프트 모드",
             symbol_rotate: "회전",
             symbol_scale: "크기 조절",
+            bucket_open_area_aborted: "선 밖의 열린 영역입니다!",
+            paper_background_title: "종이 및 캔버스 배경",
+            tool_text_label: "텍스트 / 말풍선",
+            tool_rig_bones_label: "본 / 리깅",
         },
         SupportedLang::Fr => TranslationCatalogDto {
             code: "fr",
@@ -347,6 +367,10 @@ pub fn build_catalog_for(lang: SupportedLang) -> TranslationCatalogDto {
             onion_lamp_mode: "Mode Lampe",
             symbol_rotate: "Pivoter",
             symbol_scale: "Mettre à l'échelle",
+            bucket_open_area_aborted: "Zone ouverte hors des traits !",
+            paper_background_title: "Papier et Fond du Canevas",
+            tool_text_label: "Texte / Bulles",
+            tool_rig_bones_label: "Os / Rigging",
         },
         SupportedLang::De => TranslationCatalogDto {
             code: "de",
@@ -388,6 +412,10 @@ pub fn build_catalog_for(lang: SupportedLang) -> TranslationCatalogDto {
             onion_lamp_mode: "Lichtkasten-Modus",
             symbol_rotate: "Drehen",
             symbol_scale: "Skalieren",
+            bucket_open_area_aborted: "Offener Bereich außerhalb der Striche!",
+            paper_background_title: "Papier & Leinwandhintergrund",
+            tool_text_label: "Text / Sprechblasen",
+            tool_rig_bones_label: "Knochen / Rigging",
         },
         SupportedLang::Zh => TranslationCatalogDto {
             code: "zh",
@@ -429,6 +457,10 @@ pub fn build_catalog_for(lang: SupportedLang) -> TranslationCatalogDto {
             onion_lamp_mode: "透写台移位模式",
             symbol_rotate: "旋转",
             symbol_scale: "缩放",
+            bucket_open_area_aborted: "笔迹外围为开放区域！",
+            paper_background_title: "画纸与画布背景",
+            tool_text_label: "文字 / 对话框",
+            tool_rig_bones_label: "骨骼 / 绑定",
         },
         SupportedLang::Ru => TranslationCatalogDto {
             code: "ru",
@@ -470,6 +502,10 @@ pub fn build_catalog_for(lang: SupportedLang) -> TranslationCatalogDto {
             onion_lamp_mode: "Режим лампы",
             symbol_rotate: "Повернуть",
             symbol_scale: "Масштаб",
+            bucket_open_area_aborted: "Открытая область вне контура!",
+            paper_background_title: "Бумага и фон холста",
+            tool_text_label: "Текст / Баллоны",
+            tool_rig_bones_label: "Кости / Риггинг",
         },
         SupportedLang::Ar => TranslationCatalogDto {
             code: "ar",
@@ -511,6 +547,10 @@ pub fn build_catalog_for(lang: SupportedLang) -> TranslationCatalogDto {
             onion_lamp_mode: "وضع المصباح",
             symbol_rotate: "تدوير",
             symbol_scale: "تحجيم",
+            bucket_open_area_aborted: "منطقة مفتوحة خارج الخطوط!",
+            paper_background_title: "الورق وخلفية اللوحة",
+            tool_text_label: "نص / فقاعات",
+            tool_rig_bones_label: "عظام / تحريك",
         },
         SupportedLang::Hi => TranslationCatalogDto {
             code: "hi",
@@ -552,6 +592,10 @@ pub fn build_catalog_for(lang: SupportedLang) -> TranslationCatalogDto {
             onion_lamp_mode: "लैंप मोड",
             symbol_rotate: "घुमाएं",
             symbol_scale: "स्केल",
+            bucket_open_area_aborted: "स्ट्रोक के बाहर खुला क्षेत्र!",
+            paper_background_title: "पेपर और कैनवास बैकग्राउंड",
+            tool_text_label: "टेक्स्ट / गुब्बारे",
+            tool_rig_bones_label: "हड्डियाँ / रिगिंग",
         },
         SupportedLang::It => TranslationCatalogDto {
             code: "it",
@@ -593,6 +637,10 @@ pub fn build_catalog_for(lang: SupportedLang) -> TranslationCatalogDto {
             onion_lamp_mode: "Modalità Lampada",
             symbol_rotate: "Ruota",
             symbol_scale: "Ridimensiona",
+            bucket_open_area_aborted: "Area aperta fuori dai tratti!",
+            paper_background_title: "Carta e Sfondo della Tela",
+            tool_text_label: "Testo / Nuvolette",
+            tool_rig_bones_label: "Ossa / Rigging",
         },
         SupportedLang::En => TranslationCatalogDto {
             code: "en",
@@ -634,6 +682,10 @@ pub fn build_catalog_for(lang: SupportedLang) -> TranslationCatalogDto {
             onion_lamp_mode: "Lamp Shift Mode",
             symbol_rotate: "Rotate",
             symbol_scale: "Scale",
+            bucket_open_area_aborted: "Open area outside strokes!",
+            paper_background_title: "Canvas Paper & Background",
+            tool_text_label: "Text / Balloons",
+            tool_rig_bones_label: "Bones / Rigging",
         },
     }
 }

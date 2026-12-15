@@ -812,6 +812,7 @@ data class MangaProject(
     val readingDirection: MangaReadingDirection = MangaReadingDirection.RTL_MANGA,
     val paperStyle: MangaPaperStyle = MangaPaperStyle.PURE_WHITE,
     val guides: MangaGuides = MangaGuides(),
+    val paperBackground: CanvasBackgroundSettings? = null,
     val activePageIndex: Int = 0,
     val pages: List<MangaPage> = listOf(MangaPage()),
     val embeddedFonts: List<MangaFontAsset> = emptyList(),
@@ -829,4 +830,11 @@ data class MangaProject(
         get() = pages.getOrElse(activePageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))) {
             MangaPage()
         }
+
+    fun effectivePaperBackground(): CanvasBackgroundSettings =
+        paperBackground ?: CanvasBackgroundSettings(
+            style = CanvasBackgroundStyle.SOLIDO,
+            primaryColor = paperStyle.paperArgb,
+            secondaryColor = paperStyle.paperArgb
+        )
 }

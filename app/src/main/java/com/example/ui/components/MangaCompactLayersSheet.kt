@@ -117,6 +117,7 @@ fun MangaCompactLayersSheet(
     onRenameLayer: (String, String) -> Unit,
     onMoveLayer: (Int, Int) -> Unit,
     onDeleteLayer: (Int) -> Unit,
+    onOpenPaperBackground: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val panelBg = Color(theme.panel)
@@ -171,6 +172,27 @@ fun MangaCompactLayersSheet(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (onOpenPaperBackground != null) {
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        onDismiss()
+                                        onOpenPaperBackground()
+                                    }
+                                    .testTag("manga_layers_paper_bg_button"),
+                                color = NeonGreen.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, NeonGreen.copy(alpha = 0.65f))
+                            ) {
+                                Text(
+                                    text = "Papel",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = NeonGreen,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
                         Surface(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))

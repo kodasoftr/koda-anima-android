@@ -76,11 +76,13 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.engine.BalloonHitTarget
 import com.example.engine.Camera3DEngine
 import com.example.engine.CanvasTileEngine
 import com.example.engine.CursorBitmapWithHotspot
@@ -89,10 +91,12 @@ import com.example.engine.HardwareCapabilitiesEngine
 import com.example.engine.KodanimaBitmapPool
 import com.example.engine.KodanimaDispatchers
 import com.example.engine.KodanimaGraphicsEngine
+import com.example.engine.MangaBalloonEngine
 import com.example.engine.MediaAssetManager
 import com.example.engine.NativeGL3DEngine
 import com.example.engine.NativeRustBridge
 import com.example.engine.PredictiveViewportTracker
+import com.example.engine.RigSkinningEngine
 import com.example.engine.Studio3DPaintEngine
 import com.example.engine.ProjectedObjectBounds
 import com.example.engine.SelectionGeometryHelper
@@ -857,8 +861,26 @@ fun CanvasView(
     onUpdateOnionGhostTransform: ((stepKey: Int, dx: Float, dy: Float, dRotDeg: Float, scaleFactor: Float) -> Unit)? = null,
     bucketConfig: com.example.model.BucketFillConfig = com.example.model.BucketFillConfig(),
     onUpdateTextureMeshControlPoint: ((index: Int, normX: Float, normY: Float) -> Unit)? = null,
+    selectedAnimBalloonId: String? = null,
+    selectedAnimLooseTextId: String? = null,
+    onSelectAnimBalloon: ((String?) -> Unit)? = null,
+    onSelectAnimLooseText: ((String?) -> Unit)? = null,
+    onMoveAnimBalloon: ((String, Float, Float) -> Unit)? = null,
+    onMoveAnimLooseText: ((String, Float, Float) -> Unit)? = null,
+    onOpenAnimTextEditor: ((Float, Float) -> Unit)? = null,
+    selectedRigId: String? = null,
+    selectedBoneId: String? = null,
+    isWeightPaintMode: Boolean = false,
+    weightPaintBrushRadius: Float = 64f,
+    weightPaintBrushValue: Float = 1f,
+    onSelectRigBone: ((String, String?) -> Unit)? = null,
+    onPoseRigBoneDelta: ((String, String, Float, Float, Float) -> Unit)? = null,
+    onDragRigBoneCurvature: ((String, String, Float) -> Unit)? = null,
+    onMoveRigPin: ((String, String, String, Float, Float) -> Unit)? = null,
+    onPaintRigWeight: ((String, String, String, Float, Float) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val currentPoints = remember { mutableStateListOf<StrokePoint>() }
     var isDrawingActive by remember { mutableStateOf(false) }
     var activeStrokeId by remember { mutableStateOf("") }
@@ -924,6 +946,18 @@ fun CanvasView(
     var activeMeshDragIdx by remember { mutableIntStateOf(-1) }
     var isDraggingOnionLampGhost by remember { mutableStateOf(false) }
     var lastOnionLampDragProj by remember { mutableStateOf(Offset.Zero) }
+
+    // Animation 2D Text & 2D Rigging / Bendy-Bone drag states
+    var draggingTextKind by remember { mutableIntStateOf(0) } // 0=none, 1=balloon, 2=loose
+    var draggingTextId by remember { mutableStateOf<String?>(null) }
+    var lastTextDragProj by remember { mutableStateOf(Offset.Zero) }
+    var textDownProj by remember { mutableStateOf(Offset.Zero) }
+    var textMovedPastSlop by remember { mutableStateOf(false) }
+    var draggingRigKind by remember { mutableIntStateOf(0) } // 0=none, 1=pin, 2=bend, 3=pose, 4=weight
+    var draggingRigId by remember { mutableStateOf<String?>(null) }
+    var draggingRigSubId by remember { mutableStateOf<String?>(null) }
+    var draggingRigPinId by remember { mutableStateOf<String?>(null) }
+    var lastRigDragProj by remember { mutableStateOf(Offset.Zero) }
 
     LaunchedEffect(currentFrameIndex) {
         if (onClearBezierNodes == null) {
@@ -2116,6 +2150,20 @@ fun CanvasView(
         val curOnUpdateOnionGhost by rememberUpdatedState(onUpdateOnionGhostTransform)
         val curBucketConfig by rememberUpdatedState(bucketConfig)
         val curOnUpdateMeshPoint by rememberUpdatedState(onUpdateTextureMeshControlPoint)
+        val curCurrFrame by rememberUpdatedState(currFrame)
+        val curSelectedRigId by rememberUpdatedState(selectedRigId)
+        val curSelectedBoneId by rememberUpdatedState(selectedBoneId)
+        val curIsWeightPaintMode by rememberUpdatedState(isWeightPaintMode)
+        val curOnSelectAnimBalloon by rememberUpdatedState(onSelectAnimBalloon)
+        val curOnSelectAnimLooseText by rememberUpdatedState(onSelectAnimLooseText)
+        val curOnMoveAnimBalloon by rememberUpdatedState(onMoveAnimBalloon)
+        val curOnMoveAnimLooseText by rememberUpdatedState(onMoveAnimLooseText)
+        val curOnOpenAnimTextEditor by rememberUpdatedState(onOpenAnimTextEditor)
+        val curOnSelectRigBone by rememberUpdatedState(onSelectRigBone)
+        val curOnPoseRigBoneDelta by rememberUpdatedState(onPoseRigBoneDelta)
+        val curOnDragRigBoneCurvature by rememberUpdatedState(onDragRigBoneCurvature)
+        val curOnMoveRigPin by rememberUpdatedState(onMoveRigPin)
+        val curOnPaintRigWeight by rememberUpdatedState(onPaintRigWeight)
 
         fun applyTabletInversion(rawX: Float, rawY: Float): Offset {
             val tab = curTabletSettings
@@ -3005,6 +3053,132 @@ fun CanvasView(
                                     return@pointerInteropFilter true
                                 }
 
+                                // Animation 2D Text / Speech Balloon hit-test & drag
+                                if (curSelectedTool == ToolType.TEXT) {
+                                    val hR = (36f / liveTf.zoom.coerceAtLeast(0.25f)).coerceIn(18f, 96f)
+                                    val frameNow = curCurrFrame
+                                    val hitLoose = frameNow?.looseTexts?.asReversed()?.firstOrNull { item ->
+                                        MangaBalloonEngine.hitTestLooseTextHandle(item, projPt.x, projPt.y, hR) != BalloonHitTarget.NONE
+                                    }
+                                    val hitBalloon = if (hitLoose == null) {
+                                        frameNow?.balloons?.asReversed()?.firstOrNull { b ->
+                                            MangaBalloonEngine.hitTestBalloonHandle(b, projPt.x, projPt.y, hR) != BalloonHitTarget.NONE
+                                        }
+                                    } else null
+                                    textDownProj = projPt
+                                    lastTextDragProj = projPt
+                                    textMovedPastSlop = false
+                                    when {
+                                        hitLoose != null -> {
+                                            curOnSelectAnimLooseText?.invoke(hitLoose.id)
+                                            curOnSelectAnimBalloon?.invoke(null)
+                                            draggingTextKind = 2
+                                            draggingTextId = hitLoose.id
+                                        }
+                                        hitBalloon != null -> {
+                                            curOnSelectAnimBalloon?.invoke(hitBalloon.id)
+                                            curOnSelectAnimLooseText?.invoke(null)
+                                            draggingTextKind = 1
+                                            draggingTextId = hitBalloon.id
+                                        }
+                                        else -> {
+                                            curOnSelectAnimBalloon?.invoke(null)
+                                            curOnSelectAnimLooseText?.invoke(null)
+                                            draggingTextKind = 0
+                                            draggingTextId = null
+                                        }
+                                    }
+                                    isDrawingActive = false
+                                    return@pointerInteropFilter true
+                                }
+
+                                // 2D Skeletal Rigging / Bendy-Bone ("Ossos Manipuláveis") / Weight Painting hit-test
+                                if (curSelectedTool == ToolType.RIG_BONES) {
+                                    val rig = curProject.rigSetups.firstOrNull { it.id == curSelectedRigId }
+                                        ?: curProject.rigSetups.firstOrNull()
+                                    if (rig != null) {
+                                        if (curIsWeightPaintMode) {
+                                            val mesh = rig.meshes.firstOrNull()
+                                            val boneId = curSelectedBoneId ?: rig.bones.firstOrNull()?.id
+                                            if (mesh != null && boneId != null) {
+                                                draggingRigKind = 4
+                                                draggingRigId = rig.id
+                                                draggingRigSubId = mesh.id
+                                                draggingRigPinId = boneId
+                                                curOnPaintRigWeight?.invoke(rig.id, mesh.id, boneId, projPt.x, projPt.y)
+                                            }
+                                        } else {
+                                            val poses = RigSkinningEngine.evaluateRigPoseAtTick(rig, liveEnv.effectiveTickFloat)
+                                            val hitR = (28f * liveEnv.densityScale * liveEnv.screenToProjScaleX / liveTf.zoom.coerceAtLeast(0.05f)).coerceAtLeast(20f)
+                                            val hitRSq = hitR * hitR
+                                            var handled = false
+                                            // 1) Control Pins
+                                            for (mesh in rig.meshes) {
+                                                val pin = mesh.pins.firstOrNull { p ->
+                                                    val ddx = projPt.x - p.targetX
+                                                    val ddy = projPt.y - p.targetY
+                                                    (ddx * ddx + ddy * ddy) <= hitRSq
+                                                }
+                                                if (pin != null) {
+                                                    draggingRigKind = 1
+                                                    draggingRigId = rig.id
+                                                    draggingRigSubId = mesh.id
+                                                    draggingRigPinId = pin.id
+                                                    lastRigDragProj = projPt
+                                                    handled = true
+                                                    break
+                                                }
+                                            }
+                                            // 2) Bendy-Bone curvature midpoint handle
+                                            if (!handled) {
+                                                val hitBend = poses.lastOrNull { pose ->
+                                                    val mid = RigSkinningEngine.evalBendySpline(
+                                                        pose.poseHeadX, pose.poseHeadY,
+                                                        pose.poseTailX, pose.poseTailY,
+                                                        pose.curvature, 0.5f
+                                                    )
+                                                    val ddx = projPt.x - mid[0]
+                                                    val ddy = projPt.y - mid[1]
+                                                    (ddx * ddx + ddy * ddy) <= hitRSq * 0.9f
+                                                }
+                                                if (hitBend != null) {
+                                                    curOnSelectRigBone?.invoke(rig.id, hitBend.bone.id)
+                                                    draggingRigKind = 2
+                                                    draggingRigId = rig.id
+                                                    draggingRigSubId = hitBend.bone.id
+                                                    lastRigDragProj = projPt
+                                                    handled = true
+                                                }
+                                            }
+                                            // 3) Bone head/tail/body segment
+                                            if (!handled) {
+                                                val hitPose = poses.lastOrNull { pose ->
+                                                    val vx = pose.poseTailX - pose.poseHeadX
+                                                    val vy = pose.poseTailY - pose.poseHeadY
+                                                    val lenSq = (vx * vx + vy * vy).coerceAtLeast(1f)
+                                                    val t = (((projPt.x - pose.poseHeadX) * vx + (projPt.y - pose.poseHeadY) * vy) / lenSq).coerceIn(0f, 1f)
+                                                    val cx = pose.poseHeadX + t * vx
+                                                    val cy = pose.poseHeadY + t * vy
+                                                    val ddx = projPt.x - cx
+                                                    val ddy = projPt.y - cy
+                                                    (ddx * ddx + ddy * ddy) <= hitRSq
+                                                }
+                                                if (hitPose != null) {
+                                                    curOnSelectRigBone?.invoke(rig.id, hitPose.bone.id)
+                                                    draggingRigKind = 3
+                                                    draggingRigId = rig.id
+                                                    draggingRigSubId = hitPose.bone.id
+                                                    lastRigDragProj = projPt
+                                                } else {
+                                                    curOnSelectRigBone?.invoke(rig.id, null)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    isDrawingActive = false
+                                    return@pointerInteropFilter true
+                                }
+
                                 // Drag Perspective Ruler Vanishing Point Handle if tapped (including edge-docked off-canvas VP badges)
                                 if (curPerspSettings.isEnabled && curOnPerspVpDrag != null) {
                                     val hitR = (28f * density.density * screenToProjScaleX / liveTf.zoom.coerceAtLeast(0.05f)).coerceAtLeast(22f)
@@ -3456,6 +3630,81 @@ fun CanvasView(
                                     return@pointerInteropFilter true
                                 }
 
+                                if (curSelectedTool == ToolType.TEXT) {
+                                    if (draggingTextKind != 0 && draggingTextId != null) {
+                                        if (hypot(projPt.x - textDownProj.x, projPt.y - textDownProj.y) > 8f) {
+                                            textMovedPastSlop = true
+                                        }
+                                        val dx = projPt.x - lastTextDragProj.x
+                                        val dy = projPt.y - lastTextDragProj.y
+                                        if (draggingTextKind == 1) {
+                                            curOnMoveAnimBalloon?.invoke(draggingTextId!!, dx, dy)
+                                        } else {
+                                            curOnMoveAnimLooseText?.invoke(draggingTextId!!, dx, dy)
+                                        }
+                                        lastTextDragProj = projPt
+                                        canvasLayerVersion++
+                                    }
+                                    return@pointerInteropFilter true
+                                }
+
+                                if (curSelectedTool == ToolType.RIG_BONES) {
+                                    when (draggingRigKind) {
+                                        4 -> if (draggingRigId != null && draggingRigSubId != null && draggingRigPinId != null) {
+                                            curOnPaintRigWeight?.invoke(draggingRigId!!, draggingRigSubId!!, draggingRigPinId!!, projPt.x, projPt.y)
+                                            activeStrokeVersion++
+                                        }
+                                        1 -> if (draggingRigId != null && draggingRigSubId != null && draggingRigPinId != null) {
+                                            curOnMoveRigPin?.invoke(draggingRigId!!, draggingRigSubId!!, draggingRigPinId!!, projPt.x, projPt.y)
+                                            canvasLayerVersion++
+                                            activeStrokeVersion++
+                                        }
+                                        2 -> if (draggingRigId != null && draggingRigSubId != null) {
+                                            val rig = curProject.rigSetups.firstOrNull { it.id == draggingRigId }
+                                            val pose = rig?.let { RigSkinningEngine.evaluateRigPoseAtTick(it, liveEnv.effectiveTickFloat) }
+                                                ?.firstOrNull { it.bone.id == draggingRigSubId }
+                                            if (pose != null) {
+                                                val bdx = pose.poseTailX - pose.poseHeadX
+                                                val bdy = pose.poseTailY - pose.poseHeadY
+                                                val bLen = hypot(bdx, bdy).coerceAtLeast(1f)
+                                                val nx = -bdy / bLen
+                                                val ny = bdx / bLen
+                                                val mx = 0.5f * (pose.poseHeadX + pose.poseTailX)
+                                                val my = 0.5f * (pose.poseHeadY + pose.poseTailY)
+                                                val curv = ((projPt.x - mx) * nx + (projPt.y - my) * ny).coerceIn(-300f, 300f)
+                                                curOnDragRigBoneCurvature?.invoke(draggingRigId!!, draggingRigSubId!!, curv)
+                                                canvasLayerVersion++
+                                                activeStrokeVersion++
+                                            }
+                                        }
+                                        3 -> if (draggingRigId != null && draggingRigSubId != null) {
+                                            val rig = curProject.rigSetups.firstOrNull { it.id == draggingRigId }
+                                            val pose = rig?.let { RigSkinningEngine.evaluateRigPoseAtTick(it, liveEnv.effectiveTickFloat) }
+                                                ?.firstOrNull { it.bone.id == draggingRigSubId }
+                                            if (pose != null) {
+                                                val dx = projPt.x - lastRigDragProj.x
+                                                val dy = projPt.y - lastRigDragProj.y
+                                                val dHead = hypot(projPt.x - pose.poseHeadX, projPt.y - pose.poseHeadY)
+                                                val bLen = hypot(pose.poseTailX - pose.poseHeadX, pose.poseTailY - pose.poseHeadY).coerceAtLeast(16f)
+                                                if (dHead < bLen * 0.35f) {
+                                                    curOnPoseRigBoneDelta?.invoke(draggingRigId!!, draggingRigSubId!!, dx, dy, 0f)
+                                                } else {
+                                                    val angPrev = kotlin.math.atan2((lastRigDragProj.y - pose.poseHeadY).toDouble(), (lastRigDragProj.x - pose.poseHeadX).toDouble())
+                                                    val angNow = kotlin.math.atan2((projPt.y - pose.poseHeadY).toDouble(), (projPt.x - pose.poseHeadX).toDouble())
+                                                    var dDeg = Math.toDegrees(angNow - angPrev).toFloat()
+                                                    if (dDeg > 180f) dDeg -= 360f
+                                                    if (dDeg < -180f) dDeg += 360f
+                                                    curOnPoseRigBoneDelta?.invoke(draggingRigId!!, draggingRigSubId!!, 0f, 0f, dDeg)
+                                                }
+                                                lastRigDragProj = projPt
+                                                canvasLayerVersion++
+                                                activeStrokeVersion++
+                                            }
+                                        }
+                                    }
+                                    return@pointerInteropFilter true
+                                }
+
                                 if (isDrawingActive) {
                                     val historySize = motionEvent.historySize
                                     for (h in 0 until historySize) {
@@ -3654,6 +3903,22 @@ fun CanvasView(
                                 }
                                 if (isMovingSelection) {
                                     isMovingSelection = false
+                                    return@pointerInteropFilter true
+                                }
+                                if (curSelectedTool == ToolType.TEXT) {
+                                    if (motionEvent.actionMasked == MotionEvent.ACTION_UP && !textMovedPastSlop) {
+                                        curOnOpenAnimTextEditor?.invoke(projPt.x, projPt.y)
+                                    }
+                                    draggingTextKind = 0
+                                    draggingTextId = null
+                                    textMovedPastSlop = false
+                                    return@pointerInteropFilter true
+                                }
+                                if (draggingRigKind != 0 || curSelectedTool == ToolType.RIG_BONES) {
+                                    draggingRigKind = 0
+                                    draggingRigId = null
+                                    draggingRigSubId = null
+                                    draggingRigPinId = null
                                     return@pointerInteropFilter true
                                 }
 
@@ -4234,6 +4499,19 @@ fun CanvasView(
                                     movieClipElapsedTicks = curMovieTicksPlay
                                 )
                             }
+                            if (currFrame != null && (currFrame.balloons.isNotEmpty() || currFrame.looseTexts.isNotEmpty())) {
+                                playC.save()
+                                playC.concat(playScaleMat)
+                                KodanimaGraphicsEngine.drawFrameTextsToCanvas(
+                                    frame = currFrame,
+                                    canvas = playC,
+                                    embeddedFonts = project.embeddedFonts,
+                                    context = context,
+                                    selectedBalloonId = null,
+                                    selectedLooseTextId = null
+                                )
+                                playC.restore()
+                            }
                             val oldFront = cacheHolder.playFrontBitmap
                             cacheHolder.playFrontBitmap = backBmp
                             cacheHolder.playBackBitmap = oldFront
@@ -4504,6 +4782,19 @@ fun CanvasView(
                             viewportHeight = size.height.roundToInt(),
                             movieClipElapsedTicks = currentMovieClipTicks()
                         )
+                    }
+                    if (currFrame != null && (currFrame.balloons.isNotEmpty() || currFrame.looseTexts.isNotEmpty())) {
+                        nativeCanvas.save()
+                        nativeCanvas.concat(liveMat)
+                        KodanimaGraphicsEngine.drawFrameTextsToCanvas(
+                            frame = currFrame,
+                            canvas = nativeCanvas,
+                            embeddedFonts = project.embeddedFonts,
+                            context = context,
+                            selectedBalloonId = if (selectedTool == ToolType.TEXT) selectedAnimBalloonId else null,
+                            selectedLooseTextId = if (selectedTool == ToolType.TEXT) selectedAnimLooseTextId else null
+                        )
+                        nativeCanvas.restore()
                     }
                     } // end !usedPlaybackDoubleBuffer
 
@@ -4977,6 +5268,87 @@ fun CanvasView(
                             nativeCanvas.drawCircle(px, py, if (isDragged) mRadius * 1.25f else mRadius, overlayScratch.meshHandleStrokePaint)
                         }
                         nativeCanvas.restore()
+                    }
+
+                    // 2D Rigging Wireframe Mesh, Weight Paint Heatmap, Bendy-Bone Splines & Control Pins
+                    if (selectedTool == ToolType.RIG_BONES && project.rigSetups.isNotEmpty()) {
+                        val activeRig = project.rigSetups.firstOrNull { it.id == selectedRigId } ?: project.rigSetups.firstOrNull()
+                        if (activeRig != null) {
+                            val invS = (canvasScaleX * safeZ).coerceAtLeast(0.05f)
+                            val poses = RigSkinningEngine.evaluateRigPoseAtTick(activeRig, effectiveTickFloat)
+                            val activeBoneForWeights = selectedBoneId ?: activeRig.bones.firstOrNull()?.id
+                            val activeBoneIdx = activeRig.bones.indexOfFirst { it.id == activeBoneForWeights }
+
+                            nativeCanvas.save()
+                            nativeCanvas.concat(liveMat)
+
+                            overlayScratch.meshLinePaint.strokeWidth = (1.1f / invS).coerceAtLeast(0.4f)
+                            for (mesh in activeRig.meshes) {
+                                val defXy = RigSkinningEngine.deformMesh(mesh, poses)
+                                val vCount = mesh.vertices.size
+                                for (tri in mesh.triangles) {
+                                    if (tri.i0 in 0 until vCount && tri.i1 in 0 until vCount && tri.i2 in 0 until vCount) {
+                                        val x0 = defXy[tri.i0 * 2]; val y0 = defXy[tri.i0 * 2 + 1]
+                                        val x1 = defXy[tri.i1 * 2]; val y1 = defXy[tri.i1 * 2 + 1]
+                                        val x2 = defXy[tri.i2 * 2]; val y2 = defXy[tri.i2 * 2 + 1]
+                                        nativeCanvas.drawLine(x0, y0, x1, y1, overlayScratch.meshLinePaint)
+                                        nativeCanvas.drawLine(x1, y1, x2, y2, overlayScratch.meshLinePaint)
+                                        nativeCanvas.drawLine(x2, y2, x0, y0, overlayScratch.meshLinePaint)
+                                    }
+                                }
+                                if (isWeightPaintMode && activeBoneIdx >= 0 && activeRig.bones.isNotEmpty()) {
+                                    val weights = RigSkinningEngine.resolveMeshWeights(mesh, activeRig.bones)
+                                    val bCount = activeRig.bones.size
+                                    val wR = (5.5f / invS).coerceAtLeast(2.0f)
+                                    for (vi in 0 until vCount) {
+                                        val w = weights[vi * bCount + activeBoneIdx]
+                                        overlayScratch.meshHandleFillPaint.color = RigSkinningEngine.heatmapColorForWeight(w)
+                                        nativeCanvas.drawCircle(defXy[vi * 2], defXy[vi * 2 + 1], wR, overlayScratch.meshHandleFillPaint)
+                                    }
+                                }
+                                val pinR = (7.0f / invS).coerceAtLeast(2.5f)
+                                overlayScratch.meshHandleStrokePaint.strokeWidth = (1.8f / invS).coerceAtLeast(0.6f)
+                                for (pin in mesh.pins) {
+                                    overlayScratch.meshHandleFillPaint.color = AndroidColor.rgb(255, 193, 7)
+                                    nativeCanvas.drawCircle(pin.targetX, pin.targetY, pinR, overlayScratch.meshHandleFillPaint)
+                                    nativeCanvas.drawCircle(pin.targetX, pin.targetY, pinR, overlayScratch.meshHandleStrokePaint)
+                                }
+                            }
+
+                            val boneR = (6.5f / invS).coerceAtLeast(2.2f)
+                            for (pose in poses) {
+                                val isSelBone = pose.bone.id == selectedBoneId
+                                overlayScratch.selPaint.pathEffect = null
+                                overlayScratch.selPaint.strokeWidth = ((if (isSelBone) 3.4f else 2.2f) / invS).coerceAtLeast(0.8f)
+                                overlayScratch.selPaint.color = if (isSelBone) AndroidColor.rgb(0, 229, 255) else AndroidColor.rgb(255, 167, 38)
+                                var prevPt = RigSkinningEngine.evalBendySpline(
+                                    pose.poseHeadX, pose.poseHeadY,
+                                    pose.poseTailX, pose.poseTailY,
+                                    pose.curvature, 0f
+                                )
+                                for (step in 1..12) {
+                                    val t = step / 12f
+                                    val curPt = RigSkinningEngine.evalBendySpline(
+                                        pose.poseHeadX, pose.poseHeadY,
+                                        pose.poseTailX, pose.poseTailY,
+                                        pose.curvature, t
+                                    )
+                                    nativeCanvas.drawLine(prevPt[0], prevPt[1], curPt[0], curPt[1], overlayScratch.selPaint)
+                                    prevPt = curPt
+                                }
+                                val mid = RigSkinningEngine.evalBendySpline(
+                                    pose.poseHeadX, pose.poseHeadY,
+                                    pose.poseTailX, pose.poseTailY,
+                                    pose.curvature, 0.5f
+                                )
+                                overlayScratch.meshHandleFillPaint.color = if (isSelBone) AndroidColor.rgb(0, 229, 255) else AndroidColor.WHITE
+                                nativeCanvas.drawCircle(pose.poseHeadX, pose.poseHeadY, boneR, overlayScratch.meshHandleFillPaint)
+                                nativeCanvas.drawCircle(pose.poseTailX, pose.poseTailY, boneR * 0.85f, overlayScratch.meshHandleFillPaint)
+                                overlayScratch.meshHandleFillPaint.color = AndroidColor.rgb(0, 230, 118)
+                                nativeCanvas.drawCircle(mid[0], mid[1], boneR * 0.8f, overlayScratch.meshHandleFillPaint)
+                            }
+                            nativeCanvas.restore()
+                        }
                     }
 
                     // Subtle project paper boundary hairline so off-canvas artists always see paper frame

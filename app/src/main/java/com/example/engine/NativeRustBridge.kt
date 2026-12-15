@@ -604,6 +604,39 @@ object NativeRustBridge {
         blurRadius: Float
     ): Boolean
 
+    @JvmStatic
+    external fun nativeFloodFillBoundedSafe(
+        refArgb: IntArray,
+        width: Int,
+        height: Int,
+        seedX: Int,
+        seedY: Int,
+        tolerance: Int,
+        expandPx: Int,
+        closeGapsPx: Int,
+        abortOnOuterPerimeter: Boolean,
+        aaFeather: Boolean,
+        outMeta: IntArray
+    ): ByteArray?
+
+    @JvmStatic
+    external fun nativeRenderPaperTextureArgb(
+        outArgb: IntArray,
+        width: Int,
+        height: Int,
+        patternId: Int,
+        primaryArgb: Int,
+        secondaryArgb: Int,
+        intensity: Float
+    ): Boolean
+
+    @JvmStatic
+    external fun nativeDeformMeshDualQuaternion(
+        restXy: FloatArray,
+        bonesFlat: FloatArray,
+        weightsFlat: FloatArray?
+    ): FloatArray?
+
     /**
      * Task 1: Sutherland-Hodgman 3D near-plane clipper (`camZ >= nearZ`) across Rust JNI or pure-Kotlin math.
      * Prevents perspective sign-flips, bow-tie homographies, and duplicate ghost layers when zooming close.
@@ -2848,6 +2881,342 @@ object NativeRustBridge {
             nativeMangaApplyHslBlurArgb(pixelsArgb, width, height, hueDeg, satDelta, lumDelta, blurRadius)
         } catch (_: Throwable) {
             false
+        }
+    }
+
+    enum class FloodFillSafeStatus(val code: Int) {
+        OK(0),
+        UNBOUNDED_VOID(1),
+        CANCELLED(2),
+        INVALID(3)
+    }
+
+    data class FloodFillSafeResult(
+        val status: FloodFillSafeStatus,
+        val mask: ByteArray?,
+        val minX: Int = 0,
+        val minY: Int = 0,
+        val maxX: Int = 0,
+        val maxY: Int = 0
+    )
+
+    /**
+     * Unified Rust + Kotlin scanline flood fill with:
+     * - True morphological close (`closeGapsPx`) for micro-gap sealing
+     * - Anti-aliasing edge feathering (`aaFeather`)
+     * - Anti-infinity outer-perimeter sentinel lock (`abortOnOuterPerimeter`)
+     */
+    fun floodFillBoundedSafe(
+        refArgb: IntArray,
+        width: Int,
+        height: Int,
+        seedX: Int,
+        seedY: Int,
+        tolerance: Int,
+        expandPx: Int,
+        closeGapsPx: Int,
+        abortOnOuterPerimeter: Boolean,
+        aaFeather: Boolean = true
+    ): FloodFillSafeResult {
+        fallbackFloodFillCancelled.set(false)
+        if (width <= 0 || height <= 0 || seedX !in 0 until width || seedY !in 0 until height || refArgb.size < width * height) {
+            return FloodFillSafeResult(FloodFillSafeStatus.INVALID, null)
+        }
+        if (isNativeAvailable()) {
+            try {
+                val meta = IntArray(5)
+                val nativeMask = nativeFloodFillBoundedSafe(
+                    refArgb, width, height, seedX, seedY,
+                    tolerance, expandPx, closeGapsPx,
+                    abortOnOuterPerimeter, aaFeather, meta
+                )
+                val status = when (meta[4]) {
+                    0 -> FloodFillSafeStatus.OK
+                    1 -> FloodFillSafeStatus.UNBOUNDED_VOID
+                    2 -> FloodFillSafeStatus.CANCELLED
+                    else -> FloodFillSafeStatus.INVALID
+                }
+                if (status == FloodFillSafeStatus.UNBOUNDED_VOID) {
+                    return FloodFillSafeResult(FloodFillSafeStatus.UNBOUNDED_VOID, null)
+                }
+                if (status == FloodFillSafeStatus.CANCELLED) {
+                    return FloodFillSafeResult(FloodFillSafeStatus.CANCELLED, null)
+                }
+                if (status == FloodFillSafeStatus.OK && nativeMask != null && nativeMask.size == width * height) {
+                    return FloodFillSafeResult(FloodFillSafeStatus.OK, nativeMask, meta[0], meta[1], meta[2], meta[3])
+                }
+            } catch (_: Throwable) {}
+        }
+        return floodFillBoundedSafeKotlin(
+            refArgb = refArgb,
+            width = width,
+            height = height,
+            seedX = seedX,
+            seedY = seedY,
+            tolerance = tolerance,
+            expandPx = expandPx,
+            closeGapsPx = closeGapsPx,
+            abortOnOuterPerimeter = abortOnOuterPerimeter,
+            aaFeather = aaFeather
+        )
+    }
+
+    private fun floodFillBoundedSafeKotlin(
+        refArgb: IntArray,
+        width: Int,
+        height: Int,
+        seedX: Int,
+        seedY: Int,
+        tolerance: Int,
+        expandPx: Int,
+        closeGapsPx: Int,
+        abortOnOuterPerimeter: Boolean,
+        aaFeather: Boolean
+    ): FloodFillSafeResult {
+        val total = width * height
+        val tol = tolerance.coerceIn(0, 255)
+        val seedColor = refArgb[seedY * width + seedX]
+        val gapR = closeGapsPx.coerceIn(0, 8)
+        val barrier: ByteArray? = if (gapR > 0) {
+            val cur = ByteArray(total)
+            for (i in 0 until total) {
+                if (!channelDiffOk(refArgb[i], seedColor, tol)) cur[i] = 1
+            }
+            val tmp = ByteArray(total)
+            repeat(gapR) {
+                cur.copyInto(tmp)
+                for (y in 0 until height) {
+                    val row = y * width
+                    val y0 = (y - 1).coerceAtLeast(0)
+                    val y1 = (y + 1).coerceAtMost(height - 1)
+                    for (x in 0 until width) {
+                        if (cur[row + x].toInt() != 0) continue
+                        val x0 = (x - 1).coerceAtLeast(0)
+                        val x1 = (x + 1).coerceAtMost(width - 1)
+                        var hit = false
+                        dil@ for (yy in y0..y1) {
+                            val nrow = yy * width
+                            for (xx in x0..x1) {
+                                if (cur[nrow + xx].toInt() != 0) {
+                                    hit = true
+                                    break@dil
+                                }
+                            }
+                        }
+                        if (hit) tmp[row + x] = 1
+                    }
+                }
+                tmp.copyInto(cur)
+            }
+            repeat(gapR) {
+                cur.copyInto(tmp)
+                for (y in 0 until height) {
+                    val row = y * width
+                    val y0 = (y - 1).coerceAtLeast(0)
+                    val y1 = (y + 1).coerceAtMost(height - 1)
+                    for (x in 0 until width) {
+                        if (cur[row + x].toInt() == 0) continue
+                        val x0 = (x - 1).coerceAtLeast(0)
+                        val x1 = (x + 1).coerceAtMost(width - 1)
+                        var open = false
+                        ero@ for (yy in y0..y1) {
+                            val nrow = yy * width
+                            for (xx in x0..x1) {
+                                if (cur[nrow + xx].toInt() == 0) {
+                                    open = true
+                                    break@ero
+                                }
+                            }
+                        }
+                        if (open) tmp[row + x] = 0
+                    }
+                }
+                tmp.copyInto(cur)
+            }
+            cur[seedY * width + seedX] = 0
+            cur
+        } else null
+
+        val mask = ByteArray(total)
+        val stackX = IntArray(total.coerceAtLeast(256))
+        val stackY = IntArray(total.coerceAtLeast(256))
+        var sp = 0
+        stackX[sp] = seedX
+        stackY[sp] = seedY
+        sp++
+        var minX = width - 1
+        var minY = height - 1
+        var maxX = 0
+        var maxY = 0
+        var ops = 0
+        while (sp > 0) {
+            sp--
+            ops++
+            if ((ops and 255) == 0 && fallbackFloodFillCancelled.get()) {
+                return FloodFillSafeResult(FloodFillSafeStatus.CANCELLED, null)
+            }
+            val px = stackX[sp]
+            val py = stackY[sp]
+            val rowOff = py * width
+            if (mask[rowOff + px].toInt() != 0) continue
+            if (barrier != null && barrier[rowOff + px].toInt() != 0) continue
+            if (!channelDiffOk(refArgb[rowOff + px], seedColor, tol)) continue
+
+            var lx = px
+            while (lx > 0) {
+                val nl = lx - 1
+                if (mask[rowOff + nl].toInt() != 0) break
+                if (barrier != null && barrier[rowOff + nl].toInt() != 0) break
+                if (!channelDiffOk(refArgb[rowOff + nl], seedColor, tol)) break
+                lx = nl
+            }
+            var rx = px
+            while (rx + 1 < width) {
+                val nr = rx + 1
+                if (mask[rowOff + nr].toInt() != 0) break
+                if (barrier != null && barrier[rowOff + nr].toInt() != 0) break
+                if (!channelDiffOk(refArgb[rowOff + nr], seedColor, tol)) break
+                rx = nr
+            }
+            for (x in lx..rx) mask[rowOff + x] = 1
+            if (abortOnOuterPerimeter && (lx == 0 || rx + 1 == width || py == 0 || py + 1 == height)) {
+                return FloodFillSafeResult(FloodFillSafeStatus.UNBOUNDED_VOID, null)
+            }
+            if (lx < minX) minX = lx
+            if (rx > maxX) maxX = rx
+            if (py < minY) minY = py
+            if (py > maxY) maxY = py
+
+            for (ny in intArrayOf(py - 1, py + 1)) {
+                if (ny in 0 until height) {
+                    val nRow = ny * width
+                    var inSpan = false
+                    for (x in lx..rx) {
+                        val ok = mask[nRow + x].toInt() == 0 &&
+                            (barrier == null || barrier[nRow + x].toInt() == 0) &&
+                            channelDiffOk(refArgb[nRow + x], seedColor, tol)
+                        if (ok && !inSpan && sp < stackX.size) {
+                            stackX[sp] = x
+                            stackY[sp] = ny
+                            sp++
+                            inSpan = true
+                        } else if (!ok) {
+                            inSpan = false
+                        }
+                    }
+                }
+            }
+        }
+        if (fallbackFloodFillCancelled.get()) return FloodFillSafeResult(FloodFillSafeStatus.CANCELLED, null)
+        if (minX > maxX || minY > maxY) return FloodFillSafeResult(FloodFillSafeStatus.INVALID, null)
+
+        val exp = expandPx.coerceIn(-8, 24)
+        if (exp > 0) {
+            val orig = mask.copyOf()
+            for (y in minY..maxY) {
+                val r = y * width
+                for (x in minX..maxX) {
+                    if (orig[r + x].toInt() == 1) {
+                        val x0 = (x - exp).coerceAtLeast(0)
+                        val x1 = (x + exp).coerceAtMost(width - 1)
+                        val y0 = (y - exp).coerceAtLeast(0)
+                        val y1 = (y + exp).coerceAtMost(height - 1)
+                        for (yy in y0..y1) {
+                            val dr = yy * width
+                            for (xx in x0..x1) mask[dr + xx] = 1
+                        }
+                    }
+                }
+            }
+            minX = (minX - exp).coerceAtLeast(0)
+            minY = (minY - exp).coerceAtLeast(0)
+            maxX = (maxX + exp).coerceAtMost(width - 1)
+            maxY = (maxY + exp).coerceAtMost(height - 1)
+        } else if (exp < 0) {
+            val rad = -exp
+            val orig = mask.copyOf()
+            for (y in minY..maxY) {
+                for (x in minX..maxX) {
+                    val idx = y * width + x
+                    if (orig[idx].toInt() == 0) continue
+                    var erode = false
+                    val x0 = (x - rad).coerceAtLeast(0)
+                    val x1 = (x + rad).coerceAtMost(width - 1)
+                    val y0 = (y - rad).coerceAtLeast(0)
+                    val y1 = (y + rad).coerceAtMost(height - 1)
+                    outer@ for (yy in y0..y1) {
+                        for (xx in x0..x1) {
+                            if (orig[yy * width + xx].toInt() == 0) {
+                                erode = true
+                                break@outer
+                            }
+                        }
+                    }
+                    if (erode) mask[idx] = 0
+                }
+            }
+        }
+
+        if (aaFeather) {
+            val orig = mask.copyOf()
+            val seedAlpha = (seedColor ushr 24) and 0xFF
+            val x0 = (minX - 1).coerceAtLeast(0)
+            val x1 = (maxX + 1).coerceAtMost(width - 1)
+            val y0 = (minY - 1).coerceAtLeast(0)
+            val y1 = (maxY + 1).coerceAtMost(height - 1)
+            for (y in y0..y1) {
+                val row = y * width
+                for (x in x0..x1) {
+                    val idx = row + x
+                    if (orig[idx].toInt() != 0) continue
+                    val hasNeighbor = (x > 0 && orig[idx - 1].toInt() == 1) ||
+                        (x + 1 < width && orig[idx + 1].toInt() == 1) ||
+                        (y > 0 && orig[idx - width].toInt() == 1) ||
+                        (y + 1 < height && orig[idx + width].toInt() == 1)
+                    if (!hasNeighbor) continue
+                    val px = refArgb[idx]
+                    val pa = (px ushr 24) and 0xFF
+                    if (pa < 230 || channelDiffOk(px, seedColor, (tol + 48).coerceAtMost(240)) || (seedAlpha == 0 && pa < 240)) {
+                        mask[idx] = 1
+                        if (x < minX) minX = x
+                        if (x > maxX) maxX = x
+                        if (y < minY) minY = y
+                        if (y > maxY) maxY = y
+                    }
+                }
+            }
+        }
+
+        return FloodFillSafeResult(FloodFillSafeStatus.OK, mask, minX, minY, maxX, maxY)
+    }
+
+    fun renderPaperTextureArgbNativeOrNull(
+        outArgb: IntArray,
+        width: Int,
+        height: Int,
+        patternId: Int,
+        primaryArgb: Int,
+        secondaryArgb: Int,
+        intensity: Float
+    ): Boolean {
+        if (!isNativeAvailable() || width <= 0 || height <= 0 || outArgb.size < width * height) return false
+        return try {
+            nativeRenderPaperTextureArgb(outArgb, width, height, patternId, primaryArgb, secondaryArgb, intensity)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun deformMeshDualQuaternionNativeOrNull(
+        restXy: FloatArray,
+        bonesFlat: FloatArray,
+        weightsFlat: FloatArray?
+    ): FloatArray? {
+        if (!isNativeAvailable() || restXy.size < 2 || bonesFlat.size < 9) return null
+        return try {
+            nativeDeformMeshDualQuaternion(restXy, bonesFlat, weightsFlat)?.takeIf { it.size == restXy.size }
+        } catch (_: Throwable) {
+            null
         }
     }
 }

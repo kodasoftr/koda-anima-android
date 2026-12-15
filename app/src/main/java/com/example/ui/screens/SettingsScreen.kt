@@ -206,7 +206,7 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
             // Section 1: Appearance Mode (Mobile vs PC)
-            SectionHeader(title = "Aparência da Interface", subtitle = "Escolha o layout ideal para o seu dispositivo")
+            SectionHeader(title = strings.uiAppearanceTitle, subtitle = strings.uiAppearanceSubtitle)
 
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val isMobile = prefs.uiMode == AppUiMode.MOBILE
@@ -378,8 +378,8 @@ fun SettingsScreen(
 
             // Section 2: 10 Temas Globais do Kodanima 2D
             SectionHeader(
-                title = "Temas da Interface (10 Estilos)",
-                subtitle = "Paletas claras e escuras aplicadas globalmente em todo o estúdio"
+                title = strings.themesSectionTitle,
+                subtitle = strings.themesSectionSubtitle
             )
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -486,8 +486,8 @@ fun SettingsScreen(
 
             // Section 3: Seta / Cursor da Mesa Digitalizadora (Virtual Cursor & Custom Cursor)
             SectionHeader(
-                title = "Seta da Mesa Digitalizadora (Cursor do Aplicativo)",
-                subtitle = "Essencial para mesas que não mostram seta nativa no Android. Círculo que cresce com o tamanho do pincel."
+                title = strings.tabletCursorTitle,
+                subtitle = strings.tabletCursorSubtitle
             )
 
             Card(
@@ -639,8 +639,8 @@ fun SettingsScreen(
 
             // Section 4: Modos de Pressão da Mesa
             SectionHeader(
-                title = "Níveis de Pressão da Caneta",
-                subtitle = "Configure os níveis de sensibilidade suportados pela sua mesa digitalizadora"
+                title = strings.pressureLevelsTitle,
+                subtitle = strings.pressureLevelsSubtitle
             )
 
             Card(
@@ -743,8 +743,8 @@ fun SettingsScreen(
 
             // Section 5: Teclado, Mouse e Rejeição de Palma
             SectionHeader(
-                title = "Teclado, Mouse e Rejeição de Palma",
-                subtitle = "Compatibilidade com atalhos de hardware e prevenção de toques acidentais"
+                title = strings.keyboardMouseTitle,
+                subtitle = strings.keyboardMouseSubtitle
             )
 
             Card(
@@ -785,8 +785,8 @@ fun SettingsScreen(
 
             // Section 5b: Linha do Tempo & Ferramentas
             SectionHeader(
-                title = "Linha do Tempo e Ferramentas",
-                subtitle = "Assistente de encaixe de quadros (Snap) e comportamento da borracha"
+                title = strings.timelineToolsTitle,
+                subtitle = strings.timelineToolsSubtitle
             )
 
             Card(
@@ -814,8 +814,8 @@ fun SettingsScreen(
 
             // Section 6: Tamanho da Interface & Acessibilidade
             SectionHeader(
-                title = "Tamanho da Interface",
-                subtitle = "Diminua ou aumente os botões e painéis para ganhar mais espaço no canvas"
+                title = strings.uiScaleTitle,
+                subtitle = strings.uiScaleSubtitle
             )
 
             Card(
@@ -863,8 +863,8 @@ fun SettingsScreen(
 
             // Section 7: Desempenho e Aceleração por Hardware
             SectionHeader(
-                title = "Desempenho e Aceleração por Hardware",
-                subtitle = "Substituição do DirectX Windows para Vulkan/OpenGL ES com sistema de chunks"
+                title = strings.hardwarePerfTitle,
+                subtitle = strings.hardwarePerfSubtitle
             )
 
             Card(
@@ -1109,8 +1109,8 @@ fun SettingsScreen(
 
             // Section 7.5: Backend de Vídeo & Fallback C++ NDK
             SectionHeader(
-                title = "Backend de Renderização de Vídeo",
-                subtitle = "Escolha entre aceleração por hardware Android (padrão) ou o Módulo C++ Mídia Vídeo (fallback)"
+                title = strings.videoBackendTitle,
+                subtitle = strings.videoBackendSubtitle
             )
 
             Card(
@@ -1222,8 +1222,8 @@ fun SettingsScreen(
             // Section 7B: GPU Backend (GPU Rust vs GPU Native), x86-Only Adapter Selector & Diagnostics
             val diag = uiState.gpuDiagnostics
             SectionHeader(
-                title = "Backend Gráfico & Diagnóstico",
-                subtitle = "Seleção entre GPU Rust (fallback automático) e GPU Native, com telemetria real de driver"
+                title = strings.gpuBackendTitle,
+                subtitle = strings.gpuBackendSubtitle
             )
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -1368,8 +1368,8 @@ fun SettingsScreen(
 
             // Section 8: Armazenamento e Projetos Compactados (.koda2d)
             SectionHeader(
-                title = "Armazenamento & Compactação (.koda2d)",
-                subtitle = "Economiza espaço no celular compactando projetos ao fechar e limpando arquivos descompactados"
+                title = strings.storageCompTitle,
+                subtitle = strings.storageCompSubtitle
             )
 
             Card(
@@ -1482,8 +1482,8 @@ fun SettingsScreen(
 
             // Multiplayer LAN & Cooperative Settings
             SectionHeader(
-                title = "Rede & Multiplayer LAN (Coop)",
-                subtitle = "Conexão local Wi-Fi 2.4G/5G, Wi-Fi Direct ou Bluetooth Offline sem roteador"
+                title = strings.networkLanTitle,
+                subtitle = strings.networkLanSubtitle
             )
 
             val settingsPermLauncher = rememberLauncherForActivityResult(

@@ -9,6 +9,7 @@ pub enum CanvasToolsError {
     OutOfCanvasBounds,
     Cancelled,
     InvalidGrid,
+    UnboundedVoid,
 }
 
 pub fn request_cancel_flood_fill() {
@@ -145,6 +146,39 @@ pub fn flood_fill_bounded(
     close_gaps_px: i32,
     out_mask: &mut Vec<u8>,
 ) -> Result<(usize, usize, usize, usize), CanvasToolsError> {
+    flood_fill_bounded_ex(
+        ref_argb,
+        width,
+        height,
+        seed_x,
+        seed_y,
+        tolerance,
+        expand_px,
+        close_gaps_px,
+        false,
+        false,
+        out_mask,
+    )
+}
+
+/// Extended bounded scanline flood fill supporting:
+/// - True morphological closing (`dilate` then `erode` by `close_gaps_px`) so micro-gaps seal without thickening linework.
+/// - Anti-aliasing halo feathering (`aa_feather`): includes semi-transparent edge transition pixels adjacent to filled spans.
+/// - `abort_on_outer_perimeter`: Anti-infinity safety lock; aborts with `UnboundedVoid` if the fill touches `x==0 | x==width-1 | y==0 | y==height-1`.
+#[allow(clippy::too_many_arguments)]
+pub fn flood_fill_bounded_ex(
+    ref_argb: &[u32],
+    width: usize,
+    height: usize,
+    seed_x: i32,
+    seed_y: i32,
+    tolerance: i32,
+    expand_px: i32,
+    close_gaps_px: i32,
+    abort_on_outer_perimeter: bool,
+    aa_feather: bool,
+    out_mask: &mut Vec<u8>,
+) -> Result<(usize, usize, usize, usize), CanvasToolsError> {
     if width == 0 || height == 0 {
         return Err(CanvasToolsError::InvalidDimensions);
     }
@@ -164,29 +198,77 @@ pub fn flood_fill_bounded(
     let tol = tolerance.clamp(0, 255);
     let seed_color = ref_argb.get(sy * width + sx).copied().unwrap_or(0);
 
-    // Optional barrier closing clamped strictly to [0..width, 0..height)
+    // Optional true morphological closing (dilate then erode) clamped strictly to [0..width, 0..height)
     let gap_r = close_gaps_px.clamp(0, 8) as usize;
     let mut barrier: Vec<u8> = if gap_r > 0 {
-        let mut b = vec![0u8; total];
+        let mut cur = vec![0u8; total];
         for (i, &px) in ref_argb.iter().take(total).enumerate() {
             if !channel_diff_ok(px, seed_color, tol) {
-                let cx = i % width;
-                let cy = i / width;
-                let y0 = cy.saturating_sub(gap_r);
-                let y1 = (cy + gap_r).min(height - 1);
-                let x0 = cx.saturating_sub(gap_r);
-                let x1 = (cx + gap_r).min(width - 1);
-                for yy in y0..=y1 {
-                    let row = yy * width;
-                    for xx in x0..=x1 {
-                        if let Some(slot) = b.get_mut(row + xx) {
+                if let Some(slot) = cur.get_mut(i) {
+                    *slot = 1;
+                }
+            }
+        }
+        let mut tmp = vec![0u8; total];
+        for _ in 0..gap_r {
+            tmp.copy_from_slice(&cur);
+            for y in 0..height {
+                let row = y * width;
+                let y0 = y.saturating_sub(1);
+                let y1 = (y + 1).min(height - 1);
+                for x in 0..width {
+                    if cur.get(row + x).copied().unwrap_or(0) != 0 {
+                        continue;
+                    }
+                    let x0 = x.saturating_sub(1);
+                    let x1 = (x + 1).min(width - 1);
+                    let mut hit = false;
+                    'dil: for yy in y0..=y1 {
+                        let nrow = yy * width;
+                        for xx in x0..=x1 {
+                            if cur.get(nrow + xx).copied().unwrap_or(0) != 0 {
+                                hit = true;
+                                break 'dil;
+                            }
+                        }
+                    }
+                    if hit {
+                        if let Some(slot) = tmp.get_mut(row + x) {
                             *slot = 1;
                         }
                     }
                 }
             }
+            cur.copy_from_slice(&tmp);
         }
-        b
+        for _ in 0..gap_r {
+            tmp.copy_from_slice(&cur);
+            for y in 0..height {
+                let row = y * width;
+                for x in 0..width {
+                    if cur.get(row + x).copied().unwrap_or(0) == 0 {
+                        continue;
+                    }
+                    let mut open = false;
+                    'ero: for ny in [y.saturating_sub(1), y, (y + 1).min(height - 1)] {
+                        let nrow = ny * width;
+                        for nx in [x.saturating_sub(1), x, (x + 1).min(width - 1)] {
+                            if cur.get(nrow + nx).copied().unwrap_or(0) == 0 {
+                                open = true;
+                                break 'ero;
+                            }
+                        }
+                    }
+                    if open {
+                        if let Some(slot) = tmp.get_mut(row + x) {
+                            *slot = 0;
+                        }
+                    }
+                }
+            }
+            cur.copy_from_slice(&tmp);
+        }
+        cur
     } else {
         Vec::new()
     };
@@ -268,6 +350,10 @@ pub fn flood_fill_bounded(
 
         if let Some(slice) = out_mask.get_mut(row_off + lx..=row_off + rx) {
             slice.fill(1);
+        }
+        if abort_on_outer_perimeter && (lx == 0 || rx + 1 == width || py == 0 || py + 1 == height) {
+            out_mask.fill(0);
+            return Err(CanvasToolsError::UnboundedVoid);
         }
         min_x = min_x.min(lx);
         max_x = max_x.max(rx);
@@ -362,6 +448,44 @@ pub fn flood_fill_bounded(
                     if let Some(slot) = out_mask.get_mut(idx) {
                         *slot = 0;
                     }
+                }
+            }
+        }
+    }
+
+    // Optional anti-aliasing edge feathering: absorbs 1px semi-transparent anti-aliased fringe
+    if aa_feather && !is_flood_fill_cancelled() {
+        let orig = out_mask.clone();
+        let seed_alpha = ((seed_color >> 24) & 0xFF) as i32;
+        let x0 = min_x.saturating_sub(1);
+        let x1 = (max_x + 1).min(width - 1);
+        let y0 = min_y.saturating_sub(1);
+        let y1 = (max_y + 1).min(height - 1);
+        for y in y0..=y1 {
+            let row = y * width;
+            for x in x0..=x1 {
+                let idx = row + x;
+                if orig.get(idx).copied().unwrap_or(0) != 0 {
+                    continue;
+                }
+                let has_neighbor = (x > 0 && orig.get(idx - 1).copied().unwrap_or(0) == 1)
+                    || (x + 1 < width && orig.get(idx + 1).copied().unwrap_or(0) == 1)
+                    || (y > 0 && orig.get(idx - width).copied().unwrap_or(0) == 1)
+                    || (y + 1 < height && orig.get(idx + width).copied().unwrap_or(0) == 1);
+                if !has_neighbor {
+                    continue;
+                }
+                let px = ref_argb.get(idx).copied().unwrap_or(0);
+                let pa = ((px >> 24) & 0xFF) as i32;
+                // Only absorb translucent/AA fringe or close-tolerance border pixel (not full solid ink)
+                if pa < 230 || channel_diff_ok(px, seed_color, (tol + 48).min(240)) || (seed_alpha == 0 && pa < 240) {
+                    if let Some(slot) = out_mask.get_mut(idx) {
+                        *slot = 1;
+                    }
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
                 }
             }
         }

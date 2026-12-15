@@ -34,8 +34,10 @@ import androidx.compose.material.icons.filled.DoNotTouch
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FormatPaint
 import androidx.compose.material.icons.filled.HorizontalRule
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.Icon
@@ -44,6 +46,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +60,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.KodanimaTheme
+import com.example.model.LocalAppStrings
 import com.example.model.ToolType
 import com.example.ui.theme.NeonPink
 import com.example.ui.theme.OrangeAccent
@@ -98,14 +102,17 @@ fun ToolboxPalette(
     val activeToolSize = if (isEraser) eraserSize else brushSize
     val onActiveSizeChange = if (isEraser) onChangeEraserSize else onChangeBrushSize
 
-    // Distinct drawing tools (Lápis, Caneta Vetorial Bézier, Borracha, Balde, Varinha, Laço)
+    val strings = LocalAppStrings.current
+    // Distinct drawing tools (Lápis, Caneta Vetorial Bézier, Borracha, Balde, Varinha, Laço, Texto, Ossos/Rig)
     val mainTools = listOf(
         Pair(ToolType.PENCIL, Icons.Default.Edit),
         Pair(ToolType.BEZIER_PEN, Icons.Default.Timeline),
         Pair(ToolType.ERASER, Icons.Default.Clear),
         Pair(ToolType.BUCKET, Icons.Default.FormatPaint),
         Pair(ToolType.MAGIC_WAND, Icons.Default.AutoFixHigh),
-        Pair(ToolType.LASSO, Icons.Default.SelectAll)
+        Pair(ToolType.LASSO, Icons.Default.SelectAll),
+        Pair(ToolType.TEXT, Icons.Default.TextFields),
+        Pair(ToolType.RIG_BONES, Icons.Default.Hub)
     )
 
     BoxWithConstraints(
@@ -279,9 +286,15 @@ fun ToolboxPalette(
                         )
                         val iconTint = if (isSelected) Color(theme.bg) else textColor
 
+                        val toolContentDesc = when (tool) {
+                            ToolType.TEXT -> strings.toolTextLabel
+                            ToolType.RIG_BONES -> strings.toolRigBonesLabel
+                            else -> tool.labelPt
+                        }
                         Box(
                             modifier = Modifier
                                 .size(34.dp)
+                                .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(btnBg)
                                 .clickable { onSelectTool(tool) }
@@ -299,7 +312,7 @@ fun ToolboxPalette(
                                 )
                                 else -> Icon(
                                     imageVector = icon,
-                                    contentDescription = tool.labelPt,
+                                    contentDescription = toolContentDesc,
                                     tint = iconTint,
                                     modifier = Modifier.size(18.dp)
                                 )

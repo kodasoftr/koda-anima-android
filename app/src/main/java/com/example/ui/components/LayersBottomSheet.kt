@@ -86,6 +86,7 @@ fun LayersBottomSheet(
     onAddBucketLayer: (() -> Unit)? = null,
     onSelectBucketTargetLayer: ((String) -> Unit)? = null,
     onToggleBucketReference: ((Int) -> Unit)? = null,
+    onOpenPaperBackground: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -123,8 +124,26 @@ fun LayersBottomSheet(
                     color = MaterialTheme.colorScheme.onSurface
                 )
 
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, contentDescription = "Fechar", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (onOpenPaperBackground != null) {
+                        OutlinedButton(
+                            onClick = {
+                                onDismiss()
+                                onOpenPaperBackground()
+                            },
+                            modifier = Modifier.testTag("layers_paper_bg_button"),
+                            shape = RoundedCornerShape(10.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f))
+                        ) {
+                            Text("Papel / Fundo", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Fechar", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
 

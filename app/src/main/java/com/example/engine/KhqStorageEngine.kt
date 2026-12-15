@@ -94,6 +94,10 @@ object KhqStorageEngine {
         root.put("updatedAt", project.updatedAt)
         root.put("pageIds", JSONArray(project.pages.map { it.id }))
 
+        project.paperBackground?.let { pb ->
+            root.put("paperBackground", FileImportExportManager.canvasBackgroundToJson(pb))
+        }
+
         val fontsArr = JSONArray()
         for (f in project.embeddedFonts) {
             fontsArr.put(f.toJson())
@@ -262,6 +266,9 @@ object KhqStorageEngine {
                 speedLineCenterX = root.optDouble("speedLineCenterX", 0.5).toFloat(),
                 speedLineCenterY = root.optDouble("speedLineCenterY", 0.5).toFloat(),
                 stabilizerLevel = root.optInt("stabilizerLevel", 4).coerceIn(0, 10),
+                paperBackground = root.optJSONObject("paperBackground")?.let {
+                    FileImportExportManager.jsonToCanvasBackground(it)
+                },
                 createdAt = root.optLong("createdAt", System.currentTimeMillis()),
                 updatedAt = root.optLong("updatedAt", System.currentTimeMillis())
             )

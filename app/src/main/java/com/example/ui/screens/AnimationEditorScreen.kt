@@ -37,12 +37,14 @@ import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.FormatPaint
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Gesture
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.RotateLeft
 import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.Icon
@@ -78,9 +80,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.AppScreen
 import com.example.model.AppUiMode
+import com.example.model.BoneInterpolationCurve
 import com.example.model.BrushPreset
 import com.example.model.CameraMode
 import com.example.model.ExportDestinationMode
+import com.example.model.LocalAppStrings
 import com.example.model.MultiplayerRole
 import com.example.model.StageSelection
 import com.example.model.StageTargetType
@@ -102,6 +106,8 @@ import com.example.ui.components.FriendBrushOfferBanner
 import com.example.ui.components.InlineNumericPxInput
 import com.example.ui.components.KritaBrushStrokeWaveformPreview
 import com.example.ui.components.LayersBottomSheet
+import com.example.ui.components.MangaTextAndFontsDialog
+import com.example.ui.components.PaperBackgroundDialog
 import com.example.ui.components.PostRenderExportModal
 import com.example.ui.components.ProcreateBrushPickerSheet
 import com.example.ui.components.ProjectSettingsDialog
@@ -109,6 +115,7 @@ import com.example.ui.components.ProjectsListDialog
 import com.example.ui.components.QuickCopyPasteGestureMenu
 import com.example.ui.components.QuickPaletteFloatingWindow
 import com.example.ui.components.ReferenceImageChoiceDialog
+import com.example.ui.components.RigInspectorOverlay
 import com.example.model.SceneObject3D
 import com.example.ui.components.Studio3DOutlinerPanel
 import com.example.ui.components.Studio3DSplitNodesOverlay
@@ -151,8 +158,14 @@ fun AnimationEditorScreen(
     val textColor = Color(currentTheme.text)
     val borderCol = accentColor.copy(alpha = 0.35f)
 
+    val strings = LocalAppStrings.current
     var showProcreateBrushes by remember { mutableStateOf(false) }
     var showExtraToolsMenu by remember { mutableStateOf(false) }
+    var showPaperBgDialog by remember { mutableStateOf(false) }
+    var showAnimTextDialog by remember { mutableStateOf(false) }
+    var pendingAnimTextCenter by remember {
+        mutableStateOf(Pair(uiState.project.resolution.width * 0.5f, uiState.project.resolution.height * 0.35f))
+    }
     val mobileFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
@@ -175,6 +188,23 @@ fun AnimationEditorScreen(
         if (uri != null) {
             viewModel.importKritaBrushesFromUri(context, uri)
             Toast.makeText(context, "Importando brush do Krita...", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val animFontPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.importAnimationFont(context, uri)
+            Toast.makeText(context, "Fonte importada!", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val animFontsFolderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.setMangaFontsFolderUri(context, uri)
         }
     }
 
@@ -492,7 +522,8 @@ fun AnimationEditorScreen(
                             onToggleOnionLampMode = { viewModel.toggleOnionLampMode() },
                             onResetOnionGhostTransforms = { viewModel.resetOnionGhostTransforms() },
                             onChangeOnionPrevNext = { prevCnt, nextCnt -> viewModel.setOnionPrevNextCounts(prevCnt, nextCnt) },
-                            onToggleOnionGradualOpacity = { viewModel.setOnionGradualOpacity(!uiState.project.onionSkin.gradualOpacity) }
+                            onToggleOnionGradualOpacity = { viewModel.setOnionGradualOpacity(!uiState.project.onionSkin.gradualOpacity) },
+                            rigSetups = uiState.project.rigSetups
                         )
                     }
                 }
@@ -665,6 +696,81 @@ fun AnimationEditorScreen(
                 bucketConfig = uiState.bucketConfig,
                 onUpdateTextureMeshControlPoint = { idx, nx, ny ->
                     viewModel.updateTextureMeshControlPoint(idx, nx, ny)
+                },
+                selectedAnimBalloonId = uiState.animSelectedBalloonId,
+                selectedAnimLooseTextId = uiState.animSelectedLooseTextId,
+                onSelectAnimBalloon = { viewModel.selectAnimationBalloon(it) },
+                onSelectAnimLooseText = { viewModel.selectAnimationLooseText(it) },
+                onMoveAnimBalloon = { id, dx, dy ->
+                    val curF = uiState.project.frames.getOrNull(uiState.currentFrameIndex)
+                    val curB = curF?.balloons?.firstOrNull { it.id == id }
+                    if (curB != null) {
+                        viewModel.updateAnimationBalloon(
+                            curB.copy(
+                                centerX = curB.centerX + dx,
+                                centerY = curB.centerY + dy,
+                                tailTipX = curB.tailTipX + dx,
+                                tailTipY = curB.tailTipY + dy
+                            ),
+                            recordUndo = false
+                        )
+                    }
+                },
+                onMoveAnimLooseText = { id, dx, dy ->
+                    val curF = uiState.project.frames.getOrNull(uiState.currentFrameIndex)
+                    val curT = curF?.looseTexts?.firstOrNull { it.id == id }
+                    if (curT != null) {
+                        viewModel.updateAnimationLooseText(
+                            curT.copy(x = curT.x + dx, y = curT.y + dy),
+                            recordUndo = false
+                        )
+                    }
+                },
+                onOpenAnimTextEditor = { wx, wy ->
+                    pendingAnimTextCenter = Pair(wx, wy)
+                    showAnimTextDialog = true
+                },
+                selectedRigId = uiState.selectedRigId,
+                selectedBoneId = uiState.selectedBoneId,
+                isWeightPaintMode = uiState.isWeightPaintMode,
+                weightPaintBrushRadius = uiState.weightPaintBrushRadius,
+                weightPaintBrushValue = uiState.weightPaintBrushValue,
+                onSelectRigBone = { rId, bId ->
+                    viewModel.selectRig(rId)
+                    viewModel.selectBone(bId)
+                },
+                onPoseRigBoneDelta = { rId, bId, dOffX, dOffY, dRotDeg ->
+                    val rig = uiState.project.rigSetups.firstOrNull { it.id == rId }
+                    val bone = rig?.bones?.firstOrNull { it.id == bId }
+                    val kf = rig?.tracks?.firstOrNull { it.boneId == bId }
+                        ?.keyframes?.firstOrNull { it.tick == uiState.currentTimelineTick }
+                    viewModel.moveOrPoseBoneAtTick(
+                        rigId = rId,
+                        boneId = bId,
+                        tick = uiState.currentTimelineTick,
+                        offsetX = (kf?.offsetX ?: 0f) + dOffX,
+                        offsetY = (kf?.offsetY ?: 0f) + dOffY,
+                        rotationDeg = (kf?.rotationDeg ?: 0f) + dRotDeg,
+                        curvature = kf?.curvature ?: bone?.curvature ?: 0f,
+                        curveType = kf?.curveType ?: BoneInterpolationCurve.EASE_IN_OUT
+                    )
+                },
+                onDragRigBoneCurvature = { rId, bId, curv ->
+                    viewModel.setBoneCurvature(rId, bId, curv, uiState.currentTimelineTick)
+                },
+                onMoveRigPin = { rId, mId, pId, wx, wy ->
+                    viewModel.moveRigPin(rId, mId, pId, wx, wy)
+                },
+                onPaintRigWeight = { rId, mId, bId, wx, wy ->
+                    viewModel.paintBoneVertexWeight(
+                        rigId = rId,
+                        meshId = mId,
+                        boneId = bId,
+                        worldX = wx,
+                        worldY = wy,
+                        brushRadius = uiState.weightPaintBrushRadius,
+                        paintValue = uiState.weightPaintBrushValue
+                    )
                 },
                 theme = currentTheme
             )
@@ -1367,6 +1473,127 @@ fun AnimationEditorScreen(
                 )
             }
 
+            // Quick trigger for Animation 2D Speech Balloons / Loose SFX Text / Embedded Fonts
+            if (!uiState.isCameraTimelineOpen && uiState.selectedTool == ToolType.TEXT && !uiState.isZenModeActive) {
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 14.dp)
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(22.dp))
+                        .clickable {
+                            pendingAnimTextCenter = Pair(
+                                uiState.project.resolution.width * 0.5f,
+                                uiState.project.resolution.height * 0.35f
+                            )
+                            showAnimTextDialog = true
+                        }
+                        .border(1.2.dp, accentColor, RoundedCornerShape(22.dp))
+                        .shadow(8.dp, RoundedCornerShape(22.dp))
+                        .testTag("anim_open_text_editor_btn"),
+                    color = panelColor.copy(alpha = 0.95f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.TextFields,
+                            contentDescription = strings.toolTextLabel,
+                            tint = accentColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = if (uiState.animSelectedBalloonId != null || uiState.animSelectedLooseTextId != null) {
+                                "Editar ${strings.toolTextLabel}"
+                            } else {
+                                "+ ${strings.toolTextLabel}"
+                            },
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = textColor
+                        )
+                    }
+                }
+            }
+
+            // Floating 2D Skeletal Rigging / Bendy-Bones / Weight Paint Heatmap Inspector
+            if (!uiState.isCameraTimelineOpen && uiState.selectedTool == ToolType.RIG_BONES && !uiState.isZenModeActive) {
+                RigInspectorOverlay(
+                    rigSetups = uiState.project.rigSetups,
+                    selectedRigId = uiState.selectedRigId,
+                    selectedBoneId = uiState.selectedBoneId,
+                    currentTick = uiState.currentTimelineTick,
+                    symbols = uiState.project.symbols,
+                    selectedSymbolInstanceId = uiState.selectedSymbolInstanceId,
+                    isWeightPaintMode = uiState.isWeightPaintMode,
+                    weightBrushValue = uiState.weightPaintBrushValue,
+                    weightBrushRadius = uiState.weightPaintBrushRadius,
+                    theme = currentTheme,
+                    onSelectRig = { viewModel.selectRig(it) },
+                    onCreateAutoMesh = {
+                        viewModel.createAutoMeshForTarget(
+                            ownerSymbolInstanceId = uiState.selectedSymbolInstanceId
+                        )
+                    },
+                    onAddChildBone = { rigId, parentBone ->
+                        val hX = parentBone?.tailX ?: (uiState.project.resolution.width * 0.5f)
+                        val hY = parentBone?.tailY ?: (uiState.project.resolution.height * 0.45f)
+                        val rigCount = uiState.project.rigSetups.firstOrNull { it.id == rigId }?.bones?.size ?: 1
+                        viewModel.addRigBone(
+                            rigId = rigId,
+                            name = "Osso ${rigCount + 1}",
+                            headX = hX,
+                            headY = hY,
+                            tailX = hX + 90f,
+                            tailY = hY + 45f,
+                            parentBoneId = parentBone?.id,
+                            attachedLayerId = parentBone?.attachedLayerId,
+                            attachedSymbolInstanceId = parentBone?.attachedSymbolInstanceId
+                        )
+                    },
+                    onAddPin = { rigId, meshId ->
+                        val mesh = uiState.project.rigSetups.firstOrNull { it.id == rigId }
+                            ?.meshes?.firstOrNull { it.id == meshId }
+                        val cx = mesh?.vertices?.map { it.x }?.average()?.toFloat()
+                            ?: (uiState.project.resolution.width * 0.5f)
+                        val cy = mesh?.vertices?.map { it.y }?.average()?.toFloat()
+                            ?: (uiState.project.resolution.height * 0.5f)
+                        val offset = (mesh?.pins?.size ?: 0) * 24f
+                        viewModel.addRigPin(rigId, meshId, cx + offset, cy)
+                    },
+                    onSetCurvature = { rigId, boneId, curv ->
+                        viewModel.setBoneCurvature(rigId, boneId, curv, uiState.currentTimelineTick)
+                    },
+                    onSetInterpolationCurve = { rigId, boneId, curve ->
+                        val rig = uiState.project.rigSetups.firstOrNull { it.id == rigId }
+                        val bone = rig?.bones?.firstOrNull { it.id == boneId }
+                        val kf = rig?.tracks?.firstOrNull { it.boneId == boneId }
+                            ?.keyframes?.firstOrNull { it.tick == uiState.currentTimelineTick }
+                        viewModel.moveOrPoseBoneAtTick(
+                            rigId = rigId,
+                            boneId = boneId,
+                            tick = uiState.currentTimelineTick,
+                            offsetX = kf?.offsetX ?: 0f,
+                            offsetY = kf?.offsetY ?: 0f,
+                            rotationDeg = kf?.rotationDeg ?: 0f,
+                            curvature = kf?.curvature ?: bone?.curvature ?: 0f,
+                            curveType = curve
+                        )
+                    },
+                    onToggleWeightPaint = { viewModel.setWeightPaintMode(it) },
+                    onChangeWeightBrush = { v, r -> viewModel.setWeightPaintBrush(v, r) },
+                    onResetWeights = { rigId, meshId -> viewModel.resetBoneWeightsToAuto(rigId, meshId) },
+                    onSwapBoneSymbol = { rigId, boneId, symId ->
+                        viewModel.swapBoneSymbolAtFrame(rigId, boneId, uiState.currentTimelineTick, symId)
+                    },
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 10.dp)
+                )
+            }
+
             // Janela Flutuante de Palheta Rápida (Já Escolhida, Arrastável e com Cadeado)
             if (uiState.isQuickPaletteOpen && !uiState.isZenModeActive) {
                 QuickPaletteFloatingWindow(
@@ -1702,6 +1929,10 @@ fun AnimationEditorScreen(
                 onAddBucketLayer = { viewModel.addBucketLayer(insertBelowActive = true) },
                 onSelectBucketTargetLayer = { viewModel.setActiveBucketTargetLayer(it) },
                 onToggleBucketReference = { viewModel.toggleTimelineLayerBucketReference(it) },
+                onOpenPaperBackground = {
+                    viewModel.closeDialog()
+                    showPaperBgDialog = true
+                },
                 onDismiss = { viewModel.closeDialog() }
             )
         }
@@ -1900,6 +2131,58 @@ fun AnimationEditorScreen(
                 viewModel.shareExportedFile(context, exportSuccess.filePath, exportSuccess.mimeType)
             },
             onClose = { viewModel.dismissExportState() }
+        )
+    }
+
+    if (showPaperBgDialog) {
+        PaperBackgroundDialog(
+            initialBackground = uiState.project.canvasBackground,
+            onApply = { updatedBg -> viewModel.updateCanvasBackground(updatedBg) },
+            onPickImageUri = { uri -> viewModel.importPickedBackgroundImage(context, uri, isManga = false) },
+            onDismiss = { showPaperBgDialog = false }
+        )
+    }
+
+    if (showAnimTextDialog) {
+        val activeFrame = uiState.project.frames.getOrNull(uiState.currentFrameIndex)
+        val editingBalloon = activeFrame?.balloons?.firstOrNull { it.id == uiState.animSelectedBalloonId }
+        val editingLoose = activeFrame?.looseTexts?.firstOrNull { it.id == uiState.animSelectedLooseTextId }
+        MangaTextAndFontsDialog(
+            initialBalloon = editingBalloon,
+            initialLooseText = editingLoose,
+            defaultCenterX = pendingAnimTextCenter.first,
+            defaultCenterY = pendingAnimTextCenter.second,
+            availableFonts = uiState.mangaAvailableLocalFonts,
+            embeddedFonts = uiState.project.embeddedFonts,
+            fontsFolderUri = uiState.mangaFontsFolderUri,
+            theme = currentTheme,
+            onPickFontFile = { animFontPickerLauncher.launch(arrayOf("*/*")) },
+            onPickFontsFolder = { animFontsFolderPicker.launch(null) },
+            onResetDefaultFontsFolder = { viewModel.setMangaFontsFolderUri(context, null) },
+            onSaveBalloon = { balloon ->
+                if (editingBalloon != null) {
+                    viewModel.updateAnimationBalloon(balloon)
+                } else {
+                    viewModel.addAnimationBalloon(balloon)
+                }
+                showAnimTextDialog = false
+            },
+            onSaveLooseText = { loose ->
+                if (editingLoose != null) {
+                    viewModel.updateAnimationLooseText(loose)
+                } else {
+                    viewModel.addAnimationLooseText(loose)
+                }
+                showAnimTextDialog = false
+            },
+            onDeleteExisting = if (editingBalloon != null || editingLoose != null) {
+                {
+                    editingBalloon?.let { viewModel.deleteAnimationBalloon(it.id) }
+                    editingLoose?.let { viewModel.deleteAnimationLooseText(it.id) }
+                    showAnimTextDialog = false
+                }
+            } else null,
+            onDismiss = { showAnimTextDialog = false }
         )
     }
 }

@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.core.content.FileProvider
 import com.example.model.AnimationProject
+import com.example.model.BackgroundImageFitMode
 import com.example.model.Camera3DKeyframe
 import com.example.model.Camera3DSettings
 import com.example.model.CameraEasingCurve
@@ -18,9 +19,13 @@ import com.example.model.DrawingStroke
 import com.example.model.Frame
 import com.example.model.Layer
 import com.example.model.LayerBlendEffect
+import com.example.model.MangaFontAsset
+import com.example.model.MangaLooseText
 import com.example.model.OnionSkinSettings
 import com.example.model.ProjectResolution
+import com.example.model.RigSetup
 import com.example.model.SkyBackdropMode
+import com.example.model.SpeechBalloon
 import com.example.model.StrokePoint
 import com.example.model.ToolType
 import org.json.JSONArray
@@ -103,31 +108,7 @@ object FileImportExportManager {
         // 3D Camera & Post Effects
         root.put("camera3D", camera3DToJson(project.camera3D, includeTextures = true))
 
-        val bg = project.canvasBackground
-        root.put("canvasBackground", JSONObject().apply {
-            put("style", bg.style.name)
-            put("primaryColor", bg.primaryColor)
-            put("secondaryColor", bg.secondaryColor)
-            put("gradientAngleDeg", bg.gradientAngleDeg.toDouble())
-            put("texturePattern", bg.texturePattern.name)
-            put("textureIntensity", bg.textureIntensity.toDouble())
-            put("skyMode", bg.skyMode.name)
-            put("skyTopColor", bg.skyTopColor)
-            put("skyBottomColor", bg.skyBottomColor)
-            put("skyLightColor", bg.skyLightColor)
-            put("skyDarkColor", bg.skyDarkColor)
-            put("skyGradientAngleDeg", bg.skyGradientAngleDeg.toDouble())
-            put("show3DInCanvas", bg.show3DInCanvas)
-            put("canvas3DRenderMode", bg.canvas3DRenderMode.name)
-            val stopsArr = JSONArray()
-            bg.skyGradientStops.forEach { st ->
-                stopsArr.put(JSONObject().apply {
-                    put("position", st.position.toDouble())
-                    put("color", st.color)
-                })
-            }
-            put("skyGradientStops", stopsArr)
-        })
+        root.put("canvasBackground", canvasBackgroundToJson(project.canvasBackground))
 
         // Frames
         val framesArray = JSONArray()
@@ -147,6 +128,16 @@ object FileImportExportManager {
                     localLayersArray.put(layerToJson(localLayer))
                 }
                 frameObj.put("localLayers", localLayersArray)
+            }
+            if (frame.balloons.isNotEmpty()) {
+                val bArr = JSONArray()
+                for (b in frame.balloons) bArr.put(b.toJson())
+                frameObj.put("balloons", bArr)
+            }
+            if (frame.looseTexts.isNotEmpty()) {
+                val ltArr = JSONArray()
+                for (lt in frame.looseTexts) ltArr.put(lt.toJson())
+                frameObj.put("looseTexts", ltArr)
             }
             framesArray.put(frameObj)
         }
@@ -189,6 +180,16 @@ object FileImportExportManager {
                 instArr.put(symbolInstanceToJson(inst))
             }
             root.put("symbolInstances", instArr)
+        }
+        if (project.embeddedFonts.isNotEmpty()) {
+            val fontsArr = JSONArray()
+            for (f in project.embeddedFonts) fontsArr.put(f.toJson())
+            root.put("embeddedFonts", fontsArr)
+        }
+        if (project.rigSetups.isNotEmpty()) {
+            val rigsArr = JSONArray()
+            for (r in project.rigSetups) rigsArr.put(r.toJson())
+            root.put("rigSetups", rigsArr)
         }
         if (project.exportDirectoryUri.isNotBlank()) {
             root.put("exportDirectoryUri", project.exportDirectoryUri)
@@ -264,12 +265,26 @@ object FileImportExportManager {
                         localLayersList.add(jsonToLayer(lObj, lIdx, defaultNamePrefix = "Subcamada"))
                     }
                 }
+                val balloonsList = ArrayList<SpeechBalloon>()
+                fObj.optJSONArray("balloons")?.let { bArr ->
+                    for (bi in 0 until bArr.length()) {
+                        bArr.optJSONObject(bi)?.let { balloonsList.add(SpeechBalloon.fromJson(it)) }
+                    }
+                }
+                val looseTextsList = ArrayList<MangaLooseText>()
+                fObj.optJSONArray("looseTexts")?.let { ltArr ->
+                    for (li in 0 until ltArr.length()) {
+                        ltArr.optJSONObject(li)?.let { looseTextsList.add(MangaLooseText.fromJson(it)) }
+                    }
+                }
                 framesList.add(
                     Frame(
                         id = fId,
                         layers = if (layersList.isEmpty()) listOf(Layer()) else layersList,
                         holdFrames = hold,
-                        localLayers = localLayersList
+                        localLayers = localLayersList,
+                        balloons = balloonsList,
+                        looseTexts = looseTextsList
                     )
                 )
             }
@@ -324,52 +339,7 @@ object FileImportExportManager {
         }
 
         val bgObj = root.optJSONObject("canvasBackground")
-        val canvasBackground = if (bgObj != null) {
-            val bgStyle = try {
-                CanvasBackgroundStyle.valueOf(bgObj.optString("style", CanvasBackgroundStyle.SOLIDO.name))
-            } catch (_: Exception) { CanvasBackgroundStyle.SOLIDO }
-            val texPat = try {
-                CanvasTexturePattern.valueOf(bgObj.optString("texturePattern", CanvasTexturePattern.NENHUMA.name))
-            } catch (_: Exception) { CanvasTexturePattern.NENHUMA }
-            val skyMode = try {
-                SkyBackdropMode.valueOf(bgObj.optString("skyMode", SkyBackdropMode.GRADE_ESPACIAL.name))
-            } catch (_: Exception) { SkyBackdropMode.GRADE_ESPACIAL }
-            val parsedStops = mutableListOf<com.example.model.GradientColorStop>()
-            val stArr = bgObj.optJSONArray("skyGradientStops")
-            if (stArr != null) {
-                for (si in 0 until stArr.length()) {
-                    val so = stArr.optJSONObject(si) ?: continue
-                    parsedStops.add(
-                        com.example.model.GradientColorStop(
-                            position = so.optDouble("position", 0.5).toFloat().coerceIn(0f, 1f),
-                            color = so.optLong("color", 0xFF3A528CL)
-                        )
-                    )
-                }
-            }
-            val render3DMode = try {
-                com.example.model.Canvas3DBackgroundRenderMode.valueOf(
-                    bgObj.optString("canvas3DRenderMode", com.example.model.Canvas3DBackgroundRenderMode.STATIC_2D_CACHE.name)
-                )
-            } catch (_: Exception) { com.example.model.Canvas3DBackgroundRenderMode.STATIC_2D_CACHE }
-            CanvasBackgroundSettings(
-                style = bgStyle,
-                primaryColor = bgObj.optLong("primaryColor", 0xFFFFFFFFL),
-                secondaryColor = bgObj.optLong("secondaryColor", 0xFFE3ECFFL),
-                gradientAngleDeg = bgObj.optDouble("gradientAngleDeg", 90.0).toFloat(),
-                texturePattern = texPat,
-                textureIntensity = bgObj.optDouble("textureIntensity", 0.28).toFloat().coerceIn(0.05f, 1.0f),
-                skyMode = skyMode,
-                skyTopColor = bgObj.optLong("skyTopColor", 0xFF151926L),
-                skyBottomColor = bgObj.optLong("skyBottomColor", 0xFF28314AL),
-                skyLightColor = bgObj.optLong("skyLightColor", 0xFF3E4E75L),
-                skyDarkColor = bgObj.optLong("skyDarkColor", 0xFF0E1320L),
-                skyGradientStops = parsedStops,
-                skyGradientAngleDeg = bgObj.optDouble("skyGradientAngleDeg", 90.0).toFloat(),
-                show3DInCanvas = bgObj.optBoolean("show3DInCanvas", false),
-                canvas3DRenderMode = render3DMode
-            )
-        } else CanvasBackgroundSettings()
+        val canvasBackground = if (bgObj != null) jsonToCanvasBackground(bgObj) else CanvasBackgroundSettings()
 
         val symbolsParsed = mutableListOf<com.example.model.TimelineSymbolDefinition>()
         val symArr = root.optJSONArray("symbols")
@@ -385,6 +355,18 @@ object FileImportExportManager {
             for (i in 0 until instArr.length()) {
                 val io = instArr.optJSONObject(i) ?: continue
                 symbolInstancesParsed.add(jsonToSymbolInstance(io))
+            }
+        }
+        val embeddedFontsParsed = mutableListOf<MangaFontAsset>()
+        root.optJSONArray("embeddedFonts")?.let { fArr ->
+            for (i in 0 until fArr.length()) {
+                fArr.optJSONObject(i)?.let { embeddedFontsParsed.add(MangaFontAsset.fromJson(it)) }
+            }
+        }
+        val rigSetupsParsed = mutableListOf<RigSetup>()
+        root.optJSONArray("rigSetups")?.let { rArr ->
+            for (i in 0 until rArr.length()) {
+                rArr.optJSONObject(i)?.let { rigSetupsParsed.add(RigSetup.fromJson(it)) }
             }
         }
 
@@ -425,10 +407,97 @@ object FileImportExportManager {
             lastActiveFrameIndex = savedActiveFrame,
             symbols = symbolsParsed,
             symbolInstances = symbolInstancesParsed,
+            embeddedFonts = embeddedFontsParsed,
+            rigSetups = rigSetupsParsed,
             exportDirectoryUri = exportDirectoryUriParsed,
             renderEnhancement = renderEnhancementParsed,
             createdAt = createdAt,
             updatedAt = updatedAt
+        )
+    }
+
+    fun canvasBackgroundToJson(bg: CanvasBackgroundSettings): JSONObject {
+        return JSONObject().apply {
+            put("style", bg.style.name)
+            put("primaryColor", bg.primaryColor)
+            put("secondaryColor", bg.secondaryColor)
+            put("gradientAngleDeg", bg.gradientAngleDeg.toDouble())
+            put("texturePattern", bg.texturePattern.name)
+            put("textureIntensity", bg.textureIntensity.toDouble())
+            put("backgroundImageUri", bg.backgroundImageUri)
+            put("backgroundImageFitMode", bg.backgroundImageFitMode.name)
+            put("backgroundImageOpacity", bg.backgroundImageOpacity.toDouble())
+            put("showTransparencyCheckerboard", bg.showTransparencyCheckerboard)
+            put("skyMode", bg.skyMode.name)
+            put("skyTopColor", bg.skyTopColor)
+            put("skyBottomColor", bg.skyBottomColor)
+            put("skyLightColor", bg.skyLightColor)
+            put("skyDarkColor", bg.skyDarkColor)
+            put("skyGradientAngleDeg", bg.skyGradientAngleDeg.toDouble())
+            put("show3DInCanvas", bg.show3DInCanvas)
+            put("canvas3DRenderMode", bg.canvas3DRenderMode.name)
+            val stopsArr = JSONArray()
+            bg.skyGradientStops.forEach { st ->
+                stopsArr.put(JSONObject().apply {
+                    put("position", st.position.toDouble())
+                    put("color", st.color)
+                })
+            }
+            put("skyGradientStops", stopsArr)
+        }
+    }
+
+    fun jsonToCanvasBackground(bgObj: JSONObject): CanvasBackgroundSettings {
+        val bgStyle = try {
+            CanvasBackgroundStyle.valueOf(bgObj.optString("style", CanvasBackgroundStyle.SOLIDO.name))
+        } catch (_: Exception) { CanvasBackgroundStyle.SOLIDO }
+        val texPat = try {
+            CanvasTexturePattern.valueOf(bgObj.optString("texturePattern", CanvasTexturePattern.NENHUMA.name))
+        } catch (_: Exception) { CanvasTexturePattern.NENHUMA }
+        val fitMode = try {
+            BackgroundImageFitMode.valueOf(bgObj.optString("backgroundImageFitMode", BackgroundImageFitMode.COVER.name))
+        } catch (_: Exception) { BackgroundImageFitMode.COVER }
+        val skyMode = try {
+            SkyBackdropMode.valueOf(bgObj.optString("skyMode", SkyBackdropMode.GRADE_ESPACIAL.name))
+        } catch (_: Exception) { SkyBackdropMode.GRADE_ESPACIAL }
+        val parsedStops = mutableListOf<com.example.model.GradientColorStop>()
+        val stArr = bgObj.optJSONArray("skyGradientStops")
+        if (stArr != null) {
+            for (si in 0 until stArr.length()) {
+                val so = stArr.optJSONObject(si) ?: continue
+                parsedStops.add(
+                    com.example.model.GradientColorStop(
+                        position = so.optDouble("position", 0.5).toFloat().coerceIn(0f, 1f),
+                        color = so.optLong("color", 0xFF3A528CL)
+                    )
+                )
+            }
+        }
+        val render3DMode = try {
+            com.example.model.Canvas3DBackgroundRenderMode.valueOf(
+                bgObj.optString("canvas3DRenderMode", com.example.model.Canvas3DBackgroundRenderMode.STATIC_2D_CACHE.name)
+            )
+        } catch (_: Exception) { com.example.model.Canvas3DBackgroundRenderMode.STATIC_2D_CACHE }
+        return CanvasBackgroundSettings(
+            style = bgStyle,
+            primaryColor = bgObj.optLong("primaryColor", 0xFFFFFFFFL),
+            secondaryColor = bgObj.optLong("secondaryColor", 0xFFE3ECFFL),
+            gradientAngleDeg = bgObj.optDouble("gradientAngleDeg", 90.0).toFloat(),
+            texturePattern = texPat,
+            textureIntensity = bgObj.optDouble("textureIntensity", 0.28).toFloat().coerceIn(0.05f, 1.0f),
+            backgroundImageUri = bgObj.optString("backgroundImageUri", ""),
+            backgroundImageFitMode = fitMode,
+            backgroundImageOpacity = bgObj.optDouble("backgroundImageOpacity", 1.0).toFloat().coerceIn(0.05f, 1.0f),
+            showTransparencyCheckerboard = bgObj.optBoolean("showTransparencyCheckerboard", true),
+            skyMode = skyMode,
+            skyTopColor = bgObj.optLong("skyTopColor", 0xFF151926L),
+            skyBottomColor = bgObj.optLong("skyBottomColor", 0xFF28314AL),
+            skyLightColor = bgObj.optLong("skyLightColor", 0xFF3E4E75L),
+            skyDarkColor = bgObj.optLong("skyDarkColor", 0xFF0E1320L),
+            skyGradientStops = parsedStops,
+            skyGradientAngleDeg = bgObj.optDouble("skyGradientAngleDeg", 90.0).toFloat(),
+            show3DInCanvas = bgObj.optBoolean("show3DInCanvas", false),
+            canvas3DRenderMode = render3DMode
         )
     }
 
@@ -1013,6 +1082,16 @@ object FileImportExportManager {
                         for (ll in f.localLayers) lla.put(layerToJson(ll))
                         put("localLayers", lla)
                     }
+                    if (f.balloons.isNotEmpty()) {
+                        val ba = JSONArray()
+                        for (b in f.balloons) ba.put(b.toJson())
+                        put("balloons", ba)
+                    }
+                    if (f.looseTexts.isNotEmpty()) {
+                        val lta = JSONArray()
+                        for (lt in f.looseTexts) lta.put(lt.toJson())
+                        put("looseTexts", lta)
+                    }
                 }
                 fArr.put(fo)
             }
@@ -1057,12 +1136,26 @@ object FileImportExportManager {
                         llArr.optJSONObject(li)?.let { localList.add(jsonToLayer(it, li, defaultNamePrefix = "Subcamada")) }
                     }
                 }
+                val bList = ArrayList<SpeechBalloon>()
+                fo.optJSONArray("balloons")?.let { bArr ->
+                    for (bi in 0 until bArr.length()) {
+                        bArr.optJSONObject(bi)?.let { bList.add(SpeechBalloon.fromJson(it)) }
+                    }
+                }
+                val ltList = ArrayList<MangaLooseText>()
+                fo.optJSONArray("looseTexts")?.let { ltArr ->
+                    for (li in 0 until ltArr.length()) {
+                        ltArr.optJSONObject(li)?.let { ltList.add(MangaLooseText.fromJson(it)) }
+                    }
+                }
                 fList.add(
                     Frame(
                         id = fo.optString("id", java.util.UUID.randomUUID().toString()),
                         layers = if (layersList.isEmpty()) listOf(Layer()) else layersList,
                         holdFrames = fo.optInt("holdFrames", 1).coerceAtLeast(1),
-                        localLayers = localList
+                        localLayers = localList,
+                        balloons = bList,
+                        looseTexts = ltList
                     )
                 )
             }

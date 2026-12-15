@@ -19,8 +19,10 @@ pub mod manga_engine;
 pub mod mesh_parser;
 pub mod module3_symbols;
 pub mod module_orchestrator;
+pub mod paper_textures;
 pub mod power_perf;
 pub mod render_engine;
+pub mod rig_skinning;
 pub mod simd_blend;
 pub mod studio3d_paint;
 pub mod texture_decoder;
@@ -1198,3 +1200,189 @@ pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeMangaApply
         JNI_TRUE
     })
 }
+
+/// Safe bounded scanline flood fill with anti-infinity perimeter lock & anti-aliasing feathering.
+/// `out_meta` must have length >= 5: `[min_x, min_y, max_x, max_y, status_code]` where status:
+/// `0 = OK`, `1 = UNBOUNDED_VOID`, `2 = CANCELLED`, `3 = INVALID`.
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeFloodFillBoundedSafe<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    ref_argb: JIntArray<'local>,
+    width: jint,
+    height: jint,
+    seed_x: jint,
+    seed_y: jint,
+    tolerance: jint,
+    expand_px: jint,
+    close_gaps_px: jint,
+    abort_on_outer_perimeter: jboolean,
+    aa_feather: jboolean,
+    out_meta: JIntArray<'local>,
+) -> JByteArray<'local> {
+    jni_catch(JByteArray::default(), || {
+        let write_meta = |min_x: i32, min_y: i32, max_x: i32, max_y: i32, status: i32| {
+            if !out_meta.is_null() {
+                let vals = [min_x as jint, min_y as jint, max_x as jint, max_y as jint, status as jint];
+                let _ = env.set_int_array_region(&out_meta, 0, &vals);
+            }
+        };
+        let w = width.max(0) as usize;
+        let h = height.max(0) as usize;
+        let Some(total) = w.checked_mul(h) else {
+            write_meta(0, 0, 0, 0, 3);
+            return JByteArray::default();
+        };
+        if total == 0 {
+            write_meta(0, 0, 0, 0, 3);
+            return JByteArray::default();
+        }
+        let mut src = vec![0i32; total];
+        if env.get_int_array_region(&ref_argb, 0, &mut src).is_err() {
+            write_meta(0, 0, 0, 0, 3);
+            return JByteArray::default();
+        }
+        let src_u32: Vec<u32> = src.into_iter().map(|v| v as u32).collect();
+        let mut mask = Vec::new();
+        match canvas_tools::flood_fill_bounded_ex(
+            &src_u32,
+            w,
+            h,
+            seed_x,
+            seed_y,
+            tolerance,
+            expand_px,
+            close_gaps_px,
+            abort_on_outer_perimeter == JNI_TRUE,
+            aa_feather == JNI_TRUE,
+            &mut mask,
+        ) {
+            Ok((min_x, min_y, max_x, max_y)) => {
+                write_meta(min_x as i32, min_y as i32, max_x as i32, max_y as i32, 0);
+                env.byte_array_from_slice(&mask).unwrap_or_default()
+            }
+            Err(canvas_tools::CanvasToolsError::UnboundedVoid) => {
+                write_meta(0, 0, 0, 0, 1);
+                JByteArray::default()
+            }
+            Err(canvas_tools::CanvasToolsError::Cancelled) => {
+                write_meta(0, 0, 0, 0, 2);
+                JByteArray::default()
+            }
+            Err(_) => {
+                write_meta(0, 0, 0, 0, 3);
+                JByteArray::default()
+            }
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeRenderPaperTextureArgb<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    out_argb: JIntArray<'local>,
+    width: jint,
+    height: jint,
+    pattern_id: jint,
+    primary_argb: jint,
+    secondary_argb: jint,
+    intensity: jfloat,
+) -> jboolean {
+    jni_catch(JNI_FALSE, || {
+        let w = width.max(0) as usize;
+        let h = height.max(0) as usize;
+        let Some(total) = w.checked_mul(h) else {
+            return JNI_FALSE;
+        };
+        if total == 0 || out_argb.is_null() {
+            return JNI_FALSE;
+        }
+        let mut buf = vec![0u32; total];
+        let kind = paper_textures::PaperPatternKind::from_id(pattern_id);
+        let ok = paper_textures::render_paper_texture_argb(
+            &mut buf,
+            w,
+            h,
+            kind,
+            primary_argb as u32,
+            secondary_argb as u32,
+            intensity,
+        );
+        if !ok {
+            return JNI_FALSE;
+        }
+        let out_i32: Vec<jint> = buf.into_iter().map(|v| v as jint).collect();
+        if env.set_int_array_region(&out_argb, 0, &out_i32).is_err() {
+            return JNI_FALSE;
+        }
+        JNI_TRUE
+    })
+}
+
+/// Evaluates Bendy-Bone + Dual Quaternion Skinning on flattened `[x0, y0, ...]` mesh vertices.
+/// `bones_flat`: 9 floats per bone `[rest_hx, rest_hy, rest_tx, rest_ty, pose_hx, pose_hy, pose_tx, pose_ty, curvature]`.
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeDeformMeshDualQuaternion<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    rest_xy: JFloatArray<'local>,
+    bones_flat: JFloatArray<'local>,
+    weights_flat: JFloatArray<'local>,
+) -> JFloatArray<'local> {
+    jni_catch(JFloatArray::default(), || {
+        let v_len = env.get_array_length(&rest_xy).unwrap_or(0).max(0) as usize;
+        if v_len < 2 {
+            return JFloatArray::default();
+        }
+        let mut v_buf = vec![0.0f32; v_len];
+        if env.get_float_array_region(&rest_xy, 0, &mut v_buf).is_err() {
+            return JFloatArray::default();
+        }
+
+        let b_len = env.get_array_length(&bones_flat).unwrap_or(0).max(0) as usize;
+        let mut b_buf = vec![0.0f32; b_len];
+        if b_len > 0 && env.get_float_array_region(&bones_flat, 0, &mut b_buf).is_err() {
+            return JFloatArray::default();
+        }
+        let bones: Vec<rig_skinning::RigBonePose> = b_buf
+            .chunks_exact(9)
+            .map(|c| rig_skinning::RigBonePose {
+                rest_hx: c[0],
+                rest_hy: c[1],
+                rest_tx: c[2],
+                rest_ty: c[3],
+                pose_hx: c[4],
+                pose_hy: c[5],
+                pose_tx: c[6],
+                pose_ty: c[7],
+                curvature: c[8],
+            })
+            .collect();
+
+        let w_buf: Vec<f32> = if !weights_flat.is_null() {
+            let wl = env.get_array_length(&weights_flat).unwrap_or(0).max(0) as usize;
+            let mut tmp = vec![0.0f32; wl];
+            if wl > 0 && env.get_float_array_region(&weights_flat, 0, &mut tmp).is_ok() {
+                tmp
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+
+        let mut out_xy = Vec::new();
+        if !rig_skinning::deform_mesh_dual_quaternion(&v_buf, &bones, &w_buf, &mut out_xy) {
+            return JFloatArray::default();
+        }
+        let Ok(out) = env.new_float_array(out_xy.len() as i32) else {
+            return JFloatArray::default();
+        };
+        if env.set_float_array_region(&out, 0, &out_xy).is_err() {
+            return JFloatArray::default();
+        }
+        out
+    })
+}
+

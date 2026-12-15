@@ -183,9 +183,21 @@ import com.example.model.SpeechBalloon
 import com.example.model.Toggleable
 import com.example.model.VectorPanelFrame
 import com.example.model.VideoBackend
+import com.example.engine.PaperTextureEngine
+import com.example.engine.RigSkinningEngine
+import com.example.model.BoneInterpolationCurve
+import com.example.model.BoneKeyframe
+import com.example.model.BoneTrack
+import com.example.model.RigBone
+import com.example.model.RigMesh
+import com.example.model.RigPin
+import com.example.model.RigSetup
 import java.util.Base64
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -364,6 +376,17 @@ data class EditorUiState(
     val mangaCanRedo: Boolean = false,
     val mangaActiveMaskedPanelId: String? = null,
     val mangaSelectedPanelId: String? = null,
+    val mangaLassoPoints: List<StrokePoint> = emptyList(),
+    val mangaSelectedStrokeIds: Set<String> = emptySet(),
+    val mangaSelectedBalloonId: String? = null,
+    val mangaSelectedLooseTextId: String? = null,
+    val animSelectedBalloonId: String? = null,
+    val animSelectedLooseTextId: String? = null,
+    val selectedRigId: String? = null,
+    val selectedBoneId: String? = null,
+    val isWeightPaintMode: Boolean = false,
+    val weightPaintBrushValue: Float = 1.0f,
+    val weightPaintBrushRadius: Float = 64f,
     val mangaAvailableLocalFonts: List<MangaFontAsset> = emptyList(),
     val mangaFontsFolderUri: String? = null,
     val mangaExportFolderUri: String? = null,
@@ -1720,6 +1743,7 @@ class KodanimaViewModel : ViewModel() {
 
     fun setAppLanguage(langCode: String) {
         val resolved = NativeRustBridge.resolveLocale(langCode)
+        runCatching { Locale.setDefault(Locale.forLanguageTag(resolved)) }
         updatePreferences { it.copy(appLanguage = resolved) }
     }
 
@@ -2245,7 +2269,13 @@ class KodanimaViewModel : ViewModel() {
         }
     }
 
-    fun createAndOpenNewProject(context: Context, name: String, resolution: ProjectResolution, fps: Int) {
+    fun createAndOpenNewProject(
+        context: Context,
+        name: String,
+        resolution: ProjectResolution,
+        fps: Int,
+        canvasBackground: CanvasBackgroundSettings = CanvasBackgroundSettings()
+    ) {
         pausePlayback()
         perFrameUndoOps.clear()
         perFrameRedoOps.clear()
@@ -2254,6 +2284,7 @@ class KodanimaViewModel : ViewModel() {
         camera3DRedoStack.clear()
         val uniqueName = ensureUniqueProjectName(name)
         val newProj = SampleProjects.createEmptyProject(uniqueName, resolution, fps)
+            .copy(canvasBackground = canvasBackground)
         ProjectCompressionManager.saveWorkingProject(context, newProj)
         ProjectStorageManager.saveProject(context, newProj)
         refreshSavedProjects(context)
@@ -3532,10 +3563,8 @@ class KodanimaViewModel : ViewModel() {
         val currFrame = rawCurrFrame.copy(layers = composedRefFrame.layers)
         val projW = proj.resolution.width.coerceAtLeast(1)
         val projH = proj.resolution.height.coerceAtLeast(1)
-        // Module 5 fix: strictly clamp Bucket flood fill within canvas bounds and ignore off-canvas seeds
-        if (x < 0f || x >= projW.toFloat() || y < 0f || y >= projH.toFloat()) {
-            return
-        }
+
+        // Compute working bounds = union of [0..projW, 0..projH] + active/reference strokes AABB + 64px safety margin
         val fillColor = state.currentColor
         val cfg = state.bucketConfig
         val fillOpacity = (state.brushOpacity * cfg.fillOpacity).coerceIn(0.05f, 1.0f)
@@ -3544,15 +3573,51 @@ class KodanimaViewModel : ViewModel() {
             SelectionGeometryHelper.transformSelectionPolygon(activeSel)
         } else null
 
+        val allFrameLayers = currFrame.layers + currFrame.localLayers
         val refLayerIds: Set<String>? = if (cfg.referenceMode == BucketReferenceMode.SELECTED_LAYERS) {
-            val allLayers = currFrame.layers + currFrame.localLayers
-            val chosen = allLayers.filter {
+            val chosen = allFrameLayers.filter {
                 it.isVisible && (it.isBucketReference || it.id in cfg.selectedReferenceLayerIds)
             }.map { it.id }.toSet()
             if (chosen.isNotEmpty()) chosen else null
         } else {
             null
         }
+
+        var bMinX = 0f
+        var bMinY = 0f
+        var bMaxX = projW.toFloat()
+        var bMaxY = projH.toFloat()
+        var hasStrokeOutside = false
+        for (layer in allFrameLayers) {
+            if (!layer.isVisible) continue
+            if (refLayerIds != null && layer.id !in refLayerIds) continue
+            for (st in layer.strokes) {
+                if (st.points.isEmpty()) continue
+                val pad = st.brushSize * 0.6f + 64f
+                val sMinX = (if (st.minX != Float.MAX_VALUE) st.minX else st.points.minOf { it.x }) - pad
+                val sMinY = (if (st.minY != Float.MAX_VALUE) st.minY else st.points.minOf { it.y }) - pad
+                val sMaxX = (if (st.maxX != -Float.MAX_VALUE) st.maxX else st.points.maxOf { it.x }) + pad
+                val sMaxY = (if (st.maxY != -Float.MAX_VALUE) st.maxY else st.points.maxOf { it.y }) + pad
+                if (sMinX < bMinX) { bMinX = sMinX; hasStrokeOutside = true }
+                if (sMinY < bMinY) { bMinY = sMinY; hasStrokeOutside = true }
+                if (sMaxX > bMaxX) { bMaxX = sMaxX; hasStrokeOutside = true }
+                if (sMaxY > bMaxY) { bMaxY = sMaxY; hasStrokeOutside = true }
+            }
+        }
+        // If user clicked far into unbounded empty void outside canvas + 64px stroke margin, abort immediately!
+        if (x < bMinX || x > bMaxX || y < bMinY || y > bMaxY) {
+            val msg = I18nManager.stringsFor(state.preferences.appLanguage).bucketOpenAreaAborted
+            _uiState.update { it.copy(statusMessage = msg) }
+            return
+        }
+        val winLeft = bMinX - 8f
+        val winTop = bMinY - 8f
+        val winRight = bMaxX + 8f
+        val winBottom = bMaxY + 8f
+        val winW = (winRight - winLeft).coerceAtLeast(1f)
+        val winH = (winBottom - winTop).coerceAtLeast(1f)
+        val isSeedOutsideSheet = (x < 0f || x > projW.toFloat() || y < 0f || y > projH.toFloat())
+        val abortOnVoid = isSeedOutsideSheet || hasStrokeOutside
 
         val stopsJson = if (cfg.fillMode == BucketFillMode.GRADIENT && cfg.gradientStops.size >= 2) {
             org.json.JSONArray().apply {
@@ -3568,62 +3633,67 @@ class KodanimaViewModel : ViewModel() {
         bucketFillJob?.cancel()
         NativeRustBridge.resetFloodFillCancellation()
         bucketFillJob = viewModelScope.launch {
+            var abortedOpenVoid = false
+            var fillScaleUsed = 1.0f
             val spans = withContext(KodanimaDispatchers.backgroundRender) {
                 var bmp: Bitmap? = null
                 try {
                     if (!isActive || NativeRustBridge.isFloodFillCancelled()) return@withContext emptyList<StrokePoint>()
-                    val maxFloodDim = 1800f
-                    val fillScale = if (projW > maxFloodDim || projH > maxFloodDim) {
-                        min(maxFloodDim / projW.toFloat(), maxFloodDim / projH.toFloat())
+                    val maxFloodDim = 1400f
+                    val fillScale = if (winW > maxFloodDim || winH > maxFloodDim) {
+                        min(maxFloodDim / winW, maxFloodDim / winH)
                     } else 1.0f
-                    val bmpW = (projW * fillScale).toInt().coerceAtLeast(1)
-                    val bmpH = (projH * fillScale).toInt().coerceAtLeast(1)
+                    fillScaleUsed = fillScale
+                    val bmpW = (winW * fillScale).toInt().coerceIn(8, 1400)
+                    val bmpH = (winH * fillScale).toInt().coerceIn(8, 1400)
 
                     bmp = KodanimaGraphicsEngine.renderSelectedLayersRegionToBitmap(
                         frame = currFrame,
                         width = bmpW,
                         height = bmpH,
                         selectedLayerIds = refLayerIds,
-                        offsetX = 0f,
-                        offsetY = 0f,
+                        offsetX = winLeft,
+                        offsetY = winTop,
                         renderScale = fillScale,
                         projectWidth = projW,
                         projectHeight = projH,
                         backgroundColor = android.graphics.Color.TRANSPARENT
                     )
                     if (!isActive || NativeRustBridge.isFloodFillCancelled()) return@withContext emptyList<StrokePoint>()
-                    val px = (x * fillScale).toInt().coerceIn(0, bmp.width - 1)
-                    val py = (y * fillScale).toInt().coerceIn(0, bmp.height - 1)
-                    val mappedPoly = if (selectionClipPoly != null && fillScale != 1f) {
-                        selectionClipPoly.map { pt ->
-                            StrokePoint(pt.x * fillScale, pt.y * fillScale, pt.pressure, pt.timestamp)
-                        }
-                    } else selectionClipPoly
-                    val rawSpans = KodanimaGraphicsEngine.createFloodFillSpans(
+                    val px = ((x - winLeft) * fillScale).toInt().coerceIn(0, bmp.width - 1)
+                    val py = ((y - winTop) * fillScale).toInt().coerceIn(0, bmp.height - 1)
+
+                    val safeRes = KodanimaGraphicsEngine.createSafeFloodFillSpans(
                         bitmap = bmp,
                         startX = px,
                         startY = py,
+                        offsetX = winLeft,
+                        offsetY = winTop,
+                        worldScale = fillScale,
                         tolerance = cfg.tolerance.coerceIn(0, 140),
-                        selectionPoly = mappedPoly,
+                        selectionPoly = selectionClipPoly,
                         isSelectionInverted = activeSel.isInverted,
                         expandPixels = cfg.expandPixels,
-                        closeGapsPixels = cfg.closeGapsPixels
+                        closeGapsPixels = cfg.closeGapsPixels.coerceIn(0, 6),
+                        abortOnOuterPerimeter = abortOnVoid,
+                        aaFeather = 0.75f
                     )
-                    if (!isActive || NativeRustBridge.isFloodFillCancelled()) return@withContext emptyList<StrokePoint>()
-                    val invS = if (fillScale == 1.0f) 1.0f else (1f / fillScale)
-                    rawSpans.map { pt ->
-                        StrokePoint(
-                            x = (pt.x * invS).coerceIn(0f, projW.toFloat()),
-                            y = (pt.y * invS).coerceIn(0f, projH.toFloat()),
-                            pressure = pt.pressure,
-                            timestamp = pt.timestamp
-                        )
+                    if (safeRes.isUnboundedVoid) {
+                        abortedOpenVoid = true
+                        return@withContext emptyList<StrokePoint>()
                     }
+                    if (!isActive || NativeRustBridge.isFloodFillCancelled()) return@withContext emptyList<StrokePoint>()
+                    safeRes.spans
                 } finally {
                     KodanimaBitmapPool.release(bmp)
                 }
             }
             if (!isActive || NativeRustBridge.isFloodFillCancelled()) return@launch
+            if (abortedOpenVoid) {
+                val msg = I18nManager.stringsFor(_uiState.value.preferences.appLanguage).bucketOpenAreaAborted
+                _uiState.update { it.copy(statusMessage = msg) }
+                return@launch
+            }
             if (spans.isNotEmpty()) {
                 var sMinX = Float.MAX_VALUE
                 var sMinY = Float.MAX_VALUE
@@ -3638,10 +3708,11 @@ class KodanimaViewModel : ViewModel() {
                 val activeMeshPts = if (cfg.fillMode == BucketFillMode.TEXTURE && cfg.meshControlPoints.size >= 4) {
                     cfg.meshControlPoints
                 } else null
+                val spanBrushStep = max(1.0f, 1.0f / fillScaleUsed.coerceAtLeast(0.05f))
                 val stroke = DrawingStroke(
                     tool = ToolType.BUCKET,
                     color = fillColor,
-                    brushSize = 2.5f,
+                    brushSize = spanBrushStep,
                     opacity = fillOpacity,
                     points = spans,
                     isFilled = true,
@@ -8444,6 +8515,36 @@ class KodanimaViewModel : ViewModel() {
         }
     }
 
+    fun updateMangaPaperBackground(bg: CanvasBackgroundSettings) {
+        updateMangaWithHistory(recordUndo = true) { proj ->
+            proj.copy(paperBackground = bg)
+        }
+    }
+
+    fun importPickedBackgroundImage(
+        context: Context,
+        uri: Uri,
+        isManga: Boolean
+    ): CanvasBackgroundSettings? {
+        val copiedUri = PaperTextureEngine.copyPickedBackgroundToInternalStorage(context, uri)
+            ?: return null
+        val baseBg = if (isManga) {
+            _uiState.value.activeMangaProject?.effectivePaperBackground() ?: CanvasBackgroundSettings()
+        } else {
+            _uiState.value.project.canvasBackground
+        }
+        val nextBg = baseBg.copy(
+            style = CanvasBackgroundStyle.IMAGEM,
+            backgroundImageUri = copiedUri
+        )
+        if (isManga) {
+            updateMangaPaperBackground(nextBg)
+        } else {
+            updateCanvasBackground(nextBg)
+        }
+        return nextBg
+    }
+
     fun toggleShow3DInCanvas() {
         _uiState.update { state ->
             val curBg = state.project.canvasBackground
@@ -11475,6 +11576,20 @@ class KodanimaViewModel : ViewModel() {
         _uiState.update { it.copy(savedKhqProjects = khqEntries) }
     }
 
+    fun duplicateKhqProject(context: Context, projectId: String) {
+        val file = KhqStorageEngine.resolveProjectFile(context, projectId)
+        val original = KhqStorageEngine.loadProjectFromFile(file) ?: return
+        val dup = original.copy(
+            id = UUID.randomUUID().toString(),
+            name = "${original.name} (Cópia)",
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis()
+        )
+        KhqStorageEngine.saveProjectAtomic(context, dup)
+        val khqEntries = KhqStorageEngine.listSavedKhqProjects(context)
+        _uiState.update { it.copy(savedKhqProjects = khqEntries) }
+    }
+
     private fun updateMangaWithHistory(
         recordUndo: Boolean = true,
         transform: (MangaProject) -> MangaProject
@@ -11790,7 +11905,344 @@ class KodanimaViewModel : ViewModel() {
     }
 
     fun exitMangaPanelMaskMode() {
-        _uiState.update { it.copy(mangaActiveMaskedPanelId = null) }
+        _uiState.update {
+            it.copy(
+                mangaActiveMaskedPanelId = null,
+                mangaSelectedStrokeIds = emptySet(),
+                mangaLassoPoints = emptyList()
+            )
+        }
+    }
+
+    // --- Unified Manga Bucket Engine (Routes to Rust/Kotlin 2D Animation Bucket + Undo + Koma Mask) ---
+
+    fun performMangaBucketFill(
+        worldX: Float,
+        worldY: Float,
+        colorArgb: Long,
+        tolerance: Int = 36,
+        closeGapsPixels: Int = 2,
+        expandPixels: Int = 1
+    ) {
+        val state = _uiState.value
+        val proj = state.activeMangaProject ?: return
+        val page = proj.activePage
+        val pageW = page.widthPx.coerceAtLeast(1)
+        val pageH = page.heightPx.coerceAtLeast(1)
+
+        val maskedPanel = state.mangaActiveMaskedPanelId?.let { id ->
+            page.panels.firstOrNull { it.id == id }
+        } ?: page.panels.lastOrNull { MangaPanelEngine.isPointInsidePanel(it, worldX, worldY) }
+
+        if (state.mangaActiveMaskedPanelId != null && maskedPanel != null &&
+            !MangaPanelEngine.isPointInsidePanel(maskedPanel, worldX, worldY)
+        ) {
+            return
+        }
+
+        val clipPoly: List<StrokePoint>? = maskedPanel?.let { panel ->
+            if (panel.shapeKind == com.example.model.KomaShapeKind.OVAL) {
+                val cx = (panel.minX + panel.maxX) * 0.5f
+                val cy = (panel.minY + panel.maxY) * 0.5f
+                val rx = ((panel.maxX - panel.minX) * 0.5f).coerceAtLeast(4f)
+                val ry = ((panel.maxY - panel.minY) * 0.5f).coerceAtLeast(4f)
+                (0 until 32).map { i ->
+                    val a = (i.toDouble() / 32.0) * Math.PI * 2.0
+                    StrokePoint(cx + (kotlin.math.cos(a) * rx).toFloat(), cy + (kotlin.math.sin(a) * ry).toFloat())
+                }
+            } else {
+                val n = minOf(panel.pointsX.size, panel.pointsY.size)
+                (0 until n).map { i -> StrokePoint(panel.pointsX[i], panel.pointsY[i]) }
+            }
+        }?.takeIf { it.size >= 3 }
+
+        val targetLayers = page.layers.filter { layer ->
+            if (!layer.isVisible || page.extrasFor(layer.id).isFolder) return@filter false
+            val ownerId = page.extrasFor(layer.id).ownerPanelId
+            maskedPanel == null || ownerId == null || ownerId == maskedPanel.id
+        }
+
+        var bMinX = 0f
+        var bMinY = 0f
+        var bMaxX = pageW.toFloat()
+        var bMaxY = pageH.toFloat()
+        for (layer in targetLayers) {
+            for (st in layer.strokes) {
+                if (st.points.isEmpty()) continue
+                val pad = st.brushSize * 0.6f + 64f
+                val sMinX = (if (st.minX != Float.MAX_VALUE) st.minX else st.points.minOf { it.x }) - pad
+                val sMinY = (if (st.minY != Float.MAX_VALUE) st.minY else st.points.minOf { it.y }) - pad
+                val sMaxX = (if (st.maxX != -Float.MAX_VALUE) st.maxX else st.points.maxOf { it.x }) + pad
+                val sMaxY = (if (st.maxY != -Float.MAX_VALUE) st.maxY else st.points.maxOf { it.y }) + pad
+                if (sMinX < bMinX) bMinX = sMinX
+                if (sMinY < bMinY) bMinY = sMinY
+                if (sMaxX > bMaxX) bMaxX = sMaxX
+                if (sMaxY > bMaxY) bMaxY = sMaxY
+            }
+        }
+        if (worldX < bMinX || worldX > bMaxX || worldY < bMinY || worldY > bMaxY) {
+            val msg = I18nManager.stringsFor(state.preferences.appLanguage).bucketOpenAreaAborted
+            _uiState.update { it.copy(statusMessage = msg) }
+            return
+        }
+
+        val winLeft = bMinX - 8f
+        val winTop = bMinY - 8f
+        val winW = (bMaxX + 8f - winLeft).coerceAtLeast(1f)
+        val winH = (bMaxY + 8f - winTop).coerceAtLeast(1f)
+        val isOutsideSheet = worldX < 0f || worldX > pageW || worldY < 0f || worldY > pageH
+
+        bucketFillJob?.cancel()
+        NativeRustBridge.resetFloodFillCancellation()
+        bucketFillJob = viewModelScope.launch {
+            var abortedVoid = false
+            var fillScaleUsed = 1.0f
+            val spans = withContext(KodanimaDispatchers.backgroundRender) {
+                var bmp: Bitmap? = null
+                try {
+                    val maxDim = 1400f
+                    val fillScale = if (winW > maxDim || winH > maxDim) {
+                        min(maxDim / winW, maxDim / winH)
+                    } else 1.0f
+                    fillScaleUsed = fillScale
+                    val bmpW = (winW * fillScale).toInt().coerceIn(8, 1400)
+                    val bmpH = (winH * fillScale).toInt().coerceIn(8, 1400)
+
+                    bmp = KodanimaBitmapPool.acquire(bmpW, bmpH, Bitmap.Config.ARGB_8888, android.graphics.Color.TRANSPARENT)
+                    val canvas = android.graphics.Canvas(bmp)
+                    val vpMat = android.graphics.Matrix().apply {
+                        postTranslate(-winLeft, -winTop)
+                        postScale(fillScale, fillScale)
+                    }
+                    KodanimaGraphicsEngine.drawLayersStackToCanvas(
+                        layers = targetLayers,
+                        canvas = canvas,
+                        targetWidth = pageW,
+                        targetHeight = pageH,
+                        allowOutOfBounds = true,
+                        viewportMatrix = vpMat,
+                        viewportWidth = bmpW,
+                        viewportHeight = bmpH
+                    )
+                    // Rasterize Koma borders as barriers so fills respect panel boundaries
+                    if (page.panels.isNotEmpty()) {
+                        canvas.save()
+                        canvas.concat(vpMat)
+                        val pPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                            style = android.graphics.Paint.Style.STROKE
+                            color = android.graphics.Color.BLACK
+                        }
+                        for (panel in page.panels) {
+                            pPaint.strokeWidth = panel.borderWidth.coerceAtLeast(3f)
+                            canvas.drawPath(MangaPanelEngine.buildPanelPath(panel), pPaint)
+                        }
+                        canvas.restore()
+                    }
+                    val px = ((worldX - winLeft) * fillScale).toInt().coerceIn(0, bmpW - 1)
+                    val py = ((worldY - winTop) * fillScale).toInt().coerceIn(0, bmpH - 1)
+                    val res = KodanimaGraphicsEngine.createSafeFloodFillSpans(
+                        bitmap = bmp,
+                        startX = px,
+                        startY = py,
+                        offsetX = winLeft,
+                        offsetY = winTop,
+                        worldScale = fillScale,
+                        tolerance = tolerance.coerceIn(0, 140),
+                        selectionPoly = clipPoly,
+                        isSelectionInverted = false,
+                        expandPixels = expandPixels,
+                        closeGapsPixels = closeGapsPixels.coerceIn(0, 6),
+                        abortOnOuterPerimeter = isOutsideSheet || maskedPanel == null,
+                        aaFeather = 0.75f
+                    )
+                    if (res.isUnboundedVoid) {
+                        abortedVoid = true
+                        emptyList()
+                    } else {
+                        res.spans
+                    }
+                } finally {
+                    KodanimaBitmapPool.release(bmp)
+                }
+            }
+            if (abortedVoid) {
+                val msg = I18nManager.stringsFor(_uiState.value.preferences.appLanguage).bucketOpenAreaAborted
+                _uiState.update { it.copy(statusMessage = msg) }
+                return@launch
+            }
+            if (spans.isNotEmpty()) {
+                var sMinX = Float.MAX_VALUE; var sMinY = Float.MAX_VALUE
+                var sMaxX = -Float.MAX_VALUE; var sMaxY = -Float.MAX_VALUE
+                for (pt in spans) {
+                    if (pt.x < sMinX) sMinX = pt.x
+                    if (pt.y < sMinY) sMinY = pt.y
+                    if (pt.x > sMaxX) sMaxX = pt.x
+                    if (pt.y > sMaxY) sMaxY = pt.y
+                }
+                val step = max(1f, 1f / fillScaleUsed.coerceAtLeast(0.05f))
+                val bucketStroke = DrawingStroke(
+                    tool = ToolType.BUCKET,
+                    color = colorArgb,
+                    brushSize = step,
+                    opacity = 1.0f,
+                    points = spans,
+                    isFilled = true,
+                    clipPolygon = clipPoly,
+                    clipInverted = false,
+                    clipBoundsWidth = pageW.toFloat(),
+                    clipBoundsHeight = pageH.toFloat(),
+                    minX = sMinX,
+                    minY = sMinY,
+                    maxX = sMaxX,
+                    maxY = sMaxY
+                )
+                commitMangaStroke(bucketStroke)
+            }
+        }
+    }
+
+    // --- Manga Studio Selection Arrow & Lasso (Isolated inside active Koma mask when entered) ---
+
+    fun setMangaLassoPoints(points: List<StrokePoint>) {
+        _uiState.update { it.copy(mangaLassoPoints = points) }
+    }
+
+    fun selectMangaBalloon(id: String?) {
+        _uiState.update { it.copy(mangaSelectedBalloonId = id, mangaSelectedLooseTextId = if (id != null) null else it.mangaSelectedLooseTextId) }
+    }
+
+    fun selectMangaLooseText(id: String?) {
+        _uiState.update { it.copy(mangaSelectedLooseTextId = id, mangaSelectedBalloonId = if (id != null) null else it.mangaSelectedBalloonId) }
+    }
+
+    fun clearMangaSelection() {
+        _uiState.update {
+            it.copy(
+                mangaLassoPoints = emptyList(),
+                mangaSelectedStrokeIds = emptySet(),
+                mangaSelectedBalloonId = null,
+                mangaSelectedLooseTextId = null,
+                mangaSelectedPanelId = null
+            )
+        }
+    }
+
+    fun selectMangaElementsInLasso() {
+        val state = _uiState.value
+        val page = state.activeMangaProject?.activePage ?: return
+        val poly = state.mangaLassoPoints
+        if (poly.size < 3) return
+        val maskedPanel = state.mangaActiveMaskedPanelId?.let { id -> page.panels.firstOrNull { it.id == id } }
+        val selectedIds = LinkedHashSet<String>()
+        for (layer in page.layers) {
+            if (!layer.isVisible || layer.isLocked) continue
+            val ownerId = page.extrasFor(layer.id).ownerPanelId
+            if (maskedPanel != null && ownerId != null && ownerId != maskedPanel.id) continue
+            for (st in layer.strokes) {
+                if (st.points.isEmpty()) continue
+                val anyInside = st.points.any { pt ->
+                    SelectionGeometryHelper.isPointInPolygon(pt.x, pt.y, poly) &&
+                        (maskedPanel == null || MangaPanelEngine.isPointInsidePanel(maskedPanel, pt.x, pt.y))
+                }
+                if (anyInside) selectedIds.add(st.id)
+            }
+        }
+        val bMatch = page.balloons.firstOrNull { b ->
+            SelectionGeometryHelper.isPointInPolygon(b.centerX, b.centerY, poly) &&
+                (maskedPanel == null || MangaPanelEngine.isPointInsidePanel(maskedPanel, b.centerX, b.centerY))
+        }
+        val ltMatch = page.looseTexts.firstOrNull { lt ->
+            SelectionGeometryHelper.isPointInPolygon(lt.x, lt.y, poly) &&
+                (maskedPanel == null || MangaPanelEngine.isPointInsidePanel(maskedPanel, lt.x, lt.y))
+        }
+        _uiState.update {
+            it.copy(
+                mangaSelectedStrokeIds = selectedIds,
+                mangaSelectedBalloonId = bMatch?.id ?: it.mangaSelectedBalloonId,
+                mangaSelectedLooseTextId = ltMatch?.id ?: it.mangaSelectedLooseTextId
+            )
+        }
+    }
+
+    fun selectMangaStrokeAt(worldX: Float, worldY: Float): String? {
+        val state = _uiState.value
+        val page = state.activeMangaProject?.activePage ?: return null
+        val maskedPanel = state.mangaActiveMaskedPanelId?.let { id -> page.panels.firstOrNull { it.id == id } }
+        if (maskedPanel != null && !MangaPanelEngine.isPointInsidePanel(maskedPanel, worldX, worldY)) {
+            return null
+        }
+        for (layer in page.layers) {
+            if (!layer.isVisible || layer.isLocked) continue
+            val ownerId = page.extrasFor(layer.id).ownerPanelId
+            if (maskedPanel != null && ownerId != null && ownerId != maskedPanel.id) continue
+            for (st in layer.strokes.asReversed()) {
+                val hit = st.points.any { pt -> hypot(pt.x - worldX, pt.y - worldY) <= max(24f, st.brushSize * 1.6f) }
+                if (hit) {
+                    _uiState.update { it.copy(mangaSelectedStrokeIds = setOf(st.id)) }
+                    return st.id
+                }
+            }
+        }
+        return null
+    }
+
+    fun moveSelectedMangaElements(dx: Float, dy: Float) {
+        val state = _uiState.value
+        val selStrokes = state.mangaSelectedStrokeIds
+        val selB = state.mangaSelectedBalloonId
+        val selLt = state.mangaSelectedLooseTextId
+        val selPanel = if (state.mangaActiveMaskedPanelId == null) state.mangaSelectedPanelId else null
+        if (selStrokes.isEmpty() && selB == null && selLt == null && selPanel == null) return
+        val nextPoly = if (state.mangaLassoPoints.isNotEmpty()) {
+            state.mangaLassoPoints.map { it.copy(x = it.x + dx, y = it.y + dy) }
+        } else state.mangaLassoPoints
+
+        updateActiveMangaPage(recordUndo = false) { page, _ ->
+            val nextLayers = if (selStrokes.isEmpty()) page.layers else page.layers.map { layer ->
+                if (layer.isLocked) layer else layer.copy(
+                    strokes = layer.strokes.map { st ->
+                        if (st.id !in selStrokes) st else st.copy(
+                            points = st.points.map { it.copy(x = it.x + dx, y = it.y + dy) },
+                            minX = if (st.minX != Float.MAX_VALUE) st.minX + dx else st.minX,
+                            minY = if (st.minY != Float.MAX_VALUE) st.minY + dy else st.minY,
+                            maxX = if (st.maxX != -Float.MAX_VALUE) st.maxX + dx else st.maxX,
+                            maxY = if (st.maxY != -Float.MAX_VALUE) st.maxY + dy else st.maxY
+                        )
+                    }
+                )
+            }
+            val nextBalloons = if (selB == null) page.balloons else page.balloons.map { b ->
+                if (b.id == selB && !b.isLocked) {
+                    b.copy(centerX = b.centerX + dx, centerY = b.centerY + dy, tailTipX = b.tailTipX + dx, tailTipY = b.tailTipY + dy)
+                } else b
+            }
+            val nextLoose = if (selLt == null) page.looseTexts else page.looseTexts.map { lt ->
+                if (lt.id == selLt && !lt.isLocked) lt.copy(x = lt.x + dx, y = lt.y + dy) else lt
+            }
+            val nextPanels = if (selPanel == null) page.panels else page.panels.map { p ->
+                if (p.id == selPanel && !p.isLocked) MangaPanelEngine.translatePanel(p, dx, dy) else p
+            }
+            page.copy(layers = nextLayers, balloons = nextBalloons, looseTexts = nextLoose, panels = nextPanels)
+        }
+        _uiState.update { it.copy(mangaLassoPoints = nextPoly) }
+    }
+
+    fun deleteSelectedMangaElements() {
+        val state = _uiState.value
+        val selStrokes = state.mangaSelectedStrokeIds
+        val selB = state.mangaSelectedBalloonId
+        val selLt = state.mangaSelectedLooseTextId
+        if (selStrokes.isEmpty() && selB == null && selLt == null) return
+        updateActiveMangaPage(recordUndo = true) { page, _ ->
+            page.copy(
+                layers = if (selStrokes.isEmpty()) page.layers else page.layers.map { l ->
+                    if (l.isLocked) l else l.copy(strokes = l.strokes.filterNot { it.id in selStrokes })
+                },
+                balloons = if (selB == null) page.balloons else page.balloons.filterNot { it.id == selB && !it.isLocked },
+                looseTexts = if (selLt == null) page.looseTexts else page.looseTexts.filterNot { it.id == selLt && !it.isLocked }
+            )
+        }
+        clearMangaSelection()
     }
 
     private fun broadcastPanelsKhqDelta(pageId: String, panels: List<VectorPanelFrame>) {
@@ -12455,6 +12907,428 @@ class KodanimaViewModel : ViewModel() {
 
         for ((path, hash) in fontsToRequest) {
             ensureLocalFontOrRequestLan(delta.pageId, path, hash)
+        }
+    }
+
+    // --- Animation 2D Speech Balloons, Loose SFX Texts & Embedded Fonts ---
+
+    fun selectAnimationBalloon(id: String?) {
+        _uiState.update { it.copy(animSelectedBalloonId = id, animSelectedLooseTextId = if (id != null) null else it.animSelectedLooseTextId) }
+    }
+
+    fun selectAnimationLooseText(id: String?) {
+        _uiState.update { it.copy(animSelectedLooseTextId = id, animSelectedBalloonId = if (id != null) null else it.animSelectedBalloonId) }
+    }
+
+    fun addAnimationBalloon(balloon: SpeechBalloon) {
+        val state = _uiState.value
+        val fIdx = state.currentFrameIndex
+        val frame = state.project.frames.getOrNull(fIdx) ?: return
+        pushUndoOp(CanvasOp.FrameSnapshot(frame.id, frame))
+        _uiState.update { s ->
+            val frames = s.project.frames.toMutableList()
+            val cur = frames.getOrNull(fIdx) ?: return@update s
+            frames[fIdx] = cur.copy(balloons = cur.balloons + balloon)
+            s.copy(
+                project = s.project.copy(frames = frames, updatedAt = System.currentTimeMillis()),
+                animSelectedBalloonId = balloon.id,
+                animSelectedLooseTextId = null,
+                canUndo = true
+            )
+        }
+        syncCurrentFrameIfCoop()
+    }
+
+    fun updateAnimationBalloon(balloon: SpeechBalloon, recordUndo: Boolean = true) {
+        val state = _uiState.value
+        val fIdx = state.currentFrameIndex
+        val frame = state.project.frames.getOrNull(fIdx) ?: return
+        if (recordUndo) pushUndoOp(CanvasOp.FrameSnapshot(frame.id, frame))
+        _uiState.update { s ->
+            val frames = s.project.frames.toMutableList()
+            val cur = frames.getOrNull(fIdx) ?: return@update s
+            frames[fIdx] = cur.copy(balloons = cur.balloons.map { if (it.id == balloon.id) balloon else it })
+            s.copy(
+                project = s.project.copy(frames = frames, updatedAt = System.currentTimeMillis())
+            )
+        }
+        updateUndoRedoAvailability()
+        syncCurrentFrameIfCoop()
+    }
+
+    fun deleteAnimationBalloon(balloonId: String) {
+        val state = _uiState.value
+        val fIdx = state.currentFrameIndex
+        val frame = state.project.frames.getOrNull(fIdx) ?: return
+        val target = frame.balloons.firstOrNull { it.id == balloonId } ?: return
+        if (target.isLocked) return
+        pushUndoOp(CanvasOp.FrameSnapshot(frame.id, frame))
+        _uiState.update { s ->
+            val frames = s.project.frames.toMutableList()
+            val cur = frames.getOrNull(fIdx) ?: return@update s
+            frames[fIdx] = cur.copy(balloons = cur.balloons.filterNot { it.id == balloonId })
+            s.copy(
+                project = s.project.copy(frames = frames, updatedAt = System.currentTimeMillis()),
+                animSelectedBalloonId = if (s.animSelectedBalloonId == balloonId) null else s.animSelectedBalloonId,
+                canUndo = true
+            )
+        }
+        syncCurrentFrameIfCoop()
+    }
+
+    fun addAnimationLooseText(item: MangaLooseText) {
+        val state = _uiState.value
+        val fIdx = state.currentFrameIndex
+        val frame = state.project.frames.getOrNull(fIdx) ?: return
+        pushUndoOp(CanvasOp.FrameSnapshot(frame.id, frame))
+        _uiState.update { s ->
+            val frames = s.project.frames.toMutableList()
+            val cur = frames.getOrNull(fIdx) ?: return@update s
+            frames[fIdx] = cur.copy(looseTexts = cur.looseTexts + item)
+            s.copy(
+                project = s.project.copy(frames = frames, updatedAt = System.currentTimeMillis()),
+                animSelectedLooseTextId = item.id,
+                animSelectedBalloonId = null,
+                canUndo = true
+            )
+        }
+        syncCurrentFrameIfCoop()
+    }
+
+    fun updateAnimationLooseText(item: MangaLooseText, recordUndo: Boolean = true) {
+        val state = _uiState.value
+        val fIdx = state.currentFrameIndex
+        val frame = state.project.frames.getOrNull(fIdx) ?: return
+        if (recordUndo) pushUndoOp(CanvasOp.FrameSnapshot(frame.id, frame))
+        _uiState.update { s ->
+            val frames = s.project.frames.toMutableList()
+            val cur = frames.getOrNull(fIdx) ?: return@update s
+            frames[fIdx] = cur.copy(looseTexts = cur.looseTexts.map { if (it.id == item.id) item else it })
+            s.copy(
+                project = s.project.copy(frames = frames, updatedAt = System.currentTimeMillis())
+            )
+        }
+        updateUndoRedoAvailability()
+        syncCurrentFrameIfCoop()
+    }
+
+    fun deleteAnimationLooseText(id: String) {
+        val state = _uiState.value
+        val fIdx = state.currentFrameIndex
+        val frame = state.project.frames.getOrNull(fIdx) ?: return
+        val target = frame.looseTexts.firstOrNull { it.id == id } ?: return
+        if (target.isLocked) return
+        pushUndoOp(CanvasOp.FrameSnapshot(frame.id, frame))
+        _uiState.update { s ->
+            val frames = s.project.frames.toMutableList()
+            val cur = frames.getOrNull(fIdx) ?: return@update s
+            frames[fIdx] = cur.copy(looseTexts = cur.looseTexts.filterNot { it.id == id })
+            s.copy(
+                project = s.project.copy(frames = frames, updatedAt = System.currentTimeMillis()),
+                animSelectedLooseTextId = if (s.animSelectedLooseTextId == id) null else s.animSelectedLooseTextId,
+                canUndo = true
+            )
+        }
+        syncCurrentFrameIfCoop()
+    }
+
+    fun importAnimationFont(context: Context, uri: Uri) {
+        val font = MangaBalloonEngine.importFontFromUri(context, uri) ?: return
+        _uiState.update { s ->
+            val withoutDup = s.project.embeddedFonts.filterNot { it.sha256.isNotBlank() && it.sha256 == font.sha256 }
+            val nextFonts = withoutDup + font
+            val discovered = MangaPreferencesStore.discoverLocalFonts(context, nextFonts)
+            s.copy(
+                project = s.project.copy(embeddedFonts = nextFonts, updatedAt = System.currentTimeMillis()),
+                mangaAvailableLocalFonts = discovered
+            )
+        }
+    }
+
+    private fun syncCurrentFrameIfCoop() {
+        val st = _uiState.value
+        if (st.connectionStatus == com.example.model.ConnectionStatus.CONNECTED) {
+            multiplayerEngine.updateHostedProjectSnapshot(canonicalProject(st))
+        }
+    }
+
+    // --- 2D Rigging, Bendy-Bone ("Ossos Manipuláveis"), Weight Painting Heatmap & Symbol Swapping ---
+
+    fun selectRig(rigId: String?) {
+        _uiState.update { it.copy(selectedRigId = rigId) }
+    }
+
+    fun selectBone(boneId: String?) {
+        _uiState.update { it.copy(selectedBoneId = boneId) }
+    }
+
+    fun setWeightPaintMode(enabled: Boolean) {
+        _uiState.update { it.copy(isWeightPaintMode = enabled) }
+    }
+
+    fun setWeightPaintBrush(value: Float, radius: Float) {
+        _uiState.update {
+            it.copy(
+                weightPaintBrushValue = value.coerceIn(0f, 1f),
+                weightPaintBrushRadius = radius.coerceIn(16f, 220f)
+            )
+        }
+    }
+
+    fun createAutoMeshForTarget(
+        ownerLayerId: String? = null,
+        ownerSymbolInstanceId: String? = null,
+        cols: Int = 6,
+        rows: Int = 6
+    ): String {
+        val state = _uiState.value
+        val proj = state.project
+        val frame = proj.frames.getOrNull(state.currentFrameIndex)
+        val layer = if (ownerLayerId != null) {
+            frame?.layers?.firstOrNull { it.id == ownerLayerId }
+                ?: frame?.localLayers?.firstOrNull { it.id == ownerLayerId }
+        } else if (ownerSymbolInstanceId == null) {
+            frame?.layers?.getOrNull(state.activeLayerIndex)
+        } else null
+
+        var minX = proj.resolution.width * 0.15f
+        var minY = proj.resolution.height * 0.15f
+        var maxX = proj.resolution.width * 0.85f
+        var maxY = proj.resolution.height * 0.85f
+
+        if (layer != null && layer.strokes.isNotEmpty()) {
+            var sMinX = Float.MAX_VALUE; var sMinY = Float.MAX_VALUE
+            var sMaxX = -Float.MAX_VALUE; var sMaxY = -Float.MAX_VALUE
+            for (st in layer.strokes) {
+                for (pt in st.points) {
+                    if (pt.x < sMinX) sMinX = pt.x
+                    if (pt.y < sMinY) sMinY = pt.y
+                    if (pt.x > sMaxX) sMaxX = pt.x
+                    if (pt.y > sMaxY) sMaxY = pt.y
+                }
+            }
+            if (sMaxX > sMinX && sMaxY > sMinY) {
+                minX = sMinX - 24f; minY = sMinY - 24f
+                maxX = sMaxX + 24f; maxY = sMaxY + 24f
+            }
+        } else if (ownerSymbolInstanceId != null) {
+            proj.symbolInstances.firstOrNull { it.id == ownerSymbolInstanceId }?.let { inst ->
+                val projBounds = KodanimaGraphicsEngine.computeSymbolInstanceWorldBounds(proj, inst, state.currentTimelineTick.toFloat()).bounds
+                if (projBounds.width() > 8f && projBounds.height() > 8f) {
+                    minX = projBounds.left - 16f; minY = projBounds.top - 16f
+                    maxX = projBounds.right + 16f; maxY = projBounds.bottom + 16f
+                }
+            }
+        }
+
+        val resolvedLayerId = if (ownerSymbolInstanceId == null) (ownerLayerId ?: layer?.id) else null
+        val mesh = RigSkinningEngine.buildTriangulatedGridMesh(
+            minX = minX,
+            minY = minY,
+            maxX = maxX,
+            maxY = maxY,
+            cols = cols,
+            rows = rows,
+            ownerLayerId = resolvedLayerId,
+            ownerSymbolInstanceId = ownerSymbolInstanceId
+        )
+
+        val cx = (minX + maxX) * 0.5f
+        val rootBone = RigBone(
+            name = "Osso Raiz",
+            headX = cx,
+            headY = minY + (maxY - minY) * 0.2f,
+            tailX = cx,
+            tailY = minY + (maxY - minY) * 0.8f,
+            attachedLayerId = resolvedLayerId,
+            attachedSymbolInstanceId = ownerSymbolInstanceId
+        )
+
+        val newRig = RigSetup(
+            name = "Rig ${proj.rigSetups.size + 1}",
+            bones = listOf(rootBone),
+            meshes = listOf(mesh)
+        )
+        _uiState.update { s ->
+            s.copy(
+                project = s.project.copy(rigSetups = s.project.rigSetups + newRig, updatedAt = System.currentTimeMillis()),
+                selectedRigId = newRig.id,
+                selectedBoneId = rootBone.id,
+                selectedTool = ToolType.RIG_BONES
+            )
+        }
+        return newRig.id
+    }
+
+    fun addRigBone(
+        rigId: String,
+        name: String,
+        headX: Float,
+        headY: Float,
+        tailX: Float,
+        tailY: Float,
+        parentBoneId: String? = null,
+        attachedLayerId: String? = null,
+        attachedSymbolInstanceId: String? = null
+    ) {
+        val newBone = RigBone(
+            name = name,
+            parentBoneId = parentBoneId,
+            headX = headX,
+            headY = headY,
+            tailX = tailX,
+            tailY = tailY,
+            attachedLayerId = attachedLayerId,
+            attachedSymbolInstanceId = attachedSymbolInstanceId
+        )
+        updateRigById(rigId) { rig ->
+            rig.copy(bones = rig.bones + newBone)
+        }
+        _uiState.update { it.copy(selectedBoneId = newBone.id) }
+    }
+
+    fun setBoneParent(rigId: String, boneId: String, parentBoneId: String?) {
+        if (boneId == parentBoneId) return
+        updateRigById(rigId) { rig ->
+            rig.copy(bones = rig.bones.map { if (it.id == boneId) it.copy(parentBoneId = parentBoneId) else it })
+        }
+    }
+
+    fun addRigPin(rigId: String, meshId: String, x: Float, y: Float) {
+        val pin = RigPin(x = x, y = y, targetX = x, targetY = y)
+        updateRigById(rigId) { rig ->
+            rig.copy(meshes = rig.meshes.map { m -> if (m.id == meshId) m.copy(pins = m.pins + pin) else m })
+        }
+    }
+
+    fun moveRigPin(rigId: String, meshId: String, pinId: String, targetX: Float, targetY: Float) {
+        updateRigById(rigId) { rig ->
+            rig.copy(meshes = rig.meshes.map { m ->
+                if (m.id == meshId) {
+                    m.copy(pins = m.pins.map { p -> if (p.id == pinId) p.copy(targetX = targetX, targetY = targetY) else p })
+                } else m
+            })
+        }
+    }
+
+    fun setBoneCurvature(rigId: String, boneId: String, curvature: Float, tick: Int = _uiState.value.currentTimelineTick) {
+        updateRigById(rigId) { rig ->
+            val updatedBones = rig.bones.map { if (it.id == boneId) it.copy(curvature = curvature) else it }
+            val existingTrack = rig.tracks.firstOrNull { it.boneId == boneId }
+            val baseKfs = existingTrack?.keyframes.orEmpty().toMutableList()
+            val idx = baseKfs.indexOfFirst { it.tick == tick }
+            if (idx >= 0) {
+                baseKfs[idx] = baseKfs[idx].copy(curvature = curvature)
+            } else {
+                baseKfs.add(BoneKeyframe(tick = tick, curvature = curvature))
+            }
+            val nextTrack = BoneTrack(boneId = boneId, keyframes = baseKfs.sortedBy { it.tick })
+            val nextTracks = rig.tracks.filterNot { it.boneId == boneId } + nextTrack
+            rig.copy(bones = updatedBones, tracks = nextTracks)
+        }
+    }
+
+    fun moveOrPoseBoneAtTick(
+        rigId: String,
+        boneId: String,
+        tick: Int,
+        offsetX: Float,
+        offsetY: Float,
+        rotationDeg: Float,
+        curvature: Float,
+        curveType: BoneInterpolationCurve = BoneInterpolationCurve.EASE_IN_OUT
+    ) {
+        updateRigById(rigId) { rig ->
+            val existingTrack = rig.tracks.firstOrNull { it.boneId == boneId }
+            val kfs = existingTrack?.keyframes.orEmpty().toMutableList()
+            val idx = kfs.indexOfFirst { it.tick == tick }
+            val prevOverride = if (idx >= 0) kfs[idx].attachedSymbolIdOverride else null
+            val updatedKf = BoneKeyframe(
+                tick = tick.coerceAtLeast(0),
+                offsetX = offsetX,
+                offsetY = offsetY,
+                rotationDeg = rotationDeg,
+                curvature = curvature,
+                attachedSymbolIdOverride = prevOverride,
+                curveType = curveType
+            )
+            if (idx >= 0) kfs[idx] = updatedKf else kfs.add(updatedKf)
+            val nextTrack = BoneTrack(boneId = boneId, keyframes = kfs.sortedBy { it.tick })
+            rig.copy(tracks = rig.tracks.filterNot { it.boneId == boneId } + nextTrack)
+        }
+    }
+
+    /**
+     * Swaps the rendered CS3 Symbol Definition at [tick] for [boneId] while preserving exact bone transforms,
+     * curvature, and hierarchical pose (no skeleton re-rigging needed).
+     */
+    fun swapBoneSymbolAtFrame(rigId: String, boneId: String, tick: Int, newSymbolId: String?) {
+        updateRigById(rigId) { rig ->
+            val existingTrack = rig.tracks.firstOrNull { it.boneId == boneId }
+            val kfs = existingTrack?.keyframes.orEmpty().toMutableList()
+            val idx = kfs.indexOfFirst { it.tick == tick }
+            if (idx >= 0) {
+                kfs[idx] = kfs[idx].copy(attachedSymbolIdOverride = newSymbolId)
+            } else {
+                val eval = RigSkinningEngine.evaluateRigPoseAtTick(rig, tick.toFloat()).firstOrNull { it.bone.id == boneId }
+                kfs.add(
+                    BoneKeyframe(
+                        tick = tick.coerceAtLeast(0),
+                        curvature = eval?.curvature ?: 0f,
+                        attachedSymbolIdOverride = newSymbolId
+                    )
+                )
+            }
+            val nextTrack = BoneTrack(boneId = boneId, keyframes = kfs.sortedBy { it.tick })
+            rig.copy(tracks = rig.tracks.filterNot { it.boneId == boneId } + nextTrack)
+        }
+    }
+
+    fun paintBoneVertexWeight(
+        rigId: String,
+        meshId: String,
+        boneId: String,
+        worldX: Float,
+        worldY: Float,
+        brushRadius: Float,
+        paintValue: Float
+    ) {
+        updateRigById(rigId) { rig ->
+            rig.copy(meshes = rig.meshes.map { mesh ->
+                if (mesh.id != meshId) mesh else {
+                    val nextWeights = mesh.weightsByVertexId.toMutableMap()
+                    val radius = brushRadius.coerceAtLeast(12f)
+                    for (v in mesh.vertices) {
+                        val d = hypot(v.x - worldX, v.y - worldY)
+                        if (d <= radius) {
+                            val falloff = 1f - (d / radius)
+                            val curMap = (nextWeights[v.id] ?: emptyMap()).toMutableMap()
+                            val prev = curMap[boneId] ?: 0f
+                            val updated = (prev + (paintValue.coerceIn(0f, 1f) - prev) * falloff).coerceIn(0f, 1f)
+                            curMap[boneId] = updated
+                            nextWeights[v.id] = curMap
+                        }
+                    }
+                    mesh.copy(weightsByVertexId = nextWeights)
+                }
+            })
+        }
+    }
+
+    fun resetBoneWeightsToAuto(rigId: String, meshId: String) {
+        updateRigById(rigId) { rig ->
+            rig.copy(meshes = rig.meshes.map { mesh ->
+                if (mesh.id == meshId) mesh.copy(weightsByVertexId = emptyMap()) else mesh
+            })
+        }
+    }
+
+    private fun updateRigById(rigId: String, transform: (RigSetup) -> RigSetup) {
+        _uiState.update { state ->
+            val updated = state.project.rigSetups.map { if (it.id == rigId) transform(it) else it }
+            state.copy(
+                project = state.project.copy(rigSetups = updated, updatedAt = System.currentTimeMillis())
+            )
         }
     }
 }

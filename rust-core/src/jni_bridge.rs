@@ -1095,15 +1095,15 @@ pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeFloodFillC
         let mut pixels_u32: Vec<u32> = raw.into_iter().map(|v| v as u32).collect();
         let changed = crate::canvas_tools::flood_fill_canonical_rgba8(
             &mut pixels_u32,
-            width,
-            height,
+            w,
+            h,
             start_x,
             start_y,
             fill_color_argb as u32,
             tolerance,
             is_premultiplied == JNI_TRUE,
         );
-        if !changed {
+        if changed.is_err() {
             return JNI_FALSE;
         }
         let out_i32: Vec<jint> = pixels_u32.into_iter().map(|p| p as jint).collect();

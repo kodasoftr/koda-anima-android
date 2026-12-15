@@ -88,6 +88,7 @@ import com.example.model.AnimationProject
 import com.example.model.Frame
 import com.example.model.KodanimaTheme
 import com.example.model.Layer
+import com.example.model.RigSetup
 import com.example.model.SpecialMediaAsset
 import com.example.model.SymbolBehavior
 import com.example.model.SymbolPlayMode
@@ -159,6 +160,7 @@ fun TimelineBar(
     onResetOnionGhostTransforms: (() -> Unit)? = null,
     onChangeOnionPrevNext: ((Int, Int) -> Unit)? = null,
     onToggleOnionGradualOpacity: (() -> Unit)? = null,
+    rigSetups: List<RigSetup> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val strings = com.example.model.LocalAppStrings.current
@@ -876,7 +878,11 @@ fun TimelineBar(
             val tracksHeightDp = (effectiveLayers.size.coerceAtLeast(1) * rowH).coerceAtMost(tracksBoxMaxH)
             val symbolTrackCount = if (symbolInstances.isEmpty()) 0
             else ((symbolInstances.maxOfOrNull { it.layerIndex.coerceAtLeast(0) } ?: 0) + 1).coerceAtLeast(1)
-            val totalPinçaHeightDp = 20f + 2f + tracksHeightDp + (symbolTrackCount * 27f) + if (audioAsset != null) 25f else 0f
+            val rigKeyTicks = remember(rigSetups) {
+                rigSetups.flatMap { it.tracks }.flatMap { it.keyframes }.map { it.tick }.distinct().sorted()
+            }
+            val rigTrackH = if (rigKeyTicks.isNotEmpty()) 21f else 0f
+            val totalPinçaHeightDp = 20f + 2f + tracksHeightDp + (symbolTrackCount * 27f) + rigTrackH + if (audioAsset != null) 25f else 0f
 
             Row(
                 modifier = Modifier
@@ -970,6 +976,19 @@ fun TimelineBar(
                                 Icon(Icons.Default.Extension, contentDescription = "Símbolos S${trackIdx + 1}", tint = accentColor, modifier = Modifier.size(11.dp))
                                 Text("Sím.${trackIdx + 1}", fontSize = 8.sp, fontWeight = FontWeight.Bold, color = accentColor)
                             }
+                        }
+                    }
+                    if (rigKeyTicks.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(18.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color(0xFF00E5FF).copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("Rig", fontSize = 8.sp, fontWeight = FontWeight.Bold, color = Color(0xFF00E5FF))
                         }
                     }
                     if (audioAsset != null) {
@@ -1447,6 +1466,31 @@ fun TimelineBar(
                                                 )
                                             }
                                         }
+                                    }
+                                }
+                            }
+
+                            // 2c. 2D Skeletal Rig Keyframe Diamonds Track Row
+                            if (rigKeyTicks.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(18.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(Color(0xFF00E5FF).copy(alpha = 0.12f))
+                                        .border(0.8.dp, Color(0xFF00E5FF).copy(alpha = 0.45f), RoundedCornerShape(4.dp))
+                                        .testTag("mobile_rig_keyframe_track")
+                                ) {
+                                    rigKeyTicks.forEach { rTick ->
+                                        Text(
+                                            text = "◆",
+                                            fontSize = 9.sp,
+                                            color = Color(0xFF00E5FF),
+                                            modifier = Modifier
+                                                .align(Alignment.CenterStart)
+                                                .offset(x = (rTick * dpPerTick + 4f).dp)
+                                        )
                                     }
                                 }
                             }
