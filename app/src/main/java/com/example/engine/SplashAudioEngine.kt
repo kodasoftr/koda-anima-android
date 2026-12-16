@@ -445,4 +445,178 @@ object SplashAudioEngine {
         )
         return out
     }
+
+    private val aboutLoopCounter = AtomicLong(0L)
+
+    @Volatile
+    private var aboutTrack: AudioTrack? = null
+
+    /**
+     * Synthesizes a dreamy cosmic PS2 ambient synthesizer loop purely in Kotlin code (no audio files)
+     * featuring warm shimmering FM crystal pads, deep sub-bass swells, and glassy harp chimes.
+     * Seamless at cycle boundaries (12.0s period by default).
+     */
+    fun generatePs2AboutAmbientSamples(
+        sampleCount: Int,
+        sampleRate: Int = 22050,
+        startSampleIndex: Int = 0
+    ): ShortArray {
+        val count = sampleCount.coerceAtLeast(1)
+        val sr = sampleRate.coerceAtLeast(8000)
+        val out = ShortArray(count)
+        val loopPeriodSec = 12.0
+        val chordRoots = doubleArrayOf(110.0, 87.31, 98.0, 82.41) // Am9 -> Fmaj7 -> G6 -> Em7
+        val chordSparkles = doubleArrayOf(
+            659.25, 783.99, 987.77, 1318.51,
+            523.25, 659.25, 880.00, 1046.50,
+            587.33, 783.99, 987.77, 1174.66,
+            493.88, 659.25, 783.99, 987.77
+        )
+
+        for (i in 0 until count) {
+            val idx = startSampleIndex + i
+            val t = idx.toDouble() / sr
+            val loopT = t % loopPeriodSec
+            val barIdx = ((loopT / 3.0).toInt()).coerceIn(0, 3)
+            val barT = loopT - barIdx * 3.0
+            val root = chordRoots[barIdx]
+
+            // Smooth cross-faded cosmic pad envelope per 3-second chord bar
+            val barAttack = (barT / 0.45).coerceIn(0.0, 1.0)
+            val barRelease = ((3.0 - barT) / 0.55).coerceIn(0.0, 1.0)
+            val padEnv = barAttack * barRelease
+
+            // Deep warm sub + fifth + 9th FM shimmer
+            val lfo = 0.5 + 0.5 * fastSinCycles(0.22 * t)
+            val mod = fastSinCycles(root * 2.0 * t)
+            val padRoot = fastSinCycles(root * t + (0.28 * lfo / TWO_PI) * mod)
+            val padFifth = fastSinCycles(root * 1.498 * t) * 0.55
+            val padOctave = fastSinCycles(root * 2.004 * t) * 0.42
+            val padNinth = fastSinCycles(root * 2.248 * t) * (0.24 + 0.16 * lfo)
+            var sum = (padRoot * 0.36 + padFifth + padOctave + padNinth) * padEnv * 0.34
+
+            // Glassy PS2 crystal chimes triggered every 0.75s
+            val stepIdx = ((loopT / 0.75).toInt()).coerceIn(0, 15)
+            val chimeT = loopT - stepIdx * 0.75
+            if (chimeT >= 0.0 && chimeT < 1.35) {
+                val chimeEnv = (1.0 - exp(-chimeT * 52.0)) * exp(-chimeT * 2.7)
+                val chimeFreq = chordSparkles[stepIdx]
+                val bellMod = fastSinCycles(chimeFreq * 2.41 * chimeT)
+                val chimeOsc = fastSinCycles(chimeFreq * chimeT + (0.45 * exp(-chimeT * 3.5) / TWO_PI) * bellMod)
+                sum += chimeOsc * chimeEnv * 0.22
+            }
+
+            // Soft global entry fade-in (first 0.35s)
+            val globalFade = if (t < 0.35) (t / 0.35) else 1.0
+            val shaped = tanh(sum * globalFade).coerceIn(-0.96, 0.96) * 0.44
+            out[i] = (shaped * Short.MAX_VALUE).toInt().toShort()
+        }
+        return out
+    }
+
+    fun playPs2AboutAmbientLoop(context: Context? = null) {
+        val mySession = aboutLoopCounter.incrementAndGet()
+        stopPs2AboutTrackOnly()
+
+        val t = Thread({
+            var track: AudioTrack? = null
+            try {
+                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
+                if (aboutLoopCounter.get() != mySession) return@Thread
+
+                val sr = 22050
+                val chunkLen = 2048
+                val minBuf = AudioTrack.getMinBufferSize(
+                    sr,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                ).coerceAtLeast(4096)
+
+                val created = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sr)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .setBufferSizeInBytes((minBuf * 3).coerceAtLeast(16384))
+                    .build()
+
+                if (aboutLoopCounter.get() != mySession || created.state != AudioTrack.STATE_INITIALIZED) {
+                    runCatching { created.release() }
+                    return@Thread
+                }
+
+                track = created
+                aboutTrack = created
+                runCatching { created.setVolume(0.85f) }
+
+                var sampleCursor = 0
+                val loopWrapSamples = sr * 12 // exact 12-second harmonic wrap
+                var prefilled = 0
+                var started = false
+
+                while (aboutLoopCounter.get() == mySession) {
+                    val buf = generatePs2AboutAmbientSamples(
+                        sampleCount = chunkLen,
+                        sampleRate = sr,
+                        startSampleIndex = sampleCursor
+                    )
+                    if (aboutLoopCounter.get() != mySession) break
+                    val written = created.write(buf, 0, buf.size, AudioTrack.WRITE_BLOCKING)
+                    if (written < 0) break
+                    sampleCursor = (sampleCursor + chunkLen) % loopWrapSamples
+                    prefilled++
+                    if (!started && prefilled >= 2) {
+                        created.play()
+                        started = true
+                    }
+                }
+            } catch (_: Throwable) {
+                // Safe no-op under Robolectric / muted environments
+            } finally {
+                if (track != null) {
+                    if (aboutTrack === track) aboutTrack = null
+                    runCatching {
+                        if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                            track.pause()
+                            track.flush()
+                            track.stop()
+                        }
+                        track.release()
+                    }
+                }
+            }
+        }, "KodanimaAboutSynth-$mySession")
+        t.isDaemon = true
+        t.start()
+    }
+
+    fun stopPs2AboutAmbient() {
+        aboutLoopCounter.incrementAndGet()
+        stopPs2AboutTrackOnly()
+    }
+
+    private fun stopPs2AboutTrackOnly() {
+        val tr = aboutTrack
+        aboutTrack = null
+        if (tr != null) {
+            runCatching {
+                if (tr.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    tr.pause()
+                    tr.flush()
+                    tr.stop()
+                }
+                tr.release()
+            }
+        }
+    }
 }

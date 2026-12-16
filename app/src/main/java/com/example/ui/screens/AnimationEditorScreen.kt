@@ -38,6 +38,8 @@ import androidx.compose.material.icons.filled.FormatPaint
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Gesture
 import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.RotateLeft
@@ -730,6 +732,45 @@ fun AnimationEditorScreen(
                     pendingAnimTextCenter = Pair(wx, wy)
                     showAnimTextDialog = true
                 },
+                onSelectionArrowTap = { wx, wy ->
+                    viewModel.selectAnimationElementAt(wx, wy)
+                },
+                onRotateSelection = { dDeg ->
+                    viewModel.rotateSelection(dDeg)
+                },
+                onScaleSelection = { factor ->
+                    viewModel.scaleSelection(factor)
+                },
+                onSkewSelection = { sx, sy ->
+                    viewModel.updateSelectionSkew(sx, sy)
+                },
+                onGradientTransform = { ox, oy, ang, sc ->
+                    viewModel.updateSelectedGradientTransform(ox, oy, ang, sc)
+                },
+                onResizeAnimText = { kind, id, newW, newH ->
+                    val curF = uiState.project.frames.getOrNull(uiState.currentFrameIndex)
+                    if (kind == 1) {
+                        curF?.balloons?.firstOrNull { it.id == id && !it.isLocked }?.let { b ->
+                            viewModel.updateAnimationBalloon(b.copy(width = newW, height = newH), recordUndo = false)
+                        }
+                    } else {
+                        curF?.looseTexts?.firstOrNull { it.id == id && !it.isLocked }?.let { lt ->
+                            viewModel.updateAnimationLooseText(lt.copy(width = newW, height = newH), recordUndo = false)
+                        }
+                    }
+                },
+                onRotateAnimText = { kind, id, deg ->
+                    val curF = uiState.project.frames.getOrNull(uiState.currentFrameIndex)
+                    if (kind == 1) {
+                        curF?.balloons?.firstOrNull { it.id == id && !it.isLocked }?.let { b ->
+                            viewModel.updateAnimationBalloon(b.copy(rotationDeg = deg), recordUndo = false)
+                        }
+                    } else {
+                        curF?.looseTexts?.firstOrNull { it.id == id && !it.isLocked }?.let { lt ->
+                            viewModel.updateAnimationLooseText(lt.copy(rotationDeg = deg), recordUndo = false)
+                        }
+                    }
+                },
                 selectedRigId = uiState.selectedRigId,
                 selectedBoneId = uiState.selectedBoneId,
                 isWeightPaintMode = uiState.isWeightPaintMode,
@@ -1095,6 +1136,49 @@ fun AnimationEditorScreen(
                             IconButton(onClick = { viewModel.scaleSelection(1.15f) }, modifier = Modifier.size(32.dp)) {
                                 Icon(Icons.Default.ZoomIn, contentDescription = "Aumentar Escala", tint = textColor, modifier = Modifier.size(18.dp))
                             }
+                            Text(
+                                text = "Incl-",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = textColor,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { viewModel.updateSelectionSkew(-0.12f, 0f) }
+                                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                            )
+                            Text(
+                                text = "Incl+",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = textColor,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { viewModel.updateSelectionSkew(0.12f, 0f) }
+                                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                            )
+                            Text(
+                                text = "${(uiState.activeSelection.opacity * 100f).roundToInt()}%",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = accentColor,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        val nextOp = when {
+                                            uiState.activeSelection.opacity > 0.85f -> 0.70f
+                                            uiState.activeSelection.opacity > 0.50f -> 0.40f
+                                            else -> 1.0f
+                                        }
+                                        viewModel.updateSelectionOpacity(nextOp)
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                            )
+                            IconButton(onClick = { viewModel.bringSelectionForward() }, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Trazer para Frente", tint = textColor, modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(onClick = { viewModel.sendSelectionBackward() }, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Enviar para Trás", tint = textColor, modifier = Modifier.size(18.dp))
+                            }
                             IconButton(onClick = {
                                 viewModel.copySelection()
                                 Toast.makeText(context, "Seleção copiada!", Toast.LENGTH_SHORT).show()
@@ -1307,6 +1391,8 @@ fun AnimationEditorScreen(
                         onOpenBrushStudio = { viewModel.toggleBrushStudio() },
                         eraserSize = uiState.eraserSize,
                         onChangeEraserSize = { viewModel.setEraserSize(it) },
+                        stabilizerLevel = uiState.project.stabilizerLevel,
+                        onChangeStabilizerLevel = { viewModel.setAnimationStabilizerLevel(it) },
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .padding(start = 8.dp)
@@ -1332,6 +1418,8 @@ fun AnimationEditorScreen(
                 onClose = { viewModel.closeBrushStudio() },
                 currentPrimaryColor = uiState.currentColor,
                 onChangePrimaryColor = { viewModel.setColor(it) },
+                stabilizerLevel = uiState.project.stabilizerLevel,
+                onChangeStabilizerLevel = { viewModel.setAnimationStabilizerLevel(it) },
                 troinhaPresets = uiState.troinhaPresets,
                 bobPresets = uiState.bobPresets,
                 onSaveTroinhaPreset = { name, sz, op, params, keyCode, ctrl, shift ->
@@ -1473,47 +1561,77 @@ fun AnimationEditorScreen(
                 )
             }
 
-            // Quick trigger for Animation 2D Speech Balloons / Loose SFX Text / Embedded Fonts
-            if (!uiState.isCameraTimelineOpen && uiState.selectedTool == ToolType.TEXT && !uiState.isZenModeActive) {
-                Surface(
+            // Clean quick trigger for Animation 2D Free Text & Speech Balloons (no cluttered bars)
+            val hasSelectedAnimText = uiState.animSelectedBalloonId != null || uiState.animSelectedLooseTextId != null
+            if (!uiState.isCameraTimelineOpen && !uiState.isZenModeActive &&
+                (uiState.selectedTool == ToolType.TEXT || (uiState.selectedTool == ToolType.SELECTION_ARROW && hasSelectedAnimText))
+            ) {
+                Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 14.dp)
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(22.dp))
-                        .clickable {
-                            pendingAnimTextCenter = Pair(
-                                uiState.project.resolution.width * 0.5f,
-                                uiState.project.resolution.height * 0.35f
-                            )
-                            showAnimTextDialog = true
-                        }
-                        .border(1.2.dp, accentColor, RoundedCornerShape(22.dp))
-                        .shadow(8.dp, RoundedCornerShape(22.dp))
-                        .testTag("anim_open_text_editor_btn"),
-                    color = panelColor.copy(alpha = 0.95f)
+                        .padding(bottom = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    if (!hasSelectedAnimText) {
+                        Surface(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(22.dp))
+                                .clickable {
+                                    viewModel.createAnimationFreeLooseTextQuick(
+                                        uiState.project.resolution.width * 0.5f,
+                                        uiState.project.resolution.height * 0.35f
+                                    )
+                                }
+                                .border(1.2.dp, OrangeAccent, RoundedCornerShape(22.dp))
+                                .shadow(8.dp, RoundedCornerShape(22.dp))
+                                .testTag("anim_quick_free_text_btn"),
+                            color = panelColor.copy(alpha = 0.95f)
+                        ) {
+                            Text(
+                                text = "+ Texto Livre",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = OrangeAccent,
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)
+                            )
+                        }
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(22.dp))
+                            .clickable {
+                                pendingAnimTextCenter = Pair(
+                                    uiState.project.resolution.width * 0.5f,
+                                    uiState.project.resolution.height * 0.35f
+                                )
+                                showAnimTextDialog = true
+                            }
+                            .border(1.2.dp, accentColor, RoundedCornerShape(22.dp))
+                            .shadow(8.dp, RoundedCornerShape(22.dp))
+                            .testTag("anim_open_text_editor_btn"),
+                        color = panelColor.copy(alpha = 0.95f)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.TextFields,
-                            contentDescription = strings.toolTextLabel,
-                            tint = accentColor,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = if (uiState.animSelectedBalloonId != null || uiState.animSelectedLooseTextId != null) {
-                                "Editar ${strings.toolTextLabel}"
-                            } else {
-                                "+ ${strings.toolTextLabel}"
-                            },
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = textColor
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.TextFields,
+                                contentDescription = strings.toolTextLabel,
+                                tint = accentColor,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (hasSelectedAnimText) "Editar Texto" else "Configurar ${strings.toolTextLabel}",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = textColor
+                            )
+                        }
                     }
                 }
             }

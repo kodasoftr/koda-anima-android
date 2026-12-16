@@ -16,7 +16,8 @@ enum class ToolType(val labelPt: String, val labelEn: String) {
     CIRCLE("Círculo", "Circle"),
     EYEDROPPER("Conta-gotas", "Eyedropper"),
     TEXT("Texto & Balão", "Text & Balloon"),
-    RIG_BONES("Ossos & Malha", "Bones & Mesh")
+    RIG_BONES("Ossos & Malha", "Bones & Mesh"),
+    SELECTION_ARROW("Seleção", "Selection")
 }
 
 /**
@@ -87,7 +88,10 @@ data class SelectionRegion(
     val capturedStrokes: List<DrawingStroke> = emptyList(),
     val hiddenSourceStrokeIds: Set<String> = emptySet(),
     val outsideReplacementStrokes: List<DrawingStroke> = emptyList(),
-    val isInverted: Boolean = false
+    val isInverted: Boolean = false,
+    val skewX: Float = 0f,
+    val skewY: Float = 0f,
+    val opacity: Float = 1.0f
 ) {
     val width: Float get() = (maxX - minX).coerceAtLeast(1f)
     val height: Float get() = (maxY - minY).coerceAtLeast(1f)
@@ -127,6 +131,9 @@ data class DrawingStroke(
     val bucketFillModeName: String = "SOLID",
     val bucketGradientTypeName: String = "LINEAR",
     val bucketGradientAngleDeg: Float = 0f,
+    val bucketGradientOffsetX: Float = 0f,
+    val bucketGradientOffsetY: Float = 0f,
+    val bucketGradientScale: Float = 1.0f,
     val bucketGradientStopsJson: String? = null,
     val bucketTextureUri: String? = null,
     val bucketTextureScale: Float = 1.0f,
@@ -536,6 +543,7 @@ data class AnimationProject(
     val rigSetups: List<RigSetup> = emptyList(),
     val exportDirectoryUri: String = "",
     val renderEnhancement: RenderEnhancementSettings = RenderEnhancementSettings(),
+    val stabilizerLevel: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )

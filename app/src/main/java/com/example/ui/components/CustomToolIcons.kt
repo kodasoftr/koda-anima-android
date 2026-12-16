@@ -249,3 +249,195 @@ fun InlineNumericPxInput(
         }
     }
 }
+
+/**
+ * Custom Canvas icon: an open window frame with layered paper sheets peeking inside,
+ * designed to pair harmoniously (icon-only) beside NewProjectPaperIcon in the floating Home tray.
+ */
+@Composable
+fun ImportWindowPapersIcon(
+    tint: Color,
+    accentColor: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 26.dp
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val strokeW = (w * 0.075f).coerceAtLeast(1.5f)
+
+        // Open outer window frame
+        val frameLeft = w * 0.12f
+        val frameTop = h * 0.14f
+        val frameW = w * 0.76f
+        val frameH = h * 0.72f
+        drawRoundRect(
+            color = tint.copy(alpha = 0.08f),
+            topLeft = Offset(frameLeft, frameTop),
+            size = Size(frameW, frameH),
+            cornerRadius = CornerRadius(w * 0.12f, w * 0.12f)
+        )
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(frameLeft, frameTop),
+            size = Size(frameW, frameH),
+            cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
+            style = Stroke(width = strokeW, join = StrokeJoin.Round)
+        )
+
+        // Window top bar divider & subtle dots
+        val barY = frameTop + frameH * 0.24f
+        drawLine(
+            color = tint.copy(alpha = 0.55f),
+            start = Offset(frameLeft, barY),
+            end = Offset(frameLeft + frameW, barY),
+            strokeWidth = strokeW * 0.7f
+        )
+        val dotY = frameTop + frameH * 0.12f
+        drawCircle(color = accentColor, radius = strokeW * 0.58f, center = Offset(frameLeft + w * 0.11f, dotY))
+        drawCircle(color = tint.copy(alpha = 0.55f), radius = strokeW * 0.50f, center = Offset(frameLeft + w * 0.21f, dotY))
+
+        // Back tilted paper inside window
+        rotate(degrees = -9f, pivot = Offset(w * 0.44f, h * 0.60f)) {
+            drawRoundRect(
+                color = accentColor.copy(alpha = 0.24f),
+                topLeft = Offset(w * 0.25f, h * 0.40f),
+                size = Size(w * 0.28f, h * 0.34f),
+                cornerRadius = CornerRadius(w * 0.06f, w * 0.06f)
+            )
+            drawRoundRect(
+                color = accentColor,
+                topLeft = Offset(w * 0.25f, h * 0.40f),
+                size = Size(w * 0.28f, h * 0.34f),
+                cornerRadius = CornerRadius(w * 0.06f, w * 0.06f),
+                style = Stroke(width = strokeW * 0.82f)
+            )
+        }
+
+        // Front upright paper inside window
+        rotate(degrees = 7f, pivot = Offset(w * 0.56f, h * 0.60f)) {
+            val px = w * 0.45f
+            val py = h * 0.37f
+            val pw = w * 0.30f
+            val ph = h * 0.37f
+            drawRoundRect(
+                color = tint.copy(alpha = 0.18f),
+                topLeft = Offset(px, py),
+                size = Size(pw, ph),
+                cornerRadius = CornerRadius(w * 0.06f, w * 0.06f)
+            )
+            drawRoundRect(
+                color = tint,
+                topLeft = Offset(px, py),
+                size = Size(pw, ph),
+                cornerRadius = CornerRadius(w * 0.06f, w * 0.06f),
+                style = Stroke(width = strokeW * 0.88f)
+            )
+            drawLine(
+                color = accentColor,
+                start = Offset(px + pw * 0.24f, py + ph * 0.38f),
+                end = Offset(px + pw * 0.76f, py + ph * 0.38f),
+                strokeWidth = strokeW * 0.68f,
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                color = tint.copy(alpha = 0.70f),
+                start = Offset(px + pw * 0.24f, py + ph * 0.62f),
+                end = Offset(px + pw * 0.68f, py + ph * 0.62f),
+                strokeWidth = strokeW * 0.68f,
+                cap = StrokeCap.Round
+            )
+        }
+    }
+}
+
+/**
+ * Custom Canvas icon: clean folded paper sheet with subtle lines & crisp '+' badge,
+ * designed to match ImportWindowPapersIcon visually in weight and proportion.
+ */
+@Composable
+fun NewProjectPaperIcon(
+    tint: Color,
+    accentColor: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 26.dp
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val strokeW = (w * 0.075f).coerceAtLeast(1.5f)
+
+        val left = w * 0.20f
+        val top = h * 0.12f
+        val right = w * 0.76f
+        val bottom = h * 0.86f
+        val fold = w * 0.17f
+
+        val sheetPath = Path().apply {
+            moveTo(left + w * 0.07f, top)
+            lineTo(right - fold, top)
+            lineTo(right, top + fold)
+            lineTo(right, bottom - w * 0.07f)
+            quadraticTo(right, bottom, right - w * 0.07f, bottom)
+            lineTo(left + w * 0.07f, bottom)
+            quadraticTo(left, bottom, left, bottom - w * 0.07f)
+            lineTo(left, top + w * 0.07f)
+            quadraticTo(left, top, left + w * 0.07f, top)
+            close()
+        }
+        drawPath(path = sheetPath, color = tint.copy(alpha = 0.14f))
+        drawPath(
+            path = sheetPath,
+            color = tint,
+            style = Stroke(width = strokeW, join = StrokeJoin.Round)
+        )
+
+        val foldPath = Path().apply {
+            moveTo(right - fold, top)
+            lineTo(right - fold, top + fold)
+            lineTo(right, top + fold)
+        }
+        drawPath(
+            path = foldPath,
+            color = tint.copy(alpha = 0.85f),
+            style = Stroke(width = strokeW * 0.78f, join = StrokeJoin.Round)
+        )
+
+        drawLine(
+            color = tint.copy(alpha = 0.55f),
+            start = Offset(left + w * 0.12f, h * 0.44f),
+            end = Offset(right - w * 0.14f, h * 0.44f),
+            strokeWidth = strokeW * 0.7f,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = tint.copy(alpha = 0.42f),
+            start = Offset(left + w * 0.12f, h * 0.58f),
+            end = Offset(right - w * 0.22f, h * 0.58f),
+            strokeWidth = strokeW * 0.7f,
+            cap = StrokeCap.Round
+        )
+
+        // Crisp harmonic '+' badge
+        val cx = w * 0.74f
+        val cy = h * 0.74f
+        val br = w * 0.175f
+        drawCircle(color = accentColor, radius = br, center = Offset(cx, cy))
+        val plusArm = br * 0.50f
+        drawLine(
+            color = Color.Black,
+            start = Offset(cx - plusArm, cy),
+            end = Offset(cx + plusArm, cy),
+            strokeWidth = strokeW * 0.88f,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = Color.Black,
+            start = Offset(cx, cy - plusArm),
+            end = Offset(cx, cy + plusArm),
+            strokeWidth = strokeW * 0.88f,
+            cap = StrokeCap.Round
+        )
+    }
+}
+

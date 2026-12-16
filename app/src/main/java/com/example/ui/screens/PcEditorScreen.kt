@@ -78,6 +78,7 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Loop
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.NearMe
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhoneAndroid
@@ -853,6 +854,49 @@ fun PcEditorScreen(
                         IconButton(onClick = { viewModel.scaleSelection(1.15f) }, modifier = Modifier.size(30.dp)) {
                             Icon(Icons.Default.ZoomIn, contentDescription = "Aumentar Escala", tint = Color(currentTheme.text), modifier = Modifier.size(16.dp))
                         }
+                        Text(
+                            text = "Incl-",
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(currentTheme.text),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { viewModel.updateSelectionSkew(-0.12f, 0f) }
+                                .padding(horizontal = 5.dp, vertical = 4.dp)
+                        )
+                        Text(
+                            text = "Incl+",
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(currentTheme.text),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { viewModel.updateSelectionSkew(0.12f, 0f) }
+                                .padding(horizontal = 5.dp, vertical = 4.dp)
+                        )
+                        Text(
+                            text = "${(uiState.activeSelection.opacity * 100f).roundToInt()}%",
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(currentTheme.accent),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    val nextOp = when {
+                                        uiState.activeSelection.opacity > 0.85f -> 0.70f
+                                        uiState.activeSelection.opacity > 0.50f -> 0.40f
+                                        else -> 1.0f
+                                    }
+                                    viewModel.updateSelectionOpacity(nextOp)
+                                }
+                                .padding(horizontal = 5.dp, vertical = 4.dp)
+                        )
+                        IconButton(onClick = { viewModel.bringSelectionForward() }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Trazer para Frente", tint = Color(currentTheme.text), modifier = Modifier.size(16.dp))
+                        }
+                        IconButton(onClick = { viewModel.sendSelectionBackward() }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Enviar para Trás", tint = Color(currentTheme.text), modifier = Modifier.size(16.dp))
+                        }
                         IconButton(onClick = {
                             viewModel.copySelection()
                             Toast.makeText(context, "Seleção copiada!", Toast.LENGTH_SHORT).show()
@@ -1110,6 +1154,16 @@ fun PcEditorScreen(
                                 onClick = { viewModel.selectTool(ToolType.MAGIC_WAND) }
                             )
 
+                            DesktopToolButton(
+                                icon = Icons.Default.NearMe,
+                                tooltip = "Selecionar / Transformar (V)",
+                                isSelected = uiState.selectedTool == ToolType.SELECTION_ARROW,
+                                accentColor = Color(currentTheme.accent),
+                                defaultTint = themeText,
+                                testTag = "tool_selection_arrow",
+                                onClick = { viewModel.selectTool(ToolType.SELECTION_ARROW) }
+                            )
+
                             DesktopCustomToolButton(
                                 tooltip = "Laço de Seleção (S)",
                                 isSelected = uiState.selectedTool == ToolType.LASSO,
@@ -1234,6 +1288,8 @@ fun PcEditorScreen(
                 onRandomizeTroinha = { p -> viewModel.randomizeTroinhaMechanics(p) },
                 isMultiplayerActive = uiState.multiplayerRole != com.example.model.MultiplayerRole.NONE,
                 onShareBrushLan = { viewModel.forceShareActiveBrush() },
+                stabilizerLevel = uiState.project.stabilizerLevel,
+                onChangeStabilizerLevel = { viewModel.setAnimationStabilizerLevel(it) },
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .padding(start = 62.dp)
@@ -1902,6 +1958,45 @@ private fun PcEditorCanvasViewport(
             }
         },
         onOpenAnimTextEditor = onOpenAnimTextEditor,
+        onSelectionArrowTap = { wx, wy ->
+            viewModel.selectAnimationElementAt(wx, wy)
+        },
+        onRotateSelection = { dDeg ->
+            viewModel.rotateSelection(dDeg)
+        },
+        onScaleSelection = { factor ->
+            viewModel.scaleSelection(factor)
+        },
+        onSkewSelection = { sx, sy ->
+            viewModel.updateSelectionSkew(sx, sy)
+        },
+        onGradientTransform = { ox, oy, ang, sc ->
+            viewModel.updateSelectedGradientTransform(ox, oy, ang, sc)
+        },
+        onResizeAnimText = { kind, id, newW, newH ->
+            val curF = uiState.project.frames.getOrNull(uiState.currentFrameIndex)
+            if (kind == 1) {
+                curF?.balloons?.firstOrNull { it.id == id && !it.isLocked }?.let { b ->
+                    viewModel.updateAnimationBalloon(b.copy(width = newW, height = newH), recordUndo = false)
+                }
+            } else {
+                curF?.looseTexts?.firstOrNull { it.id == id && !it.isLocked }?.let { lt ->
+                    viewModel.updateAnimationLooseText(lt.copy(width = newW, height = newH), recordUndo = false)
+                }
+            }
+        },
+        onRotateAnimText = { kind, id, deg ->
+            val curF = uiState.project.frames.getOrNull(uiState.currentFrameIndex)
+            if (kind == 1) {
+                curF?.balloons?.firstOrNull { it.id == id && !it.isLocked }?.let { b ->
+                    viewModel.updateAnimationBalloon(b.copy(rotationDeg = deg), recordUndo = false)
+                }
+            } else {
+                curF?.looseTexts?.firstOrNull { it.id == id && !it.isLocked }?.let { lt ->
+                    viewModel.updateAnimationLooseText(lt.copy(rotationDeg = deg), recordUndo = false)
+                }
+            }
+        },
         selectedRigId = uiState.selectedRigId,
         selectedBoneId = uiState.selectedBoneId,
         isWeightPaintMode = uiState.isWeightPaintMode,
@@ -1958,40 +2053,70 @@ private fun BoxScope.PcEditorTextAndRigOverlays(
     textLabel: String,
     onOpenTextEditor: () -> Unit
 ) {
-    if (!uiState.isCameraTimelineOpen && uiState.selectedTool == ToolType.TEXT && !uiState.isZenModeActive) {
-        Surface(
+    val hasSelAnimText = uiState.animSelectedBalloonId != null || uiState.animSelectedLooseTextId != null
+    if (!uiState.isCameraTimelineOpen && !uiState.isZenModeActive &&
+        (uiState.selectedTool == ToolType.TEXT || (uiState.selectedTool == ToolType.SELECTION_ARROW && hasSelAnimText))
+    ) {
+        Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = 56.dp)
-                .minimumInteractiveComponentSize()
-                .clip(RoundedCornerShape(22.dp))
-                .clickable { onOpenTextEditor() }
-                .border(1.2.dp, Color(currentTheme.accent), RoundedCornerShape(22.dp))
-                .shadow(8.dp, RoundedCornerShape(22.dp))
-                .testTag("pc_open_text_editor_btn"),
-            color = Color(currentTheme.panel).copy(alpha = 0.95f)
+                .padding(top = 56.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            if (!hasSelAnimText) {
+                Surface(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(22.dp))
+                        .clickable {
+                            viewModel.createAnimationFreeLooseTextQuick(
+                                uiState.project.resolution.width * 0.5f,
+                                uiState.project.resolution.height * 0.35f
+                            )
+                        }
+                        .border(1.2.dp, OrangeAccent, RoundedCornerShape(22.dp))
+                        .shadow(8.dp, RoundedCornerShape(22.dp))
+                        .testTag("pc_quick_free_text_btn"),
+                    color = Color(currentTheme.panel).copy(alpha = 0.95f)
+                ) {
+                    Text(
+                        text = "+ Texto Livre",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = OrangeAccent,
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)
+                    )
+                }
+            }
+            Surface(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(22.dp))
+                    .clickable { onOpenTextEditor() }
+                    .border(1.2.dp, Color(currentTheme.accent), RoundedCornerShape(22.dp))
+                    .shadow(8.dp, RoundedCornerShape(22.dp))
+                    .testTag("pc_open_text_editor_btn"),
+                color = Color(currentTheme.panel).copy(alpha = 0.95f)
             ) {
-                Icon(
-                    imageVector = Icons.Default.TextFields,
-                    contentDescription = textLabel,
-                    tint = Color(currentTheme.accent),
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    text = if (uiState.animSelectedBalloonId != null || uiState.animSelectedLooseTextId != null) {
-                        "Editar $textLabel"
-                    } else {
-                        "+ $textLabel"
-                    },
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = themeText
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.TextFields,
+                        contentDescription = textLabel,
+                        tint = Color(currentTheme.accent),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = if (hasSelAnimText) "Editar Texto" else "Configurar $textLabel",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = themeText
+                    )
+                }
             }
         }
     }
@@ -2899,7 +3024,7 @@ private fun PcEditorTimelineLayersSidebar(
     projectLayers: List<Layer>,
     symbolTrackCount: Int,
     audioAsset: com.example.model.SpecialMediaAsset?,
-    videoAsset: com.example.model.MediaAsset?,
+    videoAsset: com.example.model.SpecialMediaAsset?,
     isShiftHeld: Boolean,
     isMultiSelectMode: Boolean,
     onFocusZoneChange: (StudioFocusZone) -> Unit,
@@ -3198,8 +3323,8 @@ private fun PcEditorTimelineTracksArea(
     projectLayers: List<Layer>,
     symbolTrackCount: Int,
     fps: Int,
-    audioAsset: com.example.model.MediaAsset?,
-    videoAsset: com.example.model.MediaAsset?,
+    audioAsset: com.example.model.SpecialMediaAsset?,
+    videoAsset: com.example.model.SpecialMediaAsset?,
     isShiftHeld: Boolean,
     isMultiSelectMode: Boolean,
     draggingCel: Pair<Int, Int>?,

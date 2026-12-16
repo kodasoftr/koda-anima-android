@@ -114,7 +114,9 @@ fun BrushStudioDrawer(
     onSelectBobPreset: ((BobCustomPreset) -> Unit)? = null,
     onRandomizeTroinha: ((BrushDynamicParams) -> BrushDynamicParams)? = null,
     isMultiplayerActive: Boolean = false,
-    onShareBrushLan: (() -> Unit)? = null
+    onShareBrushLan: (() -> Unit)? = null,
+    stabilizerLevel: Int = 0,
+    onChangeStabilizerLevel: ((Int) -> Unit)? = null
 ) {
     if (visible) {
         BackHandler { onClose() }
@@ -608,6 +610,18 @@ fun BrushStudioDrawer(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+
+                    if (onChangeStabilizerLevel != null) {
+                        BrushParamSlider(
+                            label = "Estabilizador de Traço",
+                            valueText = "$stabilizerLevel / 10",
+                            value = stabilizerLevel.toFloat(),
+                            range = 0f..10f,
+                            accentColor = accentColor,
+                            textColor = textColor,
+                            testTag = "brush_studio_stabilizer_slider"
+                        ) { onChangeStabilizerLevel(it.roundToInt().coerceIn(0, 10)) }
+                    }
 
                     // --- Dedicated Custom Brush Studio Controls (Goiaba, Araçá, Troinha, Bob, Lorico, Trático) ---
                     when (editCustomStyle) {
@@ -1397,6 +1411,7 @@ private fun BrushParamSlider(
     range: ClosedFloatingPointRange<Float>,
     accentColor: Color,
     textColor: Color,
+    testTag: String? = null,
     onValueChange: (Float) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -1417,7 +1432,9 @@ private fun BrushParamSlider(
                 activeTrackColor = accentColor,
                 inactiveTrackColor = accentColor.copy(alpha = 0.2f)
             ),
-            modifier = Modifier.height(26.dp)
+            modifier = Modifier
+                .height(26.dp)
+                .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
         )
     }
 }

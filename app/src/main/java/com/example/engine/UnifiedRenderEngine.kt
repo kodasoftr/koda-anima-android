@@ -5,8 +5,10 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.RectF
 import android.os.SystemClock
+import com.example.model.AnimationProject
 import com.example.model.Layer
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
@@ -275,6 +277,89 @@ class UnifiedRenderEngine(
                     val eMinY = (sMinY - pad).coerceAtLeast(clampMinY)
                     val eMaxX = (sMaxX + pad).coerceAtMost(clampMaxX)
                     val eMaxY = (sMaxY + pad).coerceAtMost(clampMaxY)
+                    if (eMinX < -2f || eMinY < -2f || eMaxX > safeW + 2f || eMaxY > safeH + 2f) {
+                        hasOff = true
+                        if (eMinX < minX) minX = eMinX
+                        if (eMinY < minY) minY = eMinY
+                        if (eMaxX > maxX) maxX = eMaxX
+                        if (eMaxY > maxY) maxY = eMaxY
+                    }
+                }
+            }
+            return UnifiedLayerWorldBounds(minX, minY, maxX, maxY, hasOff)
+        }
+
+        fun computeUnifiedSymbolsWorldBounds(
+            project: AnimationProject,
+            projW: Float,
+            projH: Float
+        ): UnifiedLayerWorldBounds {
+            val safeW = projW.coerceAtLeast(1f)
+            val safeH = projH.coerceAtLeast(1f)
+            var minX = 0f
+            var minY = 0f
+            var maxX = safeW
+            var maxY = safeH
+            var hasOff = false
+            if (project.symbolInstances.isEmpty() || project.symbols.isEmpty()) {
+                return UnifiedLayerWorldBounds(minX, minY, maxX, maxY, false)
+            }
+            val clampMinX = -safeW * 0.85f
+            val clampMinY = -safeH * 0.85f
+            val clampMaxX = safeW * 1.85f
+            val clampMaxY = safeH * 1.85f
+            val symById = project.symbols.associateBy { it.id }
+
+            for (inst in project.symbolInstances) {
+                if (!inst.isVisible) continue
+                val sym = symById[inst.symbolId]
+                var sMinX = 0f
+                var sMinY = 0f
+                var sMaxX = safeW
+                var sMaxY = safeH
+                if (sym != null && sym.internalFrames.isNotEmpty()) {
+                    var foundPt = false
+                    var lMinX = Float.MAX_VALUE
+                    var lMinY = Float.MAX_VALUE
+                    var lMaxX = -Float.MAX_VALUE
+                    var lMaxY = -Float.MAX_VALUE
+                    for (fr in sym.internalFrames) {
+                        for (ly in fr.layers) {
+                            for (st in ly.strokes) {
+                                if (st.points.isEmpty()) continue
+                                foundPt = true
+                                val pad = (st.brushSize * 1.5f + 12f).coerceAtLeast(8f)
+                                val sx0 = if (st.minX <= st.maxX) st.minX else st.points.minOf { it.x }
+                                val sy0 = if (st.minY <= st.maxY) st.minY else st.points.minOf { it.y }
+                                val sx1 = if (st.minX <= st.maxX) st.maxX else st.points.maxOf { it.x }
+                                val sy1 = if (st.minY <= st.maxY) st.maxY else st.points.maxOf { it.y }
+                                if (sx0 - pad < lMinX) lMinX = sx0 - pad
+                                if (sy0 - pad < lMinY) lMinY = sy0 - pad
+                                if (sx1 + pad > lMaxX) lMaxX = sx1 + pad
+                                if (sy1 + pad > lMaxY) lMaxY = sy1 + pad
+                            }
+                        }
+                    }
+                    if (foundPt) {
+                        sMinX = lMinX
+                        sMinY = lMinY
+                        sMaxX = lMaxX
+                        sMaxY = lMaxY
+                    }
+                }
+                val halfSpan = max(
+                    max(abs(sMinX - safeW * 0.5f), abs(sMaxX - safeW * 0.5f)),
+                    max(abs(sMinY - safeH * 0.5f), abs(sMaxY - safeH * 0.5f))
+                ) * 1.45f
+                val kfs = inst.keyframes
+                if (kfs.isEmpty()) continue
+                for (kf in kfs) {
+                    val sc = max(abs(kf.scaleX), abs(kf.scaleY)).coerceIn(0.1f, 4f)
+                    val r = halfSpan * sc + 16f
+                    val eMinX = (safeW * 0.5f + kf.x - r).coerceAtLeast(clampMinX)
+                    val eMinY = (safeH * 0.5f + kf.y - r).coerceAtLeast(clampMinY)
+                    val eMaxX = (safeW * 0.5f + kf.x + r).coerceAtMost(clampMaxX)
+                    val eMaxY = (safeH * 0.5f + kf.y + r).coerceAtMost(clampMaxY)
                     if (eMinX < -2f || eMinY < -2f || eMaxX > safeW + 2f || eMaxY > safeH + 2f) {
                         hasOff = true
                         if (eMinX < minX) minX = eMinX

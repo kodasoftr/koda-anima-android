@@ -92,6 +92,7 @@ import com.example.engine.KodanimaBitmapPool
 import com.example.engine.KodanimaDispatchers
 import com.example.engine.KodanimaGraphicsEngine
 import com.example.engine.MangaBalloonEngine
+import com.example.engine.MangaPixelOps
 import com.example.engine.MediaAssetManager
 import com.example.engine.NativeGL3DEngine
 import com.example.engine.NativeRustBridge
@@ -210,6 +211,7 @@ private class CanvasBitmapCache {
 
     // Stage 3D composite Symbol plane cache
     var stage3DSymbolBitmap: Bitmap? = null
+    var stage3DSymbolBounds: UnifiedLayerWorldBounds? = null
     var stage3DSymbolKey: Any? = null
 
     // Playback atomic double-buffer (eliminates tile-popping / blank-frame flicker during Play)
@@ -868,6 +870,13 @@ fun CanvasView(
     onMoveAnimBalloon: ((String, Float, Float) -> Unit)? = null,
     onMoveAnimLooseText: ((String, Float, Float) -> Unit)? = null,
     onOpenAnimTextEditor: ((Float, Float) -> Unit)? = null,
+    onSelectionArrowTap: ((Float, Float) -> Unit)? = null,
+    onRotateSelection: ((Float) -> Unit)? = null,
+    onScaleSelection: ((Float) -> Unit)? = null,
+    onSkewSelection: ((Float, Float) -> Unit)? = null,
+    onGradientTransform: ((Float, Float, Float, Float) -> Unit)? = null,
+    onResizeAnimText: ((kind: Int, id: String, newW: Float, newH: Float) -> Unit)? = null,
+    onRotateAnimText: ((kind: Int, id: String, deg: Float) -> Unit)? = null,
     selectedRigId: String? = null,
     selectedBoneId: String? = null,
     isWeightPaintMode: Boolean = false,
@@ -884,6 +893,8 @@ fun CanvasView(
     val currentPoints = remember { mutableStateListOf<StrokePoint>() }
     var isDrawingActive by remember { mutableStateOf(false) }
     var activeStrokeId by remember { mutableStateOf("") }
+    var stabilizerFilteredX by remember { mutableFloatStateOf(0f) }
+    var stabilizerFilteredY by remember { mutableFloatStateOf(0f) }
     var activeStrokeVersion by remember { mutableIntStateOf(0) }
     var canvasLayerVersion by remember { mutableIntStateOf(0) }
     val internalMovieClipTicksState = remember { mutableFloatStateOf(0f) }
@@ -947,12 +958,17 @@ fun CanvasView(
     var isDraggingOnionLampGhost by remember { mutableStateOf(false) }
     var lastOnionLampDragProj by remember { mutableStateOf(Offset.Zero) }
 
-    // Animation 2D Text & 2D Rigging / Bendy-Bone drag states
+    // Animation 2D Text, Selection Arrow & 2D Rigging / Bendy-Bone drag states
+    var selHandleDragMode by remember { mutableIntStateOf(0) } // 0=none, 1=move, 2=rotate, 3=scale, 4=skewX, 5=gradCenter, 6=gradAngleScale
+    var lastGradDragPos by remember { mutableStateOf(Offset.Zero) }
     var draggingTextKind by remember { mutableIntStateOf(0) } // 0=none, 1=balloon, 2=loose
     var draggingTextId by remember { mutableStateOf<String?>(null) }
+    var textHitTarget by remember { mutableStateOf(BalloonHitTarget.NONE) }
     var lastTextDragProj by remember { mutableStateOf(Offset.Zero) }
     var textDownProj by remember { mutableStateOf(Offset.Zero) }
     var textMovedPastSlop by remember { mutableStateOf(false) }
+    var lastTextTapTimeMs by remember { mutableLongStateOf(0L) }
+    var lastTextTapId by remember { mutableStateOf<String?>(null) }
     var draggingRigKind by remember { mutableIntStateOf(0) } // 0=none, 1=pin, 2=bend, 3=pose, 4=weight
     var draggingRigId by remember { mutableStateOf<String?>(null) }
     var draggingRigSubId by remember { mutableStateOf<String?>(null) }
@@ -1215,32 +1231,50 @@ fun CanvasView(
 
             if (project.symbolInstances.isNotEmpty()) {
                 val curMovieTicks = currentMovieClipTicks()
+                val symBounds = UnifiedRenderEngine.computeUnifiedSymbolsWorldBounds(
+                    project = project,
+                    projW = project.resolution.width.toFloat(),
+                    projH = project.resolution.height.toFloat()
+                )
+                val symLongest = max(symBounds.width, symBounds.height).coerceAtLeast(1f)
+                val symScale = if (symLongest > maxCacheDim) maxCacheDim.toFloat() / symLongest else cacheScale.coerceAtMost(1f)
+                val symBmpW = (symBounds.width * symScale).roundToInt().coerceIn(2, maxCacheDim)
+                val symBmpH = (symBounds.height * symScale).roundToInt().coerceIn(2, maxCacheDim)
                 val symHash = KodanimaGraphicsEngine.computeSymbolsContentHash(project.symbols)
-                val symKey = listOf(symHash, project.symbolInstances, effectiveTickFloat, curMovieTicks, cacheW, cacheH)
+                val symKey = listOf(symHash, project.symbolInstances, effectiveTickFloat, curMovieTicks, symBmpW, symBmpH, symBounds)
                 if (cacheHolder.stage3DSymbolKey != symKey || cacheHolder.stage3DSymbolBitmap?.isRecycled != false) {
                     val existingSym = cacheHolder.stage3DSymbolBitmap
-                    val symBmp = if (existingSym != null && !existingSym.isRecycled && existingSym.width == cacheW && existingSym.height == cacheH) {
+                    val symBmp = if (existingSym != null && !existingSym.isRecycled && existingSym.width == symBmpW && existingSym.height == symBmpH) {
                         existingSym.also { it.eraseColor(AndroidColor.TRANSPARENT) }
                     } else {
                         cacheHolder.quarantine(existingSym)
-                        KodanimaBitmapPool.acquire(cacheW, cacheH, Bitmap.Config.ARGB_8888, AndroidColor.TRANSPARENT)
+                        KodanimaBitmapPool.acquire(symBmpW, symBmpH, Bitmap.Config.ARGB_8888, AndroidColor.TRANSPARENT)
                     }
                     val sc = AndroidCanvas(symBmp)
+                    val symMat = AndroidMatrix().apply {
+                        setTranslate(-symBounds.minX, -symBounds.minY)
+                        postScale(symBmpW.toFloat() / symBounds.width.coerceAtLeast(1f), symBmpH.toFloat() / symBounds.height.coerceAtLeast(1f))
+                    }
                     KodanimaGraphicsEngine.drawActiveSymbolsToCanvas(
                         project = project,
                         tickFloat = effectiveTickFloat,
                         canvas = sc,
-                        targetWidth = cacheW,
-                        targetHeight = cacheH,
-                        allowOutOfBounds = false,
+                        targetWidth = project.resolution.width,
+                        targetHeight = project.resolution.height,
+                        allowOutOfBounds = true,
+                        viewportMatrix = symMat,
+                        viewportWidth = symBmpW,
+                        viewportHeight = symBmpH,
                         movieClipElapsedTicks = curMovieTicks
                     )
                     cacheHolder.stage3DSymbolBitmap = symBmp
+                    cacheHolder.stage3DSymbolBounds = symBounds
                     cacheHolder.stage3DSymbolKey = symKey
                 }
             } else if (cacheHolder.stage3DSymbolBitmap != null) {
                 cacheHolder.quarantine(cacheHolder.stage3DSymbolBitmap)
                 cacheHolder.stage3DSymbolBitmap = null
+                cacheHolder.stage3DSymbolBounds = null
                 cacheHolder.stage3DSymbolKey = null
             }
 
@@ -2097,6 +2131,7 @@ fun CanvasView(
         val curBrushPresetId by rememberUpdatedState(brushPresetId)
         val curEraserPresetId by rememberUpdatedState(eraserBrushPresetId)
         val curBrushParamsJson by rememberUpdatedState(activeBrushParamsJson)
+        val curStabilizerLevel by rememberUpdatedState(project.stabilizerLevel)
         val curStylusOnly by rememberUpdatedState(isStylusOnlyMode)
         val curEraserPressure by rememberUpdatedState(eraserUsesPressure)
         val curMirrorH by rememberUpdatedState(mirrorHorizontal)
@@ -2154,11 +2189,20 @@ fun CanvasView(
         val curSelectedRigId by rememberUpdatedState(selectedRigId)
         val curSelectedBoneId by rememberUpdatedState(selectedBoneId)
         val curIsWeightPaintMode by rememberUpdatedState(isWeightPaintMode)
+        val curSelectedAnimBalloonId by rememberUpdatedState(selectedAnimBalloonId)
+        val curSelectedAnimLooseTextId by rememberUpdatedState(selectedAnimLooseTextId)
         val curOnSelectAnimBalloon by rememberUpdatedState(onSelectAnimBalloon)
         val curOnSelectAnimLooseText by rememberUpdatedState(onSelectAnimLooseText)
         val curOnMoveAnimBalloon by rememberUpdatedState(onMoveAnimBalloon)
         val curOnMoveAnimLooseText by rememberUpdatedState(onMoveAnimLooseText)
         val curOnOpenAnimTextEditor by rememberUpdatedState(onOpenAnimTextEditor)
+        val curOnSelArrowTap by rememberUpdatedState(onSelectionArrowTap)
+        val curOnRotateSel by rememberUpdatedState(onRotateSelection)
+        val curOnScaleSel by rememberUpdatedState(onScaleSelection)
+        val curOnSkewSel by rememberUpdatedState(onSkewSelection)
+        val curOnGradientTransform by rememberUpdatedState(onGradientTransform)
+        val curOnResizeAnimText by rememberUpdatedState(onResizeAnimText)
+        val curOnRotateAnimText by rememberUpdatedState(onRotateAnimText)
         val curOnSelectRigBone by rememberUpdatedState(onSelectRigBone)
         val curOnPoseRigBoneDelta by rememberUpdatedState(onPoseRigBoneDelta)
         val curOnDragRigBoneCurvature by rememberUpdatedState(onDragRigBoneCurvature)
@@ -2827,6 +2871,89 @@ fun CanvasView(
                                     return@pointerInteropFilter true
                                 }
 
+                                // Selection Arrow: interactive Gradient handles + Free-Transform handles (Rotate/Scale/Skew/Move)
+                                if (curSelectedTool == ToolType.SELECTION_ARROW && curActiveSel.isActive) {
+                                    val hR = (28f * liveEnv.densityScale * liveEnv.screenToProjScaleX / liveTf.zoom.coerceAtLeast(0.05f)).coerceAtLeast(18f)
+                                    val hRSq = hR * hR
+                                    val gradStroke = curActiveSel.capturedStrokes.firstOrNull {
+                                        it.tool == ToolType.BUCKET && it.bucketFillModeName == "GRADIENT"
+                                    }
+                                    if (gradStroke != null) {
+                                        val gBounds = SelectionGeometryHelper.withRecomputedBounds(gradStroke)
+                                        val gcx = (if (gBounds.minX < Float.MAX_VALUE) (gBounds.minX + gBounds.maxX) * 0.5f else curActiveSel.centerX) + curActiveSel.offsetX
+                                        val gcy = (if (gBounds.minY < Float.MAX_VALUE) (gBounds.minY + gBounds.maxY) * 0.5f else curActiveSel.centerY) + curActiveSel.offsetY
+                                        val gRadius = if (gBounds.minX < Float.MAX_VALUE) max(gBounds.maxX - gBounds.minX, gBounds.maxY - gBounds.minY) * 0.45f else 120f
+                                        val ox = gcx + gradStroke.bucketGradientOffsetX
+                                        val oy = gcy + gradStroke.bucketGradientOffsetY
+                                        val angRad = Math.toRadians(gradStroke.bucketGradientAngleDeg.toDouble())
+                                        val len = gRadius.coerceAtLeast(60f) * gradStroke.bucketGradientScale.coerceIn(0.15f, 6.0f)
+                                        val tx = ox + cos(angRad).toFloat() * len
+                                        val ty = oy + sin(angRad).toFloat() * len
+                                        if ((projPt.x - tx) * (projPt.x - tx) + (projPt.y - ty) * (projPt.y - ty) <= hRSq * 1.4f) {
+                                            selHandleDragMode = 6
+                                            isMovingSelection = true
+                                            lastGradDragPos = Offset(ox, oy)
+                                            lastSelTouchPos = projPt
+                                            return@pointerInteropFilter true
+                                        }
+                                        if ((projPt.x - ox) * (projPt.x - ox) + (projPt.y - oy) * (projPt.y - oy) <= hRSq * 1.4f) {
+                                            selHandleDragMode = 5
+                                            isMovingSelection = true
+                                            lastGradDragPos = projPt
+                                            lastSelTouchPos = projPt
+                                            return@pointerInteropFilter true
+                                        }
+                                    }
+                                    val selCx = curActiveSel.centerX + curActiveSel.offsetX
+                                    val selCy = curActiveSel.centerY + curActiveSel.offsetY
+                                    val rotStem = (28f * liveEnv.densityScale * liveEnv.screenToProjScaleX / liveTf.zoom.coerceAtLeast(0.05f)).coerceAtLeast(22f)
+                                    fun toTransformedProj(lx: Float, ly: Float): Offset {
+                                        val dx0 = (lx - curActiveSel.centerX) * curActiveSel.scaleX
+                                        val dy0 = (ly - curActiveSel.centerY) * curActiveSel.scaleY
+                                        val sx = dx0 + dy0 * curActiveSel.skewX
+                                        val sy = dy0 + dx0 * curActiveSel.skewY
+                                        val rad = Math.toRadians(curActiveSel.rotationDegrees.toDouble())
+                                        val rx = sx * cos(rad).toFloat() - sy * sin(rad).toFloat()
+                                        val ry = sx * sin(rad).toFloat() + sy * cos(rad).toFloat()
+                                        return Offset(selCx + rx, selCy + ry)
+                                    }
+                                    val rotHandlePt = toTransformedProj(curActiveSel.centerX, curActiveSel.minY - rotStem)
+                                    if ((projPt.x - rotHandlePt.x) * (projPt.x - rotHandlePt.x) + (projPt.y - rotHandlePt.y) * (projPt.y - rotHandlePt.y) <= hRSq * 1.3f) {
+                                        selHandleDragMode = 2
+                                        isMovingSelection = true
+                                        lastSelTouchPos = projPt
+                                        return@pointerInteropFilter true
+                                    }
+                                    val skewHandlePt = toTransformedProj(curActiveSel.maxX, curActiveSel.centerY)
+                                    if ((projPt.x - skewHandlePt.x) * (projPt.x - skewHandlePt.x) + (projPt.y - skewHandlePt.y) * (projPt.y - skewHandlePt.y) <= hRSq * 1.3f) {
+                                        selHandleDragMode = 4
+                                        isMovingSelection = true
+                                        lastSelTouchPos = projPt
+                                        return@pointerInteropFilter true
+                                    }
+                                    val cornersSel = listOf(
+                                        toTransformedProj(curActiveSel.minX, curActiveSel.minY),
+                                        toTransformedProj(curActiveSel.maxX, curActiveSel.minY),
+                                        toTransformedProj(curActiveSel.maxX, curActiveSel.maxY),
+                                        toTransformedProj(curActiveSel.minX, curActiveSel.maxY)
+                                    )
+                                    if (cornersSel.any { (projPt.x - it.x) * (projPt.x - it.x) + (projPt.y - it.y) * (projPt.y - it.y) <= hRSq * 1.25f }) {
+                                        selHandleDragMode = 3
+                                        isMovingSelection = true
+                                        lastSelTouchPos = projPt
+                                        return@pointerInteropFilter true
+                                    }
+                                    val insideSel = (curActiveSelClip != null && SelectionGeometryHelper.isPointInPolygon(projPt.x, projPt.y, curActiveSelClip!!)) ||
+                                        (projPt.x in (curActiveSel.minX + curActiveSel.offsetX)..(curActiveSel.maxX + curActiveSel.offsetX) &&
+                                            projPt.y in (curActiveSel.minY + curActiveSel.offsetY)..(curActiveSel.maxY + curActiveSel.offsetY))
+                                    if (insideSel) {
+                                        selHandleDragMode = 1
+                                        isMovingSelection = true
+                                        lastSelTouchPos = projPt
+                                        return@pointerInteropFilter true
+                                    }
+                                }
+
                                 // Flash CS3 Symbol hit-test: handles (scale/rotate) on selected symbol, transform mode drag, or double-tap Edit-in-Place
                                 if (curProject.symbolInstances.isNotEmpty() && curOnTransformSymbol != null) {
                                     val activeTick = liveEnv.effectiveTickFloat
@@ -2900,7 +3027,7 @@ fun CanvasView(
                                             curOnEnterSymbolEdit!!.invoke(hitSym.id)
                                             return@pointerInteropFilter true
                                         }
-                                        if (curIsSymbolTransformMode) {
+                                        if (curIsSymbolTransformMode || curSelectedTool == ToolType.SELECTION_ARROW) {
                                             curOnSelectSymbol?.invoke(hitSym.id)
                                             isTransformingSymbol = true
                                             symbolTransformHandle = when (curSymbolToolMode) {
@@ -3053,39 +3180,78 @@ fun CanvasView(
                                     return@pointerInteropFilter true
                                 }
 
-                                // Animation 2D Text / Speech Balloon hit-test & drag
-                                if (curSelectedTool == ToolType.TEXT) {
-                                    val hR = (36f / liveTf.zoom.coerceAtLeast(0.25f)).coerceIn(18f, 96f)
+                                // Animation 2D Text / Speech Balloon & Selection Arrow hit-test & drag
+                                if (curSelectedTool == ToolType.TEXT || curSelectedTool == ToolType.SELECTION_ARROW) {
+                                    val hR = (38f / liveTf.zoom.coerceAtLeast(0.25f)).coerceIn(20f, 96f)
                                     val frameNow = curCurrFrame
-                                    val hitLoose = frameNow?.looseTexts?.asReversed()?.firstOrNull { item ->
-                                        MangaBalloonEngine.hitTestLooseTextHandle(item, projPt.x, projPt.y, hR) != BalloonHitTarget.NONE
-                                    }
-                                    val hitBalloon = if (hitLoose == null) {
-                                        frameNow?.balloons?.asReversed()?.firstOrNull { b ->
-                                            MangaBalloonEngine.hitTestBalloonHandle(b, projPt.x, projPt.y, hR) != BalloonHitTarget.NONE
+                                    var hitLoosePair: Pair<com.example.model.MangaLooseText, BalloonHitTarget>? = null
+                                    if (frameNow != null) {
+                                        for (item in frameNow.looseTexts.asReversed()) {
+                                            val ht = MangaBalloonEngine.hitTestLooseTextHandle(item, projPt.x, projPt.y, hR)
+                                            if (ht != BalloonHitTarget.NONE) {
+                                                hitLoosePair = item to ht
+                                                break
+                                            }
                                         }
-                                    } else null
+                                    }
+                                    var hitBalloonPair: Pair<com.example.model.SpeechBalloon, BalloonHitTarget>? = null
+                                    if (hitLoosePair == null && frameNow != null) {
+                                        for (b in frameNow.balloons.asReversed()) {
+                                            val ht = MangaBalloonEngine.hitTestBalloonHandle(b, projPt.x, projPt.y, hR)
+                                            if (ht != BalloonHitTarget.NONE) {
+                                                hitBalloonPair = b to ht
+                                                break
+                                            }
+                                        }
+                                    }
                                     textDownProj = projPt
                                     lastTextDragProj = projPt
                                     textMovedPastSlop = false
                                     when {
-                                        hitLoose != null -> {
+                                        hitLoosePair != null -> {
+                                            val (hitLoose, ht) = hitLoosePair
                                             curOnSelectAnimLooseText?.invoke(hitLoose.id)
                                             curOnSelectAnimBalloon?.invoke(null)
                                             draggingTextKind = 2
                                             draggingTextId = hitLoose.id
+                                            textHitTarget = ht
+                                            val now = android.os.SystemClock.uptimeMillis()
+                                            if (ht == BalloonHitTarget.BODY && lastTextTapId == hitLoose.id && (now - lastTextTapTimeMs) <= 340L) {
+                                                curOnOpenAnimTextEditor?.invoke(hitLoose.x, hitLoose.y)
+                                                draggingTextKind = 0
+                                                draggingTextId = null
+                                                textHitTarget = BalloonHitTarget.NONE
+                                            }
+                                            lastTextTapId = hitLoose.id
+                                            lastTextTapTimeMs = now
                                         }
-                                        hitBalloon != null -> {
+                                        hitBalloonPair != null -> {
+                                            val (hitBalloon, ht) = hitBalloonPair
                                             curOnSelectAnimBalloon?.invoke(hitBalloon.id)
                                             curOnSelectAnimLooseText?.invoke(null)
                                             draggingTextKind = 1
                                             draggingTextId = hitBalloon.id
+                                            textHitTarget = ht
+                                            val now = android.os.SystemClock.uptimeMillis()
+                                            if (ht == BalloonHitTarget.BODY && lastTextTapId == hitBalloon.id && (now - lastTextTapTimeMs) <= 340L) {
+                                                curOnOpenAnimTextEditor?.invoke(hitBalloon.centerX, hitBalloon.centerY)
+                                                draggingTextKind = 0
+                                                draggingTextId = null
+                                                textHitTarget = BalloonHitTarget.NONE
+                                            }
+                                            lastTextTapId = hitBalloon.id
+                                            lastTextTapTimeMs = now
                                         }
                                         else -> {
                                             curOnSelectAnimBalloon?.invoke(null)
                                             curOnSelectAnimLooseText?.invoke(null)
                                             draggingTextKind = 0
                                             draggingTextId = null
+                                            textHitTarget = BalloonHitTarget.NONE
+                                            if (curSelectedTool == ToolType.SELECTION_ARROW) {
+                                                curOnSelArrowTap?.invoke(projPt.x, projPt.y)
+                                                selHandleDragMode = 1
+                                            }
                                         }
                                     }
                                     isDrawingActive = false
@@ -3256,6 +3422,8 @@ fun CanvasView(
 
                                 activeStrokeId = UUID.randomUUID().toString()
                                 lockedPerspectiveTargetVpIdx = -1
+                                stabilizerFilteredX = projPt.x
+                                stabilizerFilteredY = projPt.y
                                 isDrawingActive = true
                                 NativeRustBridge.ingestStylusSampleDirect(
                                     x = projPt.x,
@@ -3623,24 +3791,128 @@ fun CanvasView(
                                 }
 
                                 if (isMovingSelection) {
-                                    val dx = projPt.x - lastSelTouchPos.x
-                                    val dy = projPt.y - lastSelTouchPos.y
-                                    curOnSelOffset?.invoke(dx, dy)
+                                    when (selHandleDragMode) {
+                                        5 -> {
+                                            val gradStroke = curActiveSel.capturedStrokes.firstOrNull {
+                                                it.tool == ToolType.BUCKET && it.bucketFillModeName == "GRADIENT"
+                                            }
+                                            if (gradStroke != null) {
+                                                val dx = projPt.x - lastGradDragPos.x
+                                                val dy = projPt.y - lastGradDragPos.y
+                                                curOnGradientTransform?.invoke(
+                                                    gradStroke.bucketGradientOffsetX + dx,
+                                                    gradStroke.bucketGradientOffsetY + dy,
+                                                    gradStroke.bucketGradientAngleDeg,
+                                                    gradStroke.bucketGradientScale
+                                                )
+                                                lastGradDragPos = projPt
+                                            }
+                                        }
+                                        6 -> {
+                                            val gradStroke = curActiveSel.capturedStrokes.firstOrNull {
+                                                it.tool == ToolType.BUCKET && it.bucketFillModeName == "GRADIENT"
+                                            }
+                                            if (gradStroke != null) {
+                                                val gBounds = SelectionGeometryHelper.withRecomputedBounds(gradStroke)
+                                                val gcx = (if (gBounds.minX < Float.MAX_VALUE) (gBounds.minX + gBounds.maxX) * 0.5f else curActiveSel.centerX) + curActiveSel.offsetX
+                                                val gcy = (if (gBounds.minY < Float.MAX_VALUE) (gBounds.minY + gBounds.maxY) * 0.5f else curActiveSel.centerY) + curActiveSel.offsetY
+                                                val baseR = (if (gBounds.minX < Float.MAX_VALUE) max(gBounds.maxX - gBounds.minX, gBounds.maxY - gBounds.minY) * 0.45f else 120f).coerceAtLeast(60f)
+                                                val ox = gcx + gradStroke.bucketGradientOffsetX
+                                                val oy = gcy + gradStroke.bucketGradientOffsetY
+                                                val angDeg = Math.toDegrees(atan2((projPt.y - oy).toDouble(), (projPt.x - ox).toDouble())).toFloat()
+                                                val dist = hypot(projPt.x - ox, projPt.y - oy).coerceAtLeast(12f)
+                                                curOnGradientTransform?.invoke(
+                                                    gradStroke.bucketGradientOffsetX,
+                                                    gradStroke.bucketGradientOffsetY,
+                                                    angDeg,
+                                                    (dist / baseR).coerceIn(0.15f, 6.0f)
+                                                )
+                                            }
+                                        }
+                                        2 -> {
+                                            val selCx = curActiveSel.centerX + curActiveSel.offsetX
+                                            val selCy = curActiveSel.centerY + curActiveSel.offsetY
+                                            val a0 = atan2((lastSelTouchPos.y - selCy).toDouble(), (lastSelTouchPos.x - selCx).toDouble())
+                                            val a1 = atan2((projPt.y - selCy).toDouble(), (projPt.x - selCx).toDouble())
+                                            var dDeg = Math.toDegrees(a1 - a0).toFloat()
+                                            while (dDeg > 180f) dDeg -= 360f
+                                            while (dDeg < -180f) dDeg += 360f
+                                            curOnRotateSel?.invoke(dDeg)
+                                        }
+                                        3 -> {
+                                            val selCx = curActiveSel.centerX + curActiveSel.offsetX
+                                            val selCy = curActiveSel.centerY + curActiveSel.offsetY
+                                            val d0 = hypot(lastSelTouchPos.x - selCx, lastSelTouchPos.y - selCy).coerceAtLeast(8f)
+                                            val d1 = hypot(projPt.x - selCx, projPt.y - selCy).coerceAtLeast(8f)
+                                            curOnScaleSel?.invoke((d1 / d0).coerceIn(0.8f, 1.25f))
+                                        }
+                                        4 -> {
+                                            val selH = (curActiveSel.maxY - curActiveSel.minY).coerceAtLeast(40f)
+                                            val dSkewY = (projPt.y - lastSelTouchPos.y) / selH * 1.4f
+                                            val dSkewX = (projPt.x - lastSelTouchPos.x) / selH * 1.4f
+                                            curOnSkewSel?.invoke(dSkewX, dSkewY)
+                                        }
+                                        else -> {
+                                            val dx = projPt.x - lastSelTouchPos.x
+                                            val dy = projPt.y - lastSelTouchPos.y
+                                            curOnSelOffset?.invoke(dx, dy)
+                                        }
+                                    }
                                     lastSelTouchPos = projPt
+                                    activeStrokeVersion++
                                     return@pointerInteropFilter true
                                 }
 
-                                if (curSelectedTool == ToolType.TEXT) {
+                                if (curSelectedTool == ToolType.TEXT || curSelectedTool == ToolType.SELECTION_ARROW) {
                                     if (draggingTextKind != 0 && draggingTextId != null) {
                                         if (hypot(projPt.x - textDownProj.x, projPt.y - textDownProj.y) > 8f) {
                                             textMovedPastSlop = true
                                         }
                                         val dx = projPt.x - lastTextDragProj.x
                                         val dy = projPt.y - lastTextDragProj.y
-                                        if (draggingTextKind == 1) {
-                                            curOnMoveAnimBalloon?.invoke(draggingTextId!!, dx, dy)
-                                        } else {
-                                            curOnMoveAnimLooseText?.invoke(draggingTextId!!, dx, dy)
+                                        val tid = draggingTextId!!
+                                        val frameNow = curCurrFrame
+                                        when (textHitTarget) {
+                                            BalloonHitTarget.ROTATE_HANDLE -> {
+                                                val cxT = if (draggingTextKind == 1) {
+                                                    frameNow?.balloons?.firstOrNull { it.id == tid }?.centerX
+                                                } else {
+                                                    frameNow?.looseTexts?.firstOrNull { it.id == tid }?.x
+                                                }
+                                                val cyT = if (draggingTextKind == 1) {
+                                                    frameNow?.balloons?.firstOrNull { it.id == tid }?.centerY
+                                                } else {
+                                                    frameNow?.looseTexts?.firstOrNull { it.id == tid }?.y
+                                                }
+                                                if (cxT != null && cyT != null) {
+                                                    val deg = Math.toDegrees(atan2((projPt.y - cyT).toDouble(), (projPt.x - cxT).toDouble())).toFloat() + 90f
+                                                    curOnRotateAnimText?.invoke(draggingTextKind, tid, deg)
+                                                }
+                                            }
+                                            BalloonHitTarget.RESIZE_CORNER -> {
+                                                val cxT = if (draggingTextKind == 1) {
+                                                    frameNow?.balloons?.firstOrNull { it.id == tid }?.centerX
+                                                } else {
+                                                    frameNow?.looseTexts?.firstOrNull { it.id == tid }?.x
+                                                }
+                                                val cyT = if (draggingTextKind == 1) {
+                                                    frameNow?.balloons?.firstOrNull { it.id == tid }?.centerY
+                                                } else {
+                                                    frameNow?.looseTexts?.firstOrNull { it.id == tid }?.y
+                                                }
+                                                if (cxT != null && cyT != null) {
+                                                    val newW = (abs(projPt.x - cxT) * 2f).coerceIn(80f, 1800f)
+                                                    val newH = (abs(projPt.y - cyT) * 2f).coerceIn(50f, 1400f)
+                                                    curOnResizeAnimText?.invoke(draggingTextKind, tid, newW, newH)
+                                                }
+                                            }
+                                            else -> {
+                                                if (draggingTextKind == 1) {
+                                                    curOnMoveAnimBalloon?.invoke(tid, dx, dy)
+                                                } else {
+                                                    curOnMoveAnimLooseText?.invoke(tid, dx, dy)
+                                                }
+                                            }
                                         }
                                         lastTextDragProj = projPt
                                         canvasLayerVersion++
@@ -3706,11 +3978,19 @@ fun CanvasView(
                                 }
 
                                 if (isDrawingActive) {
+                                    val useStabilizer = curStabilizerLevel > 0 &&
+                                        (curSelectedTool == ToolType.PEN || curSelectedTool == ToolType.PENCIL || curSelectedTool == ToolType.BRUSH)
                                     val historySize = motionEvent.historySize
                                     for (h in 0 until historySize) {
                                         val hRaw = screenToProjectCoords(motionEvent.getHistoricalX(h), motionEvent.getHistoricalY(h))
                                         val hInv = applyTabletInversion(hRaw.x, hRaw.y)
-                                        val hProj = applyPerspectiveSnapIfEnabled(hInv)
+                                        val hFiltered = if (useStabilizer) {
+                                            computeStabilizedPointer(stabilizerFilteredX, stabilizerFilteredY, hInv.x, hInv.y, curStabilizerLevel).also {
+                                                stabilizerFilteredX = it.x
+                                                stabilizerFilteredY = it.y
+                                            }
+                                        } else hInv
+                                        val hProj = applyPerspectiveSnapIfEnabled(hFiltered)
                                         val hp = if (curSelectedTool == ToolType.ERASER && !curEraserPressure) {
                                             1.0f
                                         } else {
@@ -3730,7 +4010,13 @@ fun CanvasView(
                                             )
                                         }
                                     }
-                                    val snappedCur = applyPerspectiveSnapIfEnabled(projPt)
+                                    val filteredCur = if (useStabilizer) {
+                                        computeStabilizedPointer(stabilizerFilteredX, stabilizerFilteredY, projPt.x, projPt.y, curStabilizerLevel).also {
+                                            stabilizerFilteredX = it.x
+                                            stabilizerFilteredY = it.y
+                                        }
+                                    } else projPt
+                                    val snappedCur = applyPerspectiveSnapIfEnabled(filteredCur)
                                     val curTilt = motionEvent.getAxisValue(MotionEvent.AXIS_TILT)
                                     val curOrient = motionEvent.orientation
                                     NativeRustBridge.ingestStylusSampleDirect(
@@ -3903,14 +4189,16 @@ fun CanvasView(
                                 }
                                 if (isMovingSelection) {
                                     isMovingSelection = false
+                                    selHandleDragMode = 0
                                     return@pointerInteropFilter true
                                 }
-                                if (curSelectedTool == ToolType.TEXT) {
-                                    if (motionEvent.actionMasked == MotionEvent.ACTION_UP && !textMovedPastSlop) {
+                                if (curSelectedTool == ToolType.TEXT || curSelectedTool == ToolType.SELECTION_ARROW) {
+                                    if (curSelectedTool == ToolType.TEXT && motionEvent.actionMasked == MotionEvent.ACTION_UP && !textMovedPastSlop) {
                                         curOnOpenAnimTextEditor?.invoke(projPt.x, projPt.y)
                                     }
                                     draggingTextKind = 0
                                     draggingTextId = null
+                                    textHitTarget = BalloonHitTarget.NONE
                                     textMovedPastSlop = false
                                     return@pointerInteropFilter true
                                 }
@@ -3923,7 +4211,12 @@ fun CanvasView(
                                 }
 
                                 if (isDrawingActive) {
-                                    val finalPt = applyPerspectiveSnapIfEnabled(projPt)
+                                    val useStabilizerUp = curStabilizerLevel > 0 &&
+                                        (curSelectedTool == ToolType.PEN || curSelectedTool == ToolType.PENCIL || curSelectedTool == ToolType.BRUSH)
+                                    val filteredUp = if (useStabilizerUp) {
+                                        computeStabilizedPointer(stabilizerFilteredX, stabilizerFilteredY, projPt.x, projPt.y, curStabilizerLevel)
+                                    } else projPt
+                                    val finalPt = applyPerspectiveSnapIfEnabled(filteredUp)
                                     currentPoints.add(
                                         StrokePoint(
                                             x = finalPt.x,
@@ -3941,13 +4234,18 @@ fun CanvasView(
                                         curSelectedTool != ToolType.MAGIC_WAND &&
                                         currentPoints.isNotEmpty()
                                     ) {
+                                        val finalStrokePts = if (useStabilizerUp) {
+                                            MangaPixelOps.stabilizeStrokePoints(currentPoints.toList(), curStabilizerLevel)
+                                        } else {
+                                            currentPoints.toList()
+                                        }
                                         val completedStroke = DrawingStroke(
                                             id = activeStrokeId.ifBlank { UUID.randomUUID().toString() },
                                             tool = curSelectedTool,
                                             color = curColor,
                                             brushSize = curEffToolSize,
                                             opacity = curBrushOpacity,
-                                            points = currentPoints.toList(),
+                                            points = finalStrokePts,
                                             brushPresetId = if (curSelectedTool == ToolType.ERASER) curEraserPresetId else curBrushPresetId,
                                             customBrushParams = if (curSelectedTool == ToolType.ERASER) null else curBrushParamsJson,
                                             clipPolygon = curActiveSelClip,
@@ -4145,6 +4443,7 @@ fun CanvasView(
                             unifiedLayerEntries = cacheHolder.unifiedEngine.snapshotSurfaces(),
                             objectEntries = cacheHolder.stage3DObjectEntries,
                             symbolCompositeBitmap = cacheHolder.stage3DSymbolBitmap,
+                            symbolWorldBounds = cacheHolder.stage3DSymbolBounds,
                             view3DYaw = view3DYaw,
                             view3DPitch = view3DPitch,
                             view3DPanX = view3DPanX,
@@ -4381,10 +4680,15 @@ fun CanvasView(
                         }
                     }
 
-                    // Playback atomic double-buffer (renders full frame + onion + symbols to offscreen front/back bitmaps)
+                    // Playback atomic double-buffer (renders full viewport frame + off-canvas strokes + onion + symbols to offscreen front/back bitmaps)
                     val usedPlaybackDoubleBuffer = isPlaying && !isCameraSideView3D && currFrame != null
                     if (usedPlaybackDoubleBuffer) {
                         val curMovieTicksPlay = currentMovieClipTicks()
+                        val unclippedPlay = shouldUseUnclippedPlayViewport(isCameraModeActive, camSettings)
+                        val longestScreen = max(size.width, size.height).coerceAtLeast(1f)
+                        val vpPlayScale = if (longestScreen > maxCacheDim) maxCacheDim.toFloat() / longestScreen else 1.0f
+                        val playW = if (unclippedPlay) (size.width * vpPlayScale).roundToInt().coerceIn(2, maxCacheDim) else cacheW
+                        val playH = if (unclippedPlay) (size.height * vpPlayScale).roundToInt().coerceIn(2, maxCacheDim) else cacheH
                         val playKey = listOf(
                             currentTimelineTick,
                             currentFrameIndex,
@@ -4392,30 +4696,35 @@ fun CanvasView(
                             KodanimaGraphicsEngine.computeLayersContentHash(combinedLayers),
                             project.symbolInstances.hashCode(),
                             curMovieTicksPlay,
-                            cacheW,
-                            cacheH
+                            playW,
+                            playH,
+                            unclippedPlay,
+                            if (unclippedPlay) zoom else 1f,
+                            if (unclippedPlay) panX else 0f,
+                            if (unclippedPlay) panY else 0f,
+                            if (unclippedPlay) rotation else 0f,
+                            if (unclippedPlay) mirrorHorizontal else false
                         ).hashCode()
                         if (cacheHolder.playFrontKey != playKey || cacheHolder.playFrontBitmap == null || cacheHolder.playFrontBitmap!!.isRecycled) {
-                            val backBmp = cacheHolder.acquireOrReuseViewport(null, AndroidColor.TRANSPARENT).let { _ ->
-                                val existingBack = cacheHolder.playBackBitmap
-                                if (existingBack != null && !existingBack.isRecycled && existingBack.width == cacheW && existingBack.height == cacheH) {
-                                    existingBack.eraseColor(AndroidColor.TRANSPARENT)
-                                    existingBack
-                                } else {
-                                    cacheHolder.quarantine(existingBack)
-                                    KodanimaBitmapPool.acquire(cacheW, cacheH, Bitmap.Config.ARGB_8888, AndroidColor.TRANSPARENT)
-                                }
+                            val existingBack = cacheHolder.playBackBitmap
+                            val backBmp = if (existingBack != null && !existingBack.isRecycled && existingBack.width == playW && existingBack.height == playH) {
+                                existingBack.also { it.eraseColor(AndroidColor.TRANSPARENT) }
+                            } else {
+                                cacheHolder.quarantine(existingBack)
+                                KodanimaBitmapPool.acquire(playW, playH, Bitmap.Config.ARGB_8888, AndroidColor.TRANSPARENT)
                             }
                             cacheHolder.playBackBitmap = backBmp
                             val playC = (cacheHolder.playBackCanvas ?: AndroidCanvas(backBmp)).also { it.setBitmap(backBmp) }
                             cacheHolder.playBackCanvas = playC
 
-                            val playProj = NativeRustBridge.computePlayProjection(cacheW, cacheH, projWidth, projHeight)
-                            val scX = playProj[0]
-                            val scY = playProj[1]
-                            val fullProjW = playProj[2].roundToInt().coerceAtLeast(1)
-                            val fullProjH = playProj[3].roundToInt().coerceAtLeast(1)
-                            val playScaleMat = AndroidMatrix().apply { setScale(scX, scY) }
+                            val playProj = if (!unclippedPlay) NativeRustBridge.computePlayProjection(playW, playH, projWidth, projHeight) else null
+                            val fullProjW = if (unclippedPlay) project.resolution.width else playProj!![2].roundToInt().coerceAtLeast(1)
+                            val fullProjH = if (unclippedPlay) project.resolution.height else playProj!![3].roundToInt().coerceAtLeast(1)
+                            val playScaleMat = if (unclippedPlay) {
+                                AndroidMatrix(liveMat).apply { postScale(vpPlayScale, vpPlayScale) }
+                            } else {
+                                AndroidMatrix().apply { setScale(playProj!![0], playProj[1]) }
+                            }
 
                             if (onionSlicesData.settings.isEnabled) {
                                 val prevOnion = onionSlicesData.prevLayers
@@ -4443,8 +4752,8 @@ fun CanvasView(
                                         densityMultiplier = densityMult,
                                         allowOutOfBounds = true,
                                         viewportMatrix = onionMat,
-                                        viewportWidth = cacheW,
-                                        viewportHeight = cacheH
+                                        viewportWidth = playW,
+                                        viewportHeight = playH
                                     )
                                 }
                                 for (i in nextOnion.indices) {
@@ -4469,8 +4778,8 @@ fun CanvasView(
                                         densityMultiplier = densityMult,
                                         allowOutOfBounds = true,
                                         viewportMatrix = onionMat,
-                                        viewportWidth = cacheW,
-                                        viewportHeight = cacheH
+                                        viewportWidth = playW,
+                                        viewportHeight = playH
                                     )
                                 }
                             }
@@ -4482,8 +4791,8 @@ fun CanvasView(
                                 densityMultiplier = densityMult,
                                 allowOutOfBounds = true,
                                 viewportMatrix = playScaleMat,
-                                viewportWidth = cacheW,
-                                viewportHeight = cacheH
+                                viewportWidth = playW,
+                                viewportHeight = playH
                             )
                             if (project.symbolInstances.isNotEmpty()) {
                                 KodanimaGraphicsEngine.drawActiveSymbolsToCanvas(
@@ -4494,8 +4803,8 @@ fun CanvasView(
                                     targetHeight = fullProjH,
                                     allowOutOfBounds = true,
                                     viewportMatrix = playScaleMat,
-                                    viewportWidth = cacheW,
-                                    viewportHeight = cacheH,
+                                    viewportWidth = playW,
+                                    viewportHeight = playH,
                                     movieClipElapsedTicks = curMovieTicksPlay
                                 )
                             }
@@ -4519,12 +4828,17 @@ fun CanvasView(
                         }
                         val front = cacheHolder.playFrontBitmap
                         if (front != null && !front.isRecycled) {
-                            nativeCanvas.save()
-                            nativeCanvas.concat(liveMat)
                             overlayScratch.srcRect.set(0, 0, front.width, front.height)
-                            overlayScratch.dstRectF.set(0f, 0f, projWidth, projHeight)
-                            nativeCanvas.drawBitmap(front, overlayScratch.srcRect, overlayScratch.dstRectF, overlayScratch.bitmapPaint)
-                            nativeCanvas.restore()
+                            if (unclippedPlay) {
+                                overlayScratch.dstRectF.set(0f, 0f, size.width, size.height)
+                                nativeCanvas.drawBitmap(front, overlayScratch.srcRect, overlayScratch.dstRectF, overlayScratch.bitmapPaint)
+                            } else {
+                                nativeCanvas.save()
+                                nativeCanvas.concat(liveMat)
+                                overlayScratch.dstRectF.set(0f, 0f, projWidth, projHeight)
+                                nativeCanvas.drawBitmap(front, overlayScratch.srcRect, overlayScratch.dstRectF, overlayScratch.bitmapPaint)
+                                nativeCanvas.restore()
+                            }
                         }
                     }
 
@@ -4791,8 +5105,8 @@ fun CanvasView(
                             canvas = nativeCanvas,
                             embeddedFonts = project.embeddedFonts,
                             context = context,
-                            selectedBalloonId = if (selectedTool == ToolType.TEXT) selectedAnimBalloonId else null,
-                            selectedLooseTextId = if (selectedTool == ToolType.TEXT) selectedAnimLooseTextId else null
+                            selectedBalloonId = if (selectedTool == ToolType.TEXT || selectedTool == ToolType.SELECTION_ARROW) selectedAnimBalloonId else null,
+                            selectedLooseTextId = if (selectedTool == ToolType.TEXT || selectedTool == ToolType.SELECTION_ARROW) selectedAnimLooseTextId else null
                         )
                         nativeCanvas.restore()
                     }
@@ -4830,7 +5144,12 @@ fun CanvasView(
                     // Render captured strokes of an active selection inside an isolated saveLayer so ERASER punches clean transparency
                     val hideCapturedForLiveEraser = isDrawingActive && selectedTool == ToolType.ERASER
                     if (activeSelection.isActive && activeSelection.capturedStrokes.isNotEmpty() && !hideCapturedForLiveEraser) {
-                        val capSave = nativeCanvas.saveLayer(0f, 0f, size.width, size.height, null)
+                        val selAlpha = (activeSelection.opacity.coerceIn(0.05f, 1.0f) * 255f).roundToInt().coerceIn(0, 255)
+                        val capSave = if (selAlpha < 254) {
+                            nativeCanvas.saveLayerAlpha(0f, 0f, size.width, size.height, selAlpha)
+                        } else {
+                            nativeCanvas.saveLayer(0f, 0f, size.width, size.height, null)
+                        }
                         nativeCanvas.save()
                         nativeCanvas.concat(liveMat)
                         nativeCanvas.translate(activeSelection.offsetX, activeSelection.offsetY)
@@ -4838,6 +5157,11 @@ fun CanvasView(
                         val cy = activeSelection.centerY
                         if (activeSelection.rotationDegrees != 0f) {
                             nativeCanvas.rotate(activeSelection.rotationDegrees, cx, cy)
+                        }
+                        if (abs(activeSelection.skewX) > 0.001f || abs(activeSelection.skewY) > 0.001f) {
+                            nativeCanvas.translate(cx, cy)
+                            nativeCanvas.skew(activeSelection.skewX, activeSelection.skewY)
+                            nativeCanvas.translate(-cx, -cy)
                         }
                         if (activeSelection.scaleX != 1f || activeSelection.scaleY != 1f) {
                             nativeCanvas.scale(activeSelection.scaleX, activeSelection.scaleY, cx, cy)
@@ -5006,7 +5330,7 @@ fun CanvasView(
                         nativeCanvas.restore()
                     }
 
-                    // Active Selection Outline & Bounding Box
+                    // Active Selection Outline, Transform Handles (Rotate/Scale/Skew) & Gradient Handles
                     if (activeSelection.isActive && activeSelection.points.size >= 2) {
                         nativeCanvas.save()
                         nativeCanvas.concat(liveMat)
@@ -5016,6 +5340,11 @@ fun CanvasView(
                         val cy = activeSelection.centerY
                         if (activeSelection.rotationDegrees != 0f) {
                             nativeCanvas.rotate(activeSelection.rotationDegrees, cx, cy)
+                        }
+                        if (abs(activeSelection.skewX) > 0.001f || abs(activeSelection.skewY) > 0.001f) {
+                            nativeCanvas.translate(cx, cy)
+                            nativeCanvas.skew(activeSelection.skewX, activeSelection.skewY)
+                            nativeCanvas.translate(-cx, -cy)
                         }
                         if (activeSelection.scaleX != 1f || activeSelection.scaleY != 1f) {
                             nativeCanvas.scale(activeSelection.scaleX, activeSelection.scaleY, cx, cy)
@@ -5047,7 +5376,7 @@ fun CanvasView(
                         val bTop = activeSelection.minY
                         val bRight = activeSelection.maxX
                         val bBottom = activeSelection.maxY
-                        val hRadius = 5f / (canvasScaleX * safeZ)
+                        val hRadius = 6f / (canvasScaleX * safeZ)
 
                         nativeCanvas.drawRect(bLeft, bTop, bRight, bBottom, overlayScratch.boxPaint)
                         nativeCanvas.drawCircle(bLeft, bTop, hRadius, overlayScratch.handlePaint)
@@ -5055,7 +5384,42 @@ fun CanvasView(
                         nativeCanvas.drawCircle(bRight, bBottom, hRadius, overlayScratch.handlePaint)
                         nativeCanvas.drawCircle(bLeft, bBottom, hRadius, overlayScratch.handlePaint)
 
+                        // Top-center Rotation Knob & Right-edge Skew Knob
+                        val rotStem = (28f * density.density) / (canvasScaleX * safeZ)
+                        nativeCanvas.drawLine(cx, bTop, cx, bTop - rotStem, overlayScratch.boxPaint)
+                        overlayScratch.peerBgPaint.color = AndroidColor.rgb(0, 230, 118)
+                        nativeCanvas.drawCircle(cx, bTop - rotStem, hRadius * 1.15f, overlayScratch.peerBgPaint)
+                        overlayScratch.peerBgPaint.color = AndroidColor.rgb(255, 145, 0)
+                        nativeCanvas.drawCircle(bRight, cy, hRadius * 1.05f, overlayScratch.peerBgPaint)
+
                         nativeCanvas.restore()
+
+                        // Visual Gradient Handles when a GRADIENT bucket fill is selected
+                        val gradStroke = activeSelection.capturedStrokes.firstOrNull {
+                            it.tool == ToolType.BUCKET && it.bucketFillModeName == "GRADIENT"
+                        }
+                        if (gradStroke != null) {
+                            val gBounds = SelectionGeometryHelper.withRecomputedBounds(gradStroke)
+                            val gcx = (if (gBounds.minX < Float.MAX_VALUE) (gBounds.minX + gBounds.maxX) * 0.5f else cx) + activeSelection.offsetX
+                            val gcy = (if (gBounds.minY < Float.MAX_VALUE) (gBounds.minY + gBounds.maxY) * 0.5f else cy) + activeSelection.offsetY
+                            val baseR = (if (gBounds.minX < Float.MAX_VALUE) max(gBounds.maxX - gBounds.minX, gBounds.maxY - gBounds.minY) * 0.45f else 120f).coerceAtLeast(60f)
+                            val ox = gcx + gradStroke.bucketGradientOffsetX
+                            val oy = gcy + gradStroke.bucketGradientOffsetY
+                            val angRad = Math.toRadians(gradStroke.bucketGradientAngleDeg.toDouble())
+                            val len = baseR * gradStroke.bucketGradientScale.coerceIn(0.15f, 6.0f)
+                            val tx = ox + cos(angRad).toFloat() * len
+                            val ty = oy + sin(angRad).toFloat() * len
+                            nativeCanvas.save()
+                            nativeCanvas.concat(liveMat)
+                            overlayScratch.selPaint.color = AndroidColor.rgb(255, 215, 64)
+                            overlayScratch.selPaint.strokeWidth = 2.2f / selInvS
+                            nativeCanvas.drawLine(ox, oy, tx, ty, overlayScratch.selPaint)
+                            overlayScratch.peerBgPaint.color = AndroidColor.rgb(0, 210, 255)
+                            nativeCanvas.drawCircle(ox, oy, hRadius * 1.3f, overlayScratch.peerBgPaint)
+                            overlayScratch.peerBgPaint.color = AndroidColor.rgb(255, 215, 64)
+                            nativeCanvas.drawCircle(tx, ty, hRadius * 1.3f, overlayScratch.peerBgPaint)
+                            nativeCanvas.restore()
+                        }
                     }
 
                     // Active Symbol Instance Bounding Box, Corner Handles & Registration Pivot Crosshair
@@ -6640,6 +7004,7 @@ private fun drawInteractive3DStageViewport(
     unifiedLayerEntries: Map<String, UnifiedLayerSurface>,
     objectEntries: Map<String, CanvasBitmapCache.Stage3DObjectCacheEntry>,
     symbolCompositeBitmap: Bitmap? = null,
+    symbolWorldBounds: UnifiedLayerWorldBounds? = null,
     view3DYaw: Float,
     view3DPitch: Float,
     view3DPanX: Float,
@@ -6782,16 +7147,23 @@ private fun drawInteractive3DStageViewport(
 
     if (symbolCompositeBitmap != null && !symbolCompositeBitmap.isRecycled) {
         val symZ = zLayout.layerZs.last() - depthStep * 0.45f
-        val sTL = projectPoint3D(-cardW, -cardH, symZ, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
-        val sTR = projectPoint3D(cardW, -cardH, symZ, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
-        val sBR = projectPoint3D(cardW, cardH, symZ, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
-        val sBL = projectPoint3D(-cardW, cardH, symZ, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
+        val safePW = projWidth.coerceAtLeast(1f)
+        val safePH = projHeight.coerceAtLeast(1f)
+        val sb = symbolWorldBounds ?: UnifiedLayerWorldBounds(0f, 0f, safePW, safePH, false)
+        val sLeft = ((sb.minX / safePW) * 2f - 1f) * cardW
+        val sRight = ((sb.maxX / safePW) * 2f - 1f) * cardW
+        val sTop = ((sb.minY / safePH) * 2f - 1f) * cardH
+        val sBottom = ((sb.maxY / safePH) * 2f - 1f) * cardH
+        val sTL = projectPoint3D(sLeft, sTop, symZ, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
+        val sTR = projectPoint3D(sRight, sTop, symZ, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
+        val sBR = projectPoint3D(sRight, sBottom, symZ, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
+        val sBL = projectPoint3D(sLeft, sBottom, symZ, cosY, sinY, cosP, sinP, focal, vpCx, vpCy)
         val sCenterZ = (sTL.zDepth + sTR.zDepth + sBR.zDepth + sBL.zDepth) * 0.25f
         val symQuad = floatArrayOf(
-            -cardW, -cardH, symZ, 0f, 0f,
-            cardW, -cardH, symZ, 1f, 0f,
-            cardW, cardH, symZ, 1f, 1f,
-            -cardW, cardH, symZ, 0f, 1f
+            sLeft, sTop, symZ, 0f, 0f,
+            sRight, sTop, symZ, 1f, 0f,
+            sRight, sBottom, symZ, 1f, 1f,
+            sLeft, sBottom, symZ, 0f, 1f
         )
         planes.add(
             Stage3DPlaneItem(
@@ -6801,7 +7173,7 @@ private fun drawInteractive3DStageViewport(
                 bitmap = symbolCompositeBitmap,
                 opacity = 1f,
                 isBackground = false,
-                hasOffCanvas = false,
+                hasOffCanvas = sb.hasOffCanvas,
                 worldQuadXyzuv = symQuad,
                 paperFrameQuadXyzuv = null,
                 pTL = sTL, pTR = sTR, pBR = sBR, pBL = sBL
@@ -7069,9 +7441,14 @@ private fun drawInteractive3DStageViewport(
     }
 
     // Painter's order across 2D planes, background-rasterized 3D objects, and Camera Frustum
+    // Background plane ALWAYS draws behind all 2D drawing layers & symbols at any rotation angle.
+    val maxArtworkPlaneZ = planes.filter { !it.isBackground }.maxOfOrNull { it.zOrder } ?: 0f
     val visible3DObjs = camSettings.scene3DObjects.filter { it.isVisible }
     val drawItems = ArrayList<Pair<Float, () -> Unit>>(planes.size + visible3DObjs.size + 1)
-    planes.forEach { p -> drawItems.add(p.zOrder to { drawPlane(p) }) }
+    planes.forEach { p ->
+        val safeSortZ = if (p.isBackground) maxOf(p.zOrder, maxArtworkPlaneZ + 1f) else p.zOrder
+        drawItems.add(safeSortZ to { drawPlane(p) })
+    }
 
     scratch.dstRectF.set(0f, 0f, canvasW, canvasH)
     for (obj in visible3DObjs) {
@@ -7128,4 +7505,27 @@ private fun drawInteractive3DStageViewport(
     val hudHint = "ESTÚDIO 3D • Sel: $selName • $modeHint • FOV ${evaluatedKf.fovDegrees.roundToInt()}° • Z ${(evaluatedKf.zoom * 100).roundToInt()}%"
     nativeCanvas.drawText(hudHint, 12f * screenDensity, canvasH - 12f * screenDensity, labelPaint)
 }
+
+internal fun computeStabilizedPointer(
+    prevX: Float,
+    prevY: Float,
+    rawX: Float,
+    rawY: Float,
+    stabilizerLevel: Int
+): Offset {
+    if (stabilizerLevel <= 0) return Offset(rawX, rawY)
+    val alpha = (1.0f - (stabilizerLevel.coerceIn(1, 10) * 0.082f)).coerceIn(0.14f, 0.92f)
+    return Offset(
+        x = prevX + (rawX - prevX) * alpha,
+        y = prevY + (rawY - prevY) * alpha
+    )
+}
+
+internal fun shouldUseUnclippedPlayViewport(
+    isCameraModeActive: Boolean,
+    camSettings: Camera3DSettings
+): Boolean {
+    return !(isCameraModeActive || camSettings.isEnabled)
+}
+
 

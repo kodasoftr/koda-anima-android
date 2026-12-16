@@ -373,9 +373,9 @@ object KodanimaGraphicsEngine {
         val fillPaint = Paint(PAINT_QUALITY_FLAGS).apply {
             style = Paint.Style.FILL
         }
-        val bucketFillPaint = Paint(Paint.DITHER_FLAG).apply {
+        val bucketFillPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
             style = Paint.Style.FILL
-            isAntiAlias = false
+            isAntiAlias = true
         }
         val layerAlphaPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
         val strokeIsolationPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
@@ -2499,49 +2499,91 @@ object KodanimaGraphicsEngine {
                         color = strokeColor
                         colorFilter = colorFilterOverride
                         shader = null
+                        isAntiAlias = true
                     }
                     val step = stroke.brushSize.coerceAtLeast(1f)
-                    val seamPad = 0.35f
+                    val seamPad = 0.06f
                     val pairCount = (points.size / 2) * 2
                     if (pairCount >= 2) {
                         val path = scratch.path
                         path.reset()
                         path.fillType = Path.FillType.WINDING
-                        var runX0 = Float.NaN
-                        var runX1 = Float.NaN
-                        var runY0 = Float.NaN
-                        var runY1 = Float.NaN
                         var minBx = Float.MAX_VALUE
                         var minBy = Float.MAX_VALUE
                         var maxBx = -Float.MAX_VALUE
                         var maxBy = -Float.MAX_VALUE
+
+                        // Group spans by scanline row so diagonal borders form smooth anti-aliased trapezoids
+                        // instead of pixelated stair-step squares.
+                        data class BucketSpan(val x0: Float, val x1: Float, val y: Float)
+                        val rows = ArrayList<MutableList<BucketSpan>>(64)
+                        var currentRowY = Float.NaN
+                        var currentRowList: MutableList<BucketSpan>? = null
                         var i = 0
                         while (i < pairCount) {
                             val pt0 = points[i]
                             val pt1 = points[i + 1]
                             val sx0 = min(pt0.x, pt1.x)
-                            val sx1 = max(pt0.x, pt1.x) + step + seamPad
+                            val sx1 = max(pt0.x, pt1.x) + step
                             val sy = pt0.y
                             if (sx0 < minBx) minBx = sx0
-                            if (sx1 > maxBx) maxBx = sx1
+                            if (sx1 + seamPad > maxBx) maxBx = sx1 + seamPad
                             if (sy < minBy) minBy = sy
                             if (sy + step + seamPad > maxBy) maxBy = sy + step + seamPad
-                            if (!runX0.isNaN() && abs(sx0 - runX0) < 0.05f && abs(sx1 - runX1) < 0.05f && abs(sy - (runY1 - seamPad)) < step * 0.45f) {
-                                runY1 = sy + step + seamPad
-                            } else {
-                                if (!runX0.isNaN()) {
-                                    path.addRect(runX0, runY0, runX1, runY1, Path.Direction.CW)
-                                }
-                                runX0 = sx0
-                                runX1 = sx1
-                                runY0 = sy
-                                runY1 = sy + step + seamPad
+                            if (currentRowList == null || abs(sy - currentRowY) > step * 0.35f) {
+                                currentRowList = ArrayList(2)
+                                rows.add(currentRowList)
+                                currentRowY = sy
                             }
+                            currentRowList.add(BucketSpan(sx0, sx1, sy))
                             i += 2
                         }
-                        if (!runX0.isNaN()) {
-                            path.addRect(runX0, runY0, runX1, runY1, Path.Direction.CW)
+
+                        var rIdx = 0
+                        while (rIdx < rows.size) {
+                            val rowSpans = rows[rIdx]
+                            if (rowSpans.size == 1) {
+                                // Try to chain consecutive single-span rows with gentle slopes into smooth trapezoids
+                                var endIdx = rIdx
+                                while (endIdx + 1 < rows.size) {
+                                    val cur = rows[endIdx][0]
+                                    val nextRow = rows[endIdx + 1]
+                                    if (nextRow.size != 1) break
+                                    val nxt = nextRow[0]
+                                    val dy = nxt.y - cur.y
+                                    if (dy <= 0f || dy > step * 1.45f) break
+                                    val dx0 = abs(nxt.x0 - cur.x0)
+                                    val dx1 = abs(nxt.x1 - cur.x1)
+                                    val overlaps = nxt.x1 >= cur.x0 - step && nxt.x0 <= cur.x1 + step
+                                    if (!overlaps || dx0 > step * 4.5f || dx1 > step * 4.5f) break
+                                    endIdx++
+                                }
+                                if (endIdx > rIdx) {
+                                    val first = rows[rIdx][0]
+                                    val last = rows[endIdx][0]
+                                    path.moveTo(first.x0, first.y)
+                                    path.lineTo(first.x1 + seamPad, first.y)
+                                    for (k in rIdx + 1..endIdx) {
+                                        val sp = rows[k][0]
+                                        path.lineTo(sp.x1 + seamPad, sp.y + step * 0.5f)
+                                    }
+                                    path.lineTo(last.x1 + seamPad, last.y + step + seamPad)
+                                    path.lineTo(last.x0, last.y + step + seamPad)
+                                    for (k in endIdx downTo rIdx + 1) {
+                                        val sp = rows[k][0]
+                                        path.lineTo(sp.x0, sp.y + step * 0.5f)
+                                    }
+                                    path.close()
+                                    rIdx = endIdx + 1
+                                    continue
+                                }
+                            }
+                            for (sp in rowSpans) {
+                                path.addRect(sp.x0, sp.y, sp.x1 + seamPad, sp.y + step + seamPad, Path.Direction.CW)
+                            }
+                            rIdx++
                         }
+
                         val fillMode = stroke.bucketFillModeName
                         if (fillMode == "GRADIENT" && !stroke.bucketGradientStopsJson.isNullOrBlank() && maxBx > minBx && maxBy > minBy) {
                             p.shader = buildBucketGradientShader(
@@ -2552,7 +2594,10 @@ object KodanimaGraphicsEngine {
                                 minY = minBy,
                                 maxX = maxBx,
                                 maxY = maxBy,
-                                alphaMul = totalStrokeCeiling
+                                alphaMul = totalStrokeCeiling,
+                                offsetX = stroke.bucketGradientOffsetX,
+                                offsetY = stroke.bucketGradientOffsetY,
+                                scale = stroke.bucketGradientScale
                             )
                         } else if (fillMode == "TEXTURE" && !stroke.bucketTextureUri.isNullOrBlank() && maxBx > minBx && maxBy > minBy) {
                             p.shader = buildBucketTextureShader(
@@ -2620,7 +2665,7 @@ object KodanimaGraphicsEngine {
                         // Live Lasso selection outlines are rendered exclusively as dashed marching-ants
                     }
                 }
-                ToolType.TEXT, ToolType.RIG_BONES -> Unit
+                ToolType.TEXT, ToolType.RIG_BONES, ToolType.SELECTION_ARROW -> Unit
                 ToolType.PEN, ToolType.PENCIL, ToolType.BRUSH, ToolType.EYEDROPPER, ToolType.MAGIC_WAND -> {
                     drawCustomTexturedBrushStroke(
                         canvas = canvas,
@@ -2663,7 +2708,10 @@ object KodanimaGraphicsEngine {
         minY: Float,
         maxX: Float,
         maxY: Float,
-        alphaMul: Float
+        alphaMul: Float,
+        offsetX: Float = 0f,
+        offsetY: Float = 0f,
+        scale: Float = 1.0f
     ): Shader? {
         return try {
             val arr = JSONArray(stopsJson)
@@ -2684,10 +2732,11 @@ object KodanimaGraphicsEngine {
                 val rawP = list[i].first.coerceIn(0f, 1f)
                 positions[i] = if (i == 0) rawP else max(rawP, (positions[i - 1] + 0.0005f)).coerceAtMost(1f)
             }
-            val cx = (minX + maxX) * 0.5f
-            val cy = (minY + maxY) * 0.5f
-            val w = (maxX - minX).coerceAtLeast(2f)
-            val h = (maxY - minY).coerceAtLeast(2f)
+            val cx = (minX + maxX) * 0.5f + offsetX
+            val cy = (minY + maxY) * 0.5f + offsetY
+            val gScale = scale.coerceIn(0.15f, 5.0f)
+            val w = (maxX - minX).coerceAtLeast(2f) * gScale
+            val h = (maxY - minY).coerceAtLeast(2f) * gScale
             when (gradType.trim().uppercase()) {
                 "RADIAL" -> {
                     val rad = max(w, h) * 0.55f
@@ -5052,6 +5101,9 @@ object KodanimaGraphicsEngine {
         h = 31 * h + s.bucketFillModeName.hashCode()
         h = 31 * h + s.bucketGradientTypeName.hashCode()
         h = 31 * h + java.lang.Float.floatToRawIntBits(s.bucketGradientAngleDeg)
+        h = 31 * h + java.lang.Float.floatToRawIntBits(s.bucketGradientOffsetX)
+        h = 31 * h + java.lang.Float.floatToRawIntBits(s.bucketGradientOffsetY)
+        h = 31 * h + java.lang.Float.floatToRawIntBits(s.bucketGradientScale)
         h = 31 * h + (s.bucketGradientStopsJson?.hashCode() ?: 0)
         h = 31 * h + (s.bucketTextureUri?.hashCode() ?: 0)
         h = 31 * h + java.lang.Float.floatToRawIntBits(s.bucketTextureScale)

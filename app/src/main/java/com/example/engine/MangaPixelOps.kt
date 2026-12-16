@@ -53,6 +53,32 @@ object MangaPixelOps {
         return if (result.isEmpty()) points else result
     }
 
+    /**
+     * Stabilizes 2D Animation brush/pen strokes using corner-aware Catmull-Rom curve smoothing
+     * while preserving timestamps, tilt, and orientation metadata without forcing manga nib taper.
+     */
+    fun stabilizeStrokePoints(
+        points: List<StrokePoint>,
+        stabilizerLevel: Int
+    ): List<StrokePoint> {
+        val level = stabilizerLevel.coerceIn(0, 10)
+        if (level <= 0 || points.size < 3) return points
+        val smoothed = smoothAndTaperStroke(points, level, MangaBrushType.NON_PHOTO_BLUE)
+        if (smoothed.size < 2) return points
+        val lastIdx = (points.size - 1).coerceAtLeast(1)
+        return smoothed.mapIndexed { idx, pt ->
+            val srcIdx = ((idx.toFloat() / (smoothed.size - 1).coerceAtLeast(1)) * lastIdx)
+                .roundToInt()
+                .coerceIn(0, lastIdx)
+            val src = points[srcIdx]
+            pt.copy(
+                timestamp = src.timestamp,
+                tiltX = src.tiltX,
+                orientationRad = src.orientationRad
+            )
+        }
+    }
+
     private fun catmullRom(p0: Float, p1: Float, p2: Float, p3: Float, t: Float): Float {
         val t2 = t * t
         val t3 = t2 * t

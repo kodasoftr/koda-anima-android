@@ -86,7 +86,9 @@ object SelectionGeometryHelper {
 
     fun transformSelectionPolygon(sel: SelectionRegion): List<StrokePoint> {
         if (sel.points.isEmpty()) return emptyList()
-        if (sel.offsetX == 0f && sel.offsetY == 0f && sel.scaleX == 1f && sel.scaleY == 1f && sel.rotationDegrees == 0f) {
+        if (sel.offsetX == 0f && sel.offsetY == 0f && sel.scaleX == 1f && sel.scaleY == 1f &&
+            sel.rotationDegrees == 0f && sel.skewX == 0f && sel.skewY == 0f
+        ) {
             return sel.points
         }
         val cx = sel.centerX
@@ -95,10 +97,12 @@ object SelectionGeometryHelper {
         val cosR = cos(rad).toFloat()
         val sinR = sin(rad).toFloat()
         return sel.points.map { pt ->
-            val dx = (pt.x - cx) * sel.scaleX
-            val dy = (pt.y - cy) * sel.scaleY
-            val rx = dx * cosR - dy * sinR
-            val ry = dx * sinR + dy * cosR
+            val dx0 = pt.x - cx
+            val dy0 = pt.y - cy
+            val sx = (dx0 + dy0 * sel.skewX) * sel.scaleX
+            val sy = (dy0 + dx0 * sel.skewY) * sel.scaleY
+            val rx = sx * cosR - sy * sinR
+            val ry = sx * sinR + sy * cosR
             pt.copy(x = rx + cx + sel.offsetX, y = ry + cy + sel.offsetY)
         }
     }
@@ -110,9 +114,24 @@ object SelectionGeometryHelper {
     ): DrawingStroke {
         val cx = sel.centerX
         val cy = sel.centerY
+        val hasSkew = abs(sel.skewX) > 1e-4f || abs(sel.skewY) > 1e-4f
 
         fun mapPointsRust(pts: List<StrokePoint>): List<StrokePoint> {
             if (pts.isEmpty()) return pts
+            if (hasSkew) {
+                val rad = Math.toRadians(sel.rotationDegrees.toDouble())
+                val cosR = cos(rad).toFloat()
+                val sinR = sin(rad).toFloat()
+                return pts.map { orig ->
+                    val dx0 = orig.x - cx
+                    val dy0 = orig.y - cy
+                    val sx = (dx0 + dy0 * sel.skewX) * sel.scaleX
+                    val sy = (dy0 + dx0 * sel.skewY) * sel.scaleY
+                    val rx = sx * cosR - sy * sinR
+                    val ry = sx * sinR + sy * cosR
+                    orig.copy(x = rx + cx + sel.offsetX, y = ry + cy + sel.offsetY)
+                }
+            }
             val flat = FloatArray(pts.size * 2)
             for (i in pts.indices) {
                 flat[i * 2] = pts[i].x
@@ -135,11 +154,13 @@ object SelectionGeometryHelper {
 
         val newPts = mapPointsRust(stroke.points)
         val newClip = stroke.clipPolygon?.let { mapPointsRust(it) }
+        val newOpacity = (stroke.opacity * sel.opacity).coerceIn(0.05f, 1.0f)
         return withRecomputedBounds(
             stroke.copy(
                 id = UUID.randomUUID().toString(),
                 authorId = authorIdOverride ?: stroke.authorId,
                 points = newPts,
+                opacity = newOpacity,
                 clipPolygon = newClip
             )
         )

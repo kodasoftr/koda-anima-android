@@ -11,6 +11,7 @@ import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
+import android.graphics.RectF
 import android.graphics.Shader
 import com.example.model.AnimationProject
 import com.example.model.Camera3DKeyframe
@@ -1605,38 +1606,57 @@ object Camera3DEngine {
                     )
                 }
             } else {
-                val layerBmp = KodanimaBitmapPool.acquire(projectWidth, projectHeight, Bitmap.Config.ARGB_8888, Color.TRANSPARENT)
                 val camera = scratch.camera
                 val camMatrix = scratch.camMatrix
-
                 val camLocZ = (-8f * fovFactor).coerceIn(-30f, -2.5f)
                 val minSafePlaneZ = camLocZ * -72f * 0.72f
+                val maxPlaneDim = 2048
+                val acquiredBitmaps = ArrayList<Bitmap>(allLayers.size + 2)
+                data class Camera3DPlaneRenderEntry(
+                    val rawDepth: Float,
+                    val isBackground: Boolean,
+                    val drawAction: () -> Unit
+                )
+                val planeEntries = ArrayList<Camera3DPlaneRenderEntry>(allLayers.size + 2)
+
                 try {
-                    // Canvas Background Paper Plane as backmost 3D plane (unless transparent or show3DInCanvas)
                     if (!background.show3DInCanvas && background.style != CanvasBackgroundStyle.TRANSPARENTE) {
-                        val bgCanvas = Canvas(layerBmp)
+                        val bgBmp = KodanimaBitmapPool.acquire(projectWidth, projectHeight, Bitmap.Config.ARGB_8888, Color.TRANSPARENT)
+                        acquiredBitmaps.add(bgBmp)
+                        val bgCanvas = Canvas(bgBmp)
                         KodanimaGraphicsEngine.drawProjectBackgroundToCanvas(
                             bgCanvas, projectWidth.toFloat(), projectHeight.toFloat(), background, drawSkyWhenTransparent = false
                         )
                         val bgZ = ((midLayer + 1f) * kf.depthSeparation).coerceAtLeast(-minSafePlaneZ)
+                        val bgMat = Matrix()
                         camera.save()
                         camera.setLocation(0f, 0f, camLocZ)
                         camera.translate(0f, 0f, bgZ)
                         camera.rotateX(kf.pitchX)
                         camera.rotateY(-kf.yawY)
-                        camera.getMatrix(camMatrix)
+                        camera.getMatrix(bgMat)
                         camera.restore()
-                        camMatrix.preTranslate(-(cxProj + kf.x), -(cyProj + kf.y))
+                        bgMat.preTranslate(-(cxProj + kf.x), -(cyProj + kf.y))
                         if (abs(kf.rotationZ) > 0.05f) {
-                            camMatrix.postRotate(-kf.rotationZ)
+                            bgMat.postRotate(-kf.rotationZ)
                         }
-                        camMatrix.postScale(fitScale * kf.zoom, fitScale * kf.zoom)
-                        camMatrix.postTranslate(cxOut, cyOut)
-                        paint.alpha = 255
-                        paint.xfermode = null
-                        targetCanvas.drawBitmap(layerBmp, camMatrix, paint)
+                        bgMat.postScale(fitScale * kf.zoom, fitScale * kf.zoom)
+                        bgMat.postTranslate(cxOut, cyOut)
+
+                        planeEntries.add(
+                            Camera3DPlaneRenderEntry(
+                                rawDepth = computeCamera3DPlaneDepth(bgZ, kf.pitchX, -kf.yawY),
+                                isBackground = true
+                            ) {
+                                paint.alpha = 255
+                                paint.xfermode = null
+                                targetCanvas.drawBitmap(bgBmp, bgMat, paint)
+                            }
+                        )
                     }
 
+                    val projWf = projectWidth.toFloat().coerceAtLeast(1f)
+                    val projHf = projectHeight.toFloat().coerceAtLeast(1f)
                     for (idx in allLayers.indices) {
                         val layer = allLayers[idx]
                         val layerTf = evaluateLayerTransformAtTick(
@@ -1646,78 +1666,144 @@ object Camera3DEngine {
                             settings.autoInterpolate
                         )
                         if (!layer.isVisible || layer.opacity <= 0f || layerTf.opacity <= 0.01f) continue
+
+                        val uBounds = UnifiedRenderEngine.computeUnifiedLayerWorldBounds(layer, projWf, projHf)
+                        val longestWorld = max(uBounds.width, uBounds.height).coerceAtLeast(1f)
+                        val bmpScale = if (longestWorld > maxPlaneDim) maxPlaneDim.toFloat() / longestWorld else 1f
+                        val bmpW = (uBounds.width * bmpScale).roundToInt().coerceIn(2, maxPlaneDim)
+                        val bmpH = (uBounds.height * bmpScale).roundToInt().coerceIn(2, maxPlaneDim)
+                        val layerBmp = KodanimaBitmapPool.acquire(bmpW, bmpH, Bitmap.Config.ARGB_8888, Color.TRANSPARENT)
+                        acquiredBitmaps.add(layerBmp)
+
                         val lc = Canvas(layerBmp)
                         lc.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+                        lc.save()
+                        lc.scale(bmpW.toFloat() / uBounds.width.coerceAtLeast(1f), bmpH.toFloat() / uBounds.height.coerceAtLeast(1f))
+                        lc.translate(-uBounds.minX, -uBounds.minY)
                         KodanimaGraphicsEngine.drawLayerToCanvas(
                             layer = layer,
                             canvas = lc,
                             targetWidth = projectWidth,
                             targetHeight = projectHeight,
-                            allowOutOfBounds = false
+                            visibleBounds = RectF(uBounds.minX - 8f, uBounds.minY - 8f, uBounds.maxX + 8f, uBounds.maxY + 8f),
+                            allowOutOfBounds = true
                         )
+                        lc.restore()
 
                         val zDepth = ((midLayer - idx) * kf.depthSeparation + layerTf.z).coerceAtLeast(-minSafePlaneZ)
+                        val effPitch = kf.pitchX + layerTf.rotX
+                        val effYaw = -kf.yawY + layerTf.rotY
+                        val lMat = Matrix()
                         camera.save()
                         camera.setLocation(0f, 0f, camLocZ)
                         camera.translate(0f, 0f, zDepth)
-                        camera.rotateX(kf.pitchX + layerTf.rotX)
-                        camera.rotateY(-kf.yawY + layerTf.rotY)
-                        camera.getMatrix(camMatrix)
+                        camera.rotateX(effPitch)
+                        camera.rotateY(effYaw)
+                        camera.getMatrix(lMat)
                         camera.restore()
 
-                        camMatrix.preTranslate(-(cxProj + kf.x - layerTf.x), -(cyProj + kf.y - layerTf.y))
+                        val sxInv = uBounds.width.coerceAtLeast(1f) / bmpW.toFloat()
+                        val syInv = uBounds.height.coerceAtLeast(1f) / bmpH.toFloat()
+                        lMat.preTranslate(-(cxProj + kf.x - layerTf.x), -(cyProj + kf.y - layerTf.y))
                         if (abs(layerTf.scaleX - 1f) > 0.005f || abs(layerTf.scaleY - 1f) > 0.005f) {
-                            camMatrix.preScale(layerTf.scaleX, layerTf.scaleY, cxProj, cyProj)
+                            lMat.preScale(layerTf.scaleX, layerTf.scaleY, cxProj, cyProj)
                         }
                         if (abs(layerTf.rotZ) > 0.05f) {
-                            camMatrix.preRotate(layerTf.rotZ, cxProj, cyProj)
+                            lMat.preRotate(layerTf.rotZ, cxProj, cyProj)
                         }
+                        lMat.preTranslate(uBounds.minX, uBounds.minY)
+                        lMat.preScale(sxInv, syInv)
                         if (abs(kf.rotationZ) > 0.05f) {
-                            camMatrix.postRotate(-kf.rotationZ)
+                            lMat.postRotate(-kf.rotationZ)
                         }
-                        camMatrix.postScale(fitScale * kf.zoom, fitScale * kf.zoom)
-                        camMatrix.postTranslate(cxOut, cyOut)
+                        lMat.postScale(fitScale * kf.zoom, fitScale * kf.zoom)
+                        lMat.postTranslate(cxOut, cyOut)
 
-                        paint.alpha = (layerTf.opacity.coerceIn(0f, 1f) * 255f).roundToInt()
-                        KodanimaGraphicsEngine.applyLayerBlendMode(paint, layer.blendEffect)
-                        targetCanvas.drawBitmap(layerBmp, camMatrix, paint)
-                        paint.xfermode = null
+                        val effAlpha = (layerTf.opacity.coerceIn(0f, 1f) * 255f).roundToInt()
+                        val blendEff = layer.blendEffect
+                        planeEntries.add(
+                            Camera3DPlaneRenderEntry(
+                                rawDepth = computeCamera3DPlaneDepth(zDepth, effPitch, effYaw),
+                                isBackground = false
+                            ) {
+                                paint.alpha = effAlpha
+                                KodanimaGraphicsEngine.applyLayerBlendMode(paint, blendEff)
+                                targetCanvas.drawBitmap(layerBmp, lMat, paint)
+                                paint.xfermode = null
+                            }
+                        )
                     }
 
-                    // Active Symbols Composite Plane in 3D Camera Space
+                    // Active Symbols Composite Plane in 3D Camera Space (with full off-canvas bounds)
                     if (project != null && project.symbolInstances.isNotEmpty()) {
-                        val sc = Canvas(layerBmp)
+                        val symBounds = UnifiedRenderEngine.computeUnifiedSymbolsWorldBounds(project, projWf, projHf)
+                        val longestSym = max(symBounds.width, symBounds.height).coerceAtLeast(1f)
+                        val symScale = if (longestSym > maxPlaneDim) maxPlaneDim.toFloat() / longestSym else 1f
+                        val symW = (symBounds.width * symScale).roundToInt().coerceIn(2, maxPlaneDim)
+                        val symH = (symBounds.height * symScale).roundToInt().coerceIn(2, maxPlaneDim)
+                        val symBmp = KodanimaBitmapPool.acquire(symW, symH, Bitmap.Config.ARGB_8888, Color.TRANSPARENT)
+                        acquiredBitmaps.add(symBmp)
+
+                        val sc = Canvas(symBmp)
                         sc.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+                        val symDrawMat = Matrix().apply {
+                            setTranslate(-symBounds.minX, -symBounds.minY)
+                            postScale(symW.toFloat() / symBounds.width.coerceAtLeast(1f), symH.toFloat() / symBounds.height.coerceAtLeast(1f))
+                        }
                         KodanimaGraphicsEngine.drawActiveSymbolsToCanvas(
                             project = project,
                             tickFloat = tickFloat,
                             canvas = sc,
                             targetWidth = projectWidth,
                             targetHeight = projectHeight,
-                            allowOutOfBounds = false
+                            allowOutOfBounds = true,
+                            viewportMatrix = symDrawMat,
+                            viewportWidth = symW,
+                            viewportHeight = symH
                         )
                         val symZ = ((midLayer - allLayers.size) * kf.depthSeparation).coerceAtLeast(-minSafePlaneZ)
+                        val symMat = Matrix()
                         camera.save()
                         camera.setLocation(0f, 0f, camLocZ)
                         camera.translate(0f, 0f, symZ)
                         camera.rotateX(kf.pitchX)
                         camera.rotateY(-kf.yawY)
-                        camera.getMatrix(camMatrix)
+                        camera.getMatrix(symMat)
                         camera.restore()
-                        camMatrix.preTranslate(-(cxProj + kf.x), -(cyProj + kf.y))
+                        symMat.preTranslate(-(cxProj + kf.x), -(cyProj + kf.y))
+                        symMat.preTranslate(symBounds.minX, symBounds.minY)
+                        symMat.preScale(symBounds.width.coerceAtLeast(1f) / symW.toFloat(), symBounds.height.coerceAtLeast(1f) / symH.toFloat())
                         if (abs(kf.rotationZ) > 0.05f) {
-                            camMatrix.postRotate(-kf.rotationZ)
+                            symMat.postRotate(-kf.rotationZ)
                         }
-                        camMatrix.postScale(fitScale * kf.zoom, fitScale * kf.zoom)
-                        camMatrix.postTranslate(cxOut, cyOut)
-                        paint.alpha = 255
-                        paint.xfermode = null
-                        targetCanvas.drawBitmap(layerBmp, camMatrix, paint)
+                        symMat.postScale(fitScale * kf.zoom, fitScale * kf.zoom)
+                        symMat.postTranslate(cxOut, cyOut)
+
+                        planeEntries.add(
+                            Camera3DPlaneRenderEntry(
+                                rawDepth = computeCamera3DPlaneDepth(symZ, kf.pitchX, -kf.yawY),
+                                isBackground = false
+                            ) {
+                                paint.alpha = 255
+                                paint.xfermode = null
+                                targetCanvas.drawBitmap(symBmp, symMat, paint)
+                            }
+                        )
                     }
+
+                    // Sort strictly back-to-front while keeping Background ALWAYS behind drawing layers & symbols
+                    val maxArtworkDepth = planeEntries.filter { !it.isBackground }.maxOfOrNull { it.rawDepth } ?: 0f
+                    planeEntries
+                        .sortedByDescending { entry ->
+                            if (entry.isBackground) maxOf(entry.rawDepth, maxArtworkDepth + 1f) else entry.rawDepth
+                        }
+                        .forEach { it.drawAction.invoke() }
                 } finally {
                     paint.alpha = 255
                     paint.xfermode = null
-                    KodanimaBitmapPool.release(layerBmp)
+                    for (bmp in acquiredBitmaps) {
+                        KodanimaBitmapPool.release(bmp)
+                    }
                 }
             }
 
@@ -1932,5 +2018,26 @@ object Camera3DEngine {
     fun clampDeltaTimeSeconds(rawDtSeconds: Float): Float {
         if (!rawDtSeconds.isFinite()) return 1f / 60f
         return rawDtSeconds.coerceIn(1f / 240f, 1f / 15f)
+    }
+
+    /**
+     * Computes signed rotated camera depth for a 3D stage/camera plane at local Z [zLocal]
+     * under pitch [pitchDeg] and yaw [yawDeg]. Larger depth = farther from camera.
+     */
+    fun computeCamera3DPlaneDepth(zLocal: Float, pitchDeg: Float, yawDeg: Float): Float {
+        val cosP = cos(Math.toRadians(pitchDeg.toDouble())).toFloat()
+        val cosY = cos(Math.toRadians(yawDeg.toDouble())).toFloat()
+        return zLocal * cosP * cosY
+    }
+
+    /**
+     * Orders plane identifiers back-to-front by depth while guaranteeing any Background plane
+     * ALWAYS draws before drawing layers/symbols at all 3D rotation angles.
+     */
+    fun sort3DPlanesSafeBackgroundFirst(planes: List<Triple<String, Float, Boolean>>): List<String> {
+        val maxArtworkZ = planes.filter { !it.third }.maxOfOrNull { it.second } ?: 0f
+        return planes
+            .sortedByDescending { (_, z, isBg) -> if (isBg) maxOf(z, maxArtworkZ + 1f) else z }
+            .map { it.first }
     }
 }

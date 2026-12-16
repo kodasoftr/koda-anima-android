@@ -103,9 +103,14 @@ import com.example.model.AppLanguage
 import com.example.model.AppScreen
 import com.example.model.AppUiMode
 import com.example.model.LocalAppStrings
+import com.example.ui.components.ImportWindowPapersIcon
 import com.example.ui.components.KeyboardShortcutsDialog
 import com.example.ui.components.NewProjectCreatorModal
+import com.example.ui.components.NewProjectPaperIcon
+import com.example.ui.components.Ps2AboutModal
+import com.example.ui.components.ThreeWheelsIcon
 import com.example.ui.components.TouchGesturesDialog
+import com.example.ui.theme.CyanAccent
 import com.example.ui.theme.NeonGreen
 import com.example.ui.theme.OrangeAccent
 import com.example.viewmodel.KodanimaViewModel
@@ -134,6 +139,8 @@ fun HomeScreen(
     var showShortcutsDialog by remember { mutableStateOf(false) }
     var showTouchGesturesDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
+    var showThreeWheelsMenu by remember { mutableStateOf(false) }
+    var showAboutPs2Modal by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.initializeWithContext(context)
@@ -178,36 +185,41 @@ fun HomeScreen(
         }
     }
 
-    Scaffold(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-        containerColor = MaterialTheme.colorScheme.background,
+    Box(modifier = modifier.fillMaxSize()) {
+        Scaffold(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background),
+            containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            Surface(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding(),
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 4.dp,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    .statusBarsPadding()
+                    .testTag("home_header_bar")
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    // Koda Anima Logo -> Opens Magical PS2 3D About Screen
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { showAboutPs2Modal = true }
+                            .padding(end = 8.dp, top = 2.dp, bottom = 2.dp)
+                            .testTag("home_about_logo_button")
                     ) {
                         androidx.compose.foundation.Image(
                             painter = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_kodanima_k),
-                            contentDescription = "Kodanima2D",
+                            contentDescription = "Sobre Kodanima2D",
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(38.dp)
                                 .clip(RoundedCornerShape(10.dp))
                         )
                         Column {
@@ -218,108 +230,183 @@ fun HomeScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "${strings.appSubtitle} • v${com.example.BuildConfig.VERSION_NAME}",
-                                fontSize = 11.sp,
+                                text = "v${com.example.BuildConfig.VERSION_NAME} • Sobre",
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }
                     }
 
-                    // Mode chip, 🌐 Language Globe, Network & Settings buttons
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        // Current mode indicator (min 48dp touch/D-Pad target)
-                        Box(
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
-                                .focusable()
-                                .clickable { viewModel.navigateTo(AppScreen.SETTINGS) }
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = if (uiState.preferences.uiMode == AppUiMode.PC) Icons.Default.DesktopWindows else Icons.Default.PhoneAndroid,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = if (uiState.preferences.uiMode == AppUiMode.PC) "PC" else "Mobile",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-
-                        // 🌐 Smart Language Selector Globe Button
-                        IconButton(
-                            onClick = { showLanguageDialog = true },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("home_language_globe_button")
-                        ) {
-                            Box(contentAlignment = Alignment.BottomEnd) {
-                                Icon(
-                                    Icons.Default.Language,
-                                    contentDescription = strings.languagePickerTitle,
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(4.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer
-                                ) {
-                                    Text(
-                                        text = strings.code.uppercase(),
-                                        fontSize = 8.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.padding(horizontal = 3.dp, vertical = 0.5.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        // Internet / Servidor Local / Online Button
-                        IconButton(
-                            onClick = { viewModel.navigateTo(AppScreen.NETWORK_STUDIO) },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("home_network_button")
-                        ) {
-                            Box(contentAlignment = Alignment.TopEnd) {
-                                Icon(
-                                    Icons.Default.WifiTethering,
-                                    contentDescription = strings.onlineBannerTitle,
-                                    tint = if (uiState.isLocalServerActive || uiState.multiplayerRole != com.example.model.MultiplayerRole.NONE) NeonGreen else MaterialTheme.colorScheme.primary
-                                )
-                                if (uiState.isLocalServerActive || uiState.multiplayerRole != com.example.model.MultiplayerRole.NONE) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(9.dp)
-                                            .clip(CircleShape)
-                                            .background(NeonGreen)
-                                    )
-                                }
-                            }
-                        }
-
-                        IconButton(
-                            onClick = { viewModel.navigateTo(AppScreen.SETTINGS) },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("home_settings_button")
-                        ) {
-                            Icon(
-                                Icons.Default.Settings,
-                                contentDescription = strings.settings,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    // Minimalist Right Action: 3-Wheels Menu Trigger (contains LAN, UI Mode, Language, Settings)
+                    val isLanActive = uiState.isLocalServerActive || uiState.multiplayerRole != com.example.model.MultiplayerRole.NONE
+                    IconButton(
+                        onClick = { showThreeWheelsMenu = !showThreeWheelsMenu },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (showThreeWheelsMenu) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                else Color.Transparent
                             )
+                            .testTag("home_three_wheels_button")
+                    ) {
+                        Box(contentAlignment = Alignment.TopEnd) {
+                            ThreeWheelsIcon(
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                accentColor = CyanAccent,
+                                size = 24.dp
+                            )
+                            if (isLanActive) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(NeonGreen)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Minimalist Expandable 3-Wheels Menu Tray (LAN, UI Mode Mobile/PC, Language, Settings)
+                AnimatedVisibility(visible = showThreeWheelsMenu) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.94f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            shadowElevation = 6.dp,
+                            modifier = Modifier.testTag("home_three_wheels_tray")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                // LAN / Colaboração Local
+                                val lanActive = uiState.isLocalServerActive || uiState.multiplayerRole != com.example.model.MultiplayerRole.NONE
+                                Surface(
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            showThreeWheelsMenu = false
+                                            viewModel.navigateTo(AppScreen.NETWORK_STUDIO)
+                                        }
+                                        .testTag("home_network_button"),
+                                    color = if (lanActive) NeonGreen.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface,
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.WifiTethering,
+                                            contentDescription = strings.onlineBannerTitle,
+                                            tint = if (lanActive) NeonGreen else MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "LAN",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+
+                                val nextUiMode = if (uiState.preferences.uiMode == AppUiMode.PC) AppUiMode.MOBILE else AppUiMode.PC
+                                Surface(
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            viewModel.setUiMode(nextUiMode)
+                                            showThreeWheelsMenu = false
+                                        }
+                                        .testTag("home_ui_mode_toggle"),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (uiState.preferences.uiMode == AppUiMode.PC) Icons.Default.DesktopWindows else Icons.Default.PhoneAndroid,
+                                            contentDescription = "Modo de Interface",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = if (uiState.preferences.uiMode == AppUiMode.PC) "PC" else "Mobile",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+
+                                Surface(
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            showLanguageDialog = true
+                                            showThreeWheelsMenu = false
+                                        }
+                                        .testTag("home_language_globe_button"),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Language,
+                                            contentDescription = strings.languagePickerTitle,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                        Text(
+                                            text = strings.code.uppercase(),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+
+                                IconButton(
+                                    onClick = {
+                                        showThreeWheelsMenu = false
+                                        viewModel.navigateTo(AppScreen.SETTINGS)
+                                    },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(MaterialTheme.colorScheme.surface)
+                                        .testTag("home_settings_button")
+                                ) {
+                                    Icon(
+                                        Icons.Default.Settings,
+                                        contentDescription = strings.settings,
+                                        tint = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -340,112 +427,7 @@ fun HomeScreen(
                     .widthIn(max = 1280.dp)
                     .padding(horizontal = if (isWideTvOrTablet) 28.dp else 16.dp)
             ) {
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Action Banner: Primary buttons (Criar Projeto / Importar / Demo)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                // Big Create Project Button -> Opens Unified 2-Tab Creator Modal
-                Button(
-                    onClick = { showUnifiedCreatorModal = true },
-                    modifier = Modifier
-                        .weight(1.3f)
-                        .height(52.dp)
-                        .testTag("home_create_project_button"),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    ),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(strings.newProject, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                }
-
-                // Import File button
-                OutlinedButton(
-                    onClick = { projectFilePicker.launch(arrayOf("application/json", "*/*")) },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(52.dp)
-                        .testTag("home_import_file_button"),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                ) {
-                    Icon(Icons.Default.FileOpen, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(strings.importProject, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Collaborative & Friends Banner
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable { viewModel.navigateTo(AppScreen.NETWORK_STUDIO) }
-                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
-                    .testTag("home_collaborate_banner"),
-                color = MaterialTheme.colorScheme.surfaceVariant
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Default.Hub, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(19.dp))
-                        }
-                        Column {
-                            Text(
-                                text = strings.onlineBannerTitle,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = strings.onlineBannerSubtitle,
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.width(8.dp))
-
-                    Surface(
-                        modifier = Modifier.clip(RoundedCornerShape(8.dp)),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(Icons.Default.PersonAdd, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
-                            Text(strings.friends, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                        }
-                    }
-                }
-            }
+            Spacer(modifier = Modifier.height(4.dp))
 
             // Incoming Friend Request Notifications
             val pendingRequests = uiState.friendRequests
@@ -746,7 +728,7 @@ fun HomeScreen(
                     } else {
                         LazyVerticalGrid(
                             columns = GridCells.Adaptive(minSize = 160.dp),
-                            contentPadding = PaddingValues(bottom = 24.dp),
+                            contentPadding = PaddingValues(bottom = 104.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.fillMaxSize()
@@ -804,7 +786,7 @@ fun HomeScreen(
                     } else {
                         LazyVerticalGrid(
                             columns = GridCells.Adaptive(minSize = 160.dp),
-                            contentPadding = PaddingValues(bottom = 24.dp),
+                            contentPadding = PaddingValues(bottom = 104.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.fillMaxSize()
@@ -821,6 +803,64 @@ fun HomeScreen(
                     }
                 }
             }
+            }
+
+            // Centered Floating Bottom Tray: Harmonic Icon-Only Import & New Project buttons
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 18.dp)
+                    .testTag("home_floating_bottom_tray"),
+                shape = RoundedCornerShape(26.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                shadowElevation = 14.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = { projectFilePicker.launch(arrayOf("application/json", "*/*")) },
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f))
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                RoundedCornerShape(18.dp)
+                            )
+                            .testTag("home_import_file_button")
+                    ) {
+                        ImportWindowPapersIcon(
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            accentColor = CyanAccent,
+                            size = 28.dp
+                        )
+                    }
+
+                    IconButton(
+                        onClick = { showUnifiedCreatorModal = true },
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                                RoundedCornerShape(18.dp)
+                            )
+                            .testTag("home_create_project_button")
+                    ) {
+                        NewProjectPaperIcon(
+                            tint = MaterialTheme.colorScheme.primary,
+                            accentColor = NeonGreen,
+                            size = 28.dp
+                        )
+                    }
+                }
             }
         }
     }
@@ -973,6 +1013,14 @@ fun HomeScreen(
             },
             onDismiss = { showLanguageDialog = false }
         )
+    }
+
+    val totalDrawingsCount = (if (uiState.savedProjectEntries.isNotEmpty()) uiState.savedProjectEntries.size else uiState.savedProjects.size) + uiState.savedKhqProjects.size
+    Ps2AboutModal(
+        visible = showAboutPs2Modal,
+        savedDrawingsCount = totalDrawingsCount,
+        onDismiss = { showAboutPs2Modal = false }
+    )
     }
 }
 

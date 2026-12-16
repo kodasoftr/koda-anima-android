@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FormatPaint
 import androidx.compose.material.icons.filled.HorizontalRule
 import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.NearMe
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.TextFields
@@ -90,6 +91,8 @@ fun ToolboxPalette(
     onOpenBrushStudio: (() -> Unit)? = null,
     eraserSize: Float = brushSize,
     onChangeEraserSize: (Float) -> Unit = onChangeBrushSize,
+    stabilizerLevel: Int = 0,
+    onChangeStabilizerLevel: ((Int) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var showBrushSlider by remember { mutableStateOf(false) }
@@ -103,8 +106,9 @@ fun ToolboxPalette(
     val onActiveSizeChange = if (isEraser) onChangeEraserSize else onChangeBrushSize
 
     val strings = LocalAppStrings.current
-    // Distinct drawing tools (Lápis, Caneta Vetorial Bézier, Borracha, Balde, Varinha, Laço, Texto, Ossos/Rig)
+    // Distinct drawing tools (Seta de Seleção, Lápis, Caneta Vetorial Bézier, Borracha, Balde, Varinha, Laço, Texto, Ossos/Rig)
     val mainTools = listOf(
+        Pair(ToolType.SELECTION_ARROW, Icons.Default.NearMe),
         Pair(ToolType.PENCIL, Icons.Default.Edit),
         Pair(ToolType.BEZIER_PEN, Icons.Default.Timeline),
         Pair(ToolType.ERASER, Icons.Default.Clear),
@@ -182,6 +186,28 @@ fun ToolboxPalette(
                             inactiveTrackColor = (if (isEraser) NeonPink else accentColor).copy(alpha = 0.2f)
                         )
                     )
+
+                    if (onChangeStabilizerLevel != null && !isEraser) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Estabilizador: $stabilizerLevel",
+                            color = textColor,
+                            fontSize = 10.sp,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+                        )
+                        Slider(
+                            value = stabilizerLevel.toFloat(),
+                            onValueChange = { onChangeStabilizerLevel(it.toInt().coerceIn(0, 10)) },
+                            valueRange = 0f..10f,
+                            steps = 9,
+                            modifier = Modifier.testTag("mobile_stabilizer_slider"),
+                            colors = SliderDefaults.colors(
+                                thumbColor = accentColor,
+                                activeTrackColor = accentColor,
+                                inactiveTrackColor = accentColor.copy(alpha = 0.2f)
+                            )
+                        )
+                    }
 
                     if (isEraser && onToggleEraserPressure != null) {
                         Spacer(modifier = Modifier.height(4.dp))

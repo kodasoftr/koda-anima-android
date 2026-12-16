@@ -3428,6 +3428,15 @@ class MultiplayerStudioEngine(
             if (stroke.bucketGradientAngleDeg != 0f) {
                 put("bucketGradientAngleDeg", stroke.bucketGradientAngleDeg.toDouble())
             }
+            if (stroke.bucketGradientOffsetX != 0f) {
+                put("bucketGradientOffsetX", stroke.bucketGradientOffsetX.toDouble())
+            }
+            if (stroke.bucketGradientOffsetY != 0f) {
+                put("bucketGradientOffsetY", stroke.bucketGradientOffsetY.toDouble())
+            }
+            if (stroke.bucketGradientScale != 1.0f) {
+                put("bucketGradientScale", stroke.bucketGradientScale.toDouble())
+            }
             if (!stroke.bucketGradientStopsJson.isNullOrBlank()) {
                 put("bucketGradientStopsJson", stroke.bucketGradientStopsJson)
             }
@@ -3594,6 +3603,9 @@ class MultiplayerStudioEngine(
             bucketFillModeName = obj.optString("bucketFillModeName", "SOLID"),
             bucketGradientTypeName = obj.optString("bucketGradientTypeName", "LINEAR"),
             bucketGradientAngleDeg = obj.optDouble("bucketGradientAngleDeg", 0.0).toFloat(),
+            bucketGradientOffsetX = obj.optDouble("bucketGradientOffsetX", 0.0).toFloat(),
+            bucketGradientOffsetY = obj.optDouble("bucketGradientOffsetY", 0.0).toFloat(),
+            bucketGradientScale = obj.optDouble("bucketGradientScale", 1.0).toFloat().coerceIn(0.15f, 5.0f),
             bucketGradientStopsJson = bucketStopsJson,
             bucketTextureUri = bucketTexUri,
             bucketTextureScale = obj.optDouble("bucketTextureScale", 1.0).toFloat(),

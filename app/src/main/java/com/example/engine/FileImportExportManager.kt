@@ -201,6 +201,9 @@ object FileImportExportManager {
             put("fpsInterpolationEnabled", project.renderEnhancement.fpsInterpolationEnabled)
             put("targetFps", project.renderEnhancement.targetFps)
         })
+        if (project.stabilizerLevel != 0) {
+            root.put("stabilizerLevel", project.stabilizerLevel)
+        }
 
         return if (compact) root.toString() else root.toString(2)
     }
@@ -411,6 +414,7 @@ object FileImportExportManager {
             rigSetups = rigSetupsParsed,
             exportDirectoryUri = exportDirectoryUriParsed,
             renderEnhancement = renderEnhancementParsed,
+            stabilizerLevel = root.optInt("stabilizerLevel", 0).coerceIn(0, 10),
             createdAt = createdAt,
             updatedAt = updatedAt
         )
@@ -589,6 +593,15 @@ object FileImportExportManager {
             if (stroke.bucketGradientAngleDeg != 0f) {
                 strokeObj.put("bucketGradientAngleDeg", stroke.bucketGradientAngleDeg.toDouble())
             }
+            if (stroke.bucketGradientOffsetX != 0f) {
+                strokeObj.put("bucketGradientOffsetX", stroke.bucketGradientOffsetX.toDouble())
+            }
+            if (stroke.bucketGradientOffsetY != 0f) {
+                strokeObj.put("bucketGradientOffsetY", stroke.bucketGradientOffsetY.toDouble())
+            }
+            if (stroke.bucketGradientScale != 1.0f) {
+                strokeObj.put("bucketGradientScale", stroke.bucketGradientScale.toDouble())
+            }
             if (!stroke.bucketGradientStopsJson.isNullOrBlank()) {
                 strokeObj.put("bucketGradientStopsJson", stroke.bucketGradientStopsJson)
             }
@@ -766,6 +779,9 @@ object FileImportExportManager {
                         bucketFillModeName = sObj.optString("bucketFillModeName", "SOLID"),
                         bucketGradientTypeName = sObj.optString("bucketGradientTypeName", "LINEAR"),
                         bucketGradientAngleDeg = sObj.optDouble("bucketGradientAngleDeg", 0.0).toFloat(),
+                        bucketGradientOffsetX = sObj.optDouble("bucketGradientOffsetX", 0.0).toFloat(),
+                        bucketGradientOffsetY = sObj.optDouble("bucketGradientOffsetY", 0.0).toFloat(),
+                        bucketGradientScale = sObj.optDouble("bucketGradientScale", 1.0).toFloat().coerceIn(0.15f, 5.0f),
                         bucketGradientStopsJson = bucketStopsJson,
                         bucketTextureUri = bucketTexUri,
                         bucketTextureScale = sObj.optDouble("bucketTextureScale", 1.0).toFloat(),

@@ -823,25 +823,37 @@ class MangaStudioAndUpgradesTest {
         val minDistToCorner = smoothed.minOf { kotlin.math.hypot(it.x - 200f, it.y - 100f) }
         assertTrue("Sharp 90° vertex must remain anchored near (200,100), got dist=$minDistToCorner", minDistToCorner < 18f)
 
-        // 3. Manga Bucket Flood Fill fills inside closed frame cleanly and returns vector scanline stroke
+        // 3. Unified Manga Bucket Flood Fill fills inside closed panel cleanly and supports Undo
         val panel = VectorPanelFrame(
             pointsX = listOf(200f, 800f, 800f, 200f),
             pointsY = listOf(200f, 200f, 800f, 800f),
             borderWidth = 8f
         )
         val bucketPage = MangaPage(widthPx = 1000, heightPx = 1000, panels = listOf(panel))
-        val bucketStroke = MangaLayerCompositor.buildMangaBucketStroke(
-            page = bucketPage,
-            project = MangaProject(pages = listOf(bucketPage)),
+        val appContext = ApplicationProvider.getApplicationContext<Context>()
+        val vm = com.example.viewmodel.KodanimaViewModel()
+        vm.initializeWithContext(appContext)
+        vm.createAndOpenMangaProject(appContext, MangaProject(pages = listOf(bucketPage)))
+        vm.performMangaBucketFill(
             worldX = 500f,
             worldY = 500f,
-            fillColorArgb = 0xFFFF7A00L,
-            opacity = 1f,
+            colorArgb = 0xFFFF7A00L,
             tolerance = 36
         )
-        assertNotNull("Bucket tool must return vector scanlines inside panel", bucketStroke)
-        assertEquals(ToolType.BUCKET, bucketStroke!!.tool)
-        assertTrue(bucketStroke.points.size >= 4)
+        var bucketStroke: DrawingStroke? = null
+        val deadlineMs = System.currentTimeMillis() + 3000L
+        while (System.currentTimeMillis() < deadlineMs) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            bucketStroke = vm.uiState.value.activeMangaProject?.activePage?.layers?.firstOrNull()
+                ?.strokes?.lastOrNull { it.tool == ToolType.BUCKET }
+            if (bucketStroke != null) break
+            Thread.sleep(25L)
+        }
+        assertNotNull("Unified bucket tool must add a clean BUCKET stroke inside panel", bucketStroke)
+        assertTrue(bucketStroke!!.points.size >= 4)
+        vm.mangaUndo()
+        val afterUndoLayer = vm.uiState.value.activeMangaProject?.activePage?.layers?.firstOrNull()
+        assertTrue("Undo must cleanly revert bucket paint", afterUndoLayer?.strokes?.none { it.id == bucketStroke.id } == true)
         MangaLayerCompositor.clearCache()
     }
 }

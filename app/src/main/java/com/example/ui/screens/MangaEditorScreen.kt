@@ -16,6 +16,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,13 +50,19 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FormatPaint
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.NearMe
 import androidx.compose.material.icons.filled.OpenWith
+import androidx.compose.material.icons.filled.RotateLeft
+import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -240,6 +247,9 @@ fun MangaEditorScreen(
     val livePanelDrawPoints = remember { mutableStateListOf<Pair<Float, Float>>() }
     val liveLassoPoints = remember { mutableStateListOf<StrokePoint>() }
     var isDraggingMangaSelection by remember { mutableStateOf(false) }
+    var mangaGradHandleDragMode by remember { mutableIntStateOf(0) } // 0=none, 1=origin, 2=angleScale
+    var lastGradDragWorldPos by remember { mutableStateOf(Offset.Zero) }
+    var mangaSelOpacityPresetIdx by remember { mutableIntStateOf(0) }
     var strokeRenderNonce by remember { mutableIntStateOf(0) }
     var knifeStart by remember { mutableStateOf<Offset?>(null) }
     var knifeEnd by remember { mutableStateOf<Offset?>(null) }
@@ -652,7 +662,38 @@ fun MangaEditorScreen(
                                     MangaToolMode.SELECTION_ARROW -> {
                                         lastDragWorldPos = ptWorld
                                         isDraggingMangaSelection = false
+                                        mangaGradHandleDragMode = 0
                                         activeTextHitTarget = BalloonHitTarget.NONE
+
+                                        val hitRWorld = (36f / zoom.coerceAtLeast(0.25f)).coerceIn(18f, 96f)
+                                        val selectedGradStroke = if (uiState.mangaSelectedStrokeIds.isNotEmpty()) {
+                                            page.layers.asSequence()
+                                                .flatMap { it.strokes.asSequence() }
+                                                .firstOrNull { it.id in uiState.mangaSelectedStrokeIds && it.tool == ToolType.BUCKET && it.bucketFillModeName == "GRADIENT" }
+                                        } else null
+                                        if (selectedGradStroke != null) {
+                                            val gb = SelectionGeometryHelper.withRecomputedBounds(selectedGradStroke)
+                                            val gcx = if (gb.minX < Float.MAX_VALUE) (gb.minX + gb.maxX) * 0.5f else page.widthPx * 0.5f
+                                            val gcy = if (gb.minY < Float.MAX_VALUE) (gb.minY + gb.maxY) * 0.5f else page.heightPx * 0.5f
+                                            val baseR = (if (gb.minX < Float.MAX_VALUE) max(gb.maxX - gb.minX, gb.maxY - gb.minY) * 0.45f else 120f).coerceAtLeast(60f)
+                                            val ox = gcx + selectedGradStroke.bucketGradientOffsetX
+                                            val oy = gcy + selectedGradStroke.bucketGradientOffsetY
+                                            val angRad = Math.toRadians(selectedGradStroke.bucketGradientAngleDeg.toDouble())
+                                            val len = baseR * selectedGradStroke.bucketGradientScale.coerceIn(0.15f, 6.0f)
+                                            val tx = ox + cos(angRad).toFloat() * len
+                                            val ty = oy + sin(angRad).toFloat() * len
+                                            if (hypot(ptWorld.x - tx, ptWorld.y - ty) <= hitRWorld) {
+                                                mangaGradHandleDragMode = 2
+                                                isDraggingMangaSelection = true
+                                                return@pointerInteropFilter true
+                                            }
+                                            if (hypot(ptWorld.x - ox, ptWorld.y - oy) <= hitRWorld) {
+                                                mangaGradHandleDragMode = 1
+                                                lastGradDragWorldPos = ptWorld
+                                                isDraggingMangaSelection = true
+                                                return@pointerInteropFilter true
+                                            }
+                                        }
 
                                         // Check inside existing lasso selection first to allow dragging multi-selection
                                         val hasLassoDrag = uiState.mangaLassoPoints.size >= 3 &&
@@ -879,6 +920,41 @@ fun MangaEditorScreen(
                                 when (toolMode) {
                                     MangaToolMode.SELECTION_ARROW -> {
                                         if (isDraggingMangaSelection) {
+                                            if (mangaGradHandleDragMode != 0) {
+                                                val gradStroke = page.layers.asSequence()
+                                                    .flatMap { it.strokes.asSequence() }
+                                                    .firstOrNull { it.id in uiState.mangaSelectedStrokeIds && it.tool == ToolType.BUCKET && it.bucketFillModeName == "GRADIENT" }
+                                                if (gradStroke != null) {
+                                                    val gb = SelectionGeometryHelper.withRecomputedBounds(gradStroke)
+                                                    val gcx = if (gb.minX < Float.MAX_VALUE) (gb.minX + gb.maxX) * 0.5f else page.widthPx * 0.5f
+                                                    val gcy = if (gb.minY < Float.MAX_VALUE) (gb.minY + gb.maxY) * 0.5f else page.heightPx * 0.5f
+                                                    val baseR = (if (gb.minX < Float.MAX_VALUE) max(gb.maxX - gb.minX, gb.maxY - gb.minY) * 0.45f else 120f).coerceAtLeast(60f)
+                                                    if (mangaGradHandleDragMode == 1) {
+                                                        val dx = ptWorld.x - lastGradDragWorldPos.x
+                                                        val dy = ptWorld.y - lastGradDragWorldPos.y
+                                                        viewModel.updateSelectedMangaGradientTransform(
+                                                            offsetX = gradStroke.bucketGradientOffsetX + dx,
+                                                            offsetY = gradStroke.bucketGradientOffsetY + dy,
+                                                            angleDeg = gradStroke.bucketGradientAngleDeg,
+                                                            scale = gradStroke.bucketGradientScale
+                                                        )
+                                                        lastGradDragWorldPos = ptWorld
+                                                    } else if (mangaGradHandleDragMode == 2) {
+                                                        val ox = gcx + gradStroke.bucketGradientOffsetX
+                                                        val oy = gcy + gradStroke.bucketGradientOffsetY
+                                                        val angDeg = Math.toDegrees(atan2((ptWorld.y - oy).toDouble(), (ptWorld.x - ox).toDouble())).toFloat()
+                                                        val dist = hypot(ptWorld.x - ox, ptWorld.y - oy).coerceAtLeast(12f)
+                                                        viewModel.updateSelectedMangaGradientTransform(
+                                                            offsetX = gradStroke.bucketGradientOffsetX,
+                                                            offsetY = gradStroke.bucketGradientOffsetY,
+                                                            angleDeg = angDeg,
+                                                            scale = (dist / baseR).coerceIn(0.15f, 6.0f)
+                                                        )
+                                                    }
+                                                }
+                                                lastDragWorldPos = ptWorld
+                                                return@pointerInteropFilter true
+                                            }
                                             val ht = activeTextHitTarget
                                             val bid = selectedBalloonId
                                             val lid = selectedLooseTextId
@@ -1051,6 +1127,7 @@ fun MangaEditorScreen(
                                             }
                                         }
                                         isDraggingMangaSelection = false
+                                        mangaGradHandleDragMode = 0
                                         activeTextHitTarget = BalloonHitTarget.NONE
                                     }
                                     MangaToolMode.LASSO -> {
@@ -1462,6 +1539,65 @@ fun MangaEditorScreen(
                     )
                 }
 
+                // Selected strokes bounding box + Interactive Gradient Handles
+                if (uiState.mangaSelectedStrokeIds.isNotEmpty() &&
+                    (toolMode == MangaToolMode.SELECTION_ARROW || toolMode == MangaToolMode.LASSO)
+                ) {
+                    var sMinX = Float.MAX_VALUE; var sMinY = Float.MAX_VALUE
+                    var sMaxX = -Float.MAX_VALUE; var sMaxY = -Float.MAX_VALUE
+                    var selGradStroke: DrawingStroke? = null
+                    for (layer in page.layers) {
+                        for (st in layer.strokes) {
+                            if (st.id !in uiState.mangaSelectedStrokeIds) continue
+                            val sb = SelectionGeometryHelper.withRecomputedBounds(st)
+                            if (sb.minX < sMinX) sMinX = sb.minX
+                            if (sb.minY < sMinY) sMinY = sb.minY
+                            if (sb.maxX > sMaxX) sMaxX = sb.maxX
+                            if (sb.maxY > sMaxY) sMaxY = sb.maxY
+                            if (selGradStroke == null && st.tool == ToolType.BUCKET && st.bucketFillModeName == "GRADIENT") {
+                                selGradStroke = sb
+                            }
+                        }
+                    }
+                    if (sMinX <= sMaxX) {
+                        val selBoxPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                            style = AndroidPaint.Style.STROKE
+                            strokeWidth = 2.4f * invScale
+                            color = 0xFF00D2FF.toInt()
+                            pathEffect = android.graphics.DashPathEffect(floatArrayOf(10f * invScale, 6f * invScale), 0f)
+                        }
+                        nc.drawRect(sMinX - 4f, sMinY - 4f, sMaxX + 4f, sMaxY + 4f, selBoxPaint)
+                    }
+                    if (selGradStroke != null) {
+                        val gcx = if (selGradStroke.minX < Float.MAX_VALUE) (selGradStroke.minX + selGradStroke.maxX) * 0.5f else page.widthPx * 0.5f
+                        val gcy = if (selGradStroke.minY < Float.MAX_VALUE) (selGradStroke.minY + selGradStroke.maxY) * 0.5f else page.heightPx * 0.5f
+                        val baseR = (if (selGradStroke.minX < Float.MAX_VALUE) max(selGradStroke.maxX - selGradStroke.minX, selGradStroke.maxY - selGradStroke.minY) * 0.45f else 120f).coerceAtLeast(60f)
+                        val ox = gcx + selGradStroke.bucketGradientOffsetX
+                        val oy = gcy + selGradStroke.bucketGradientOffsetY
+                        val angRad = Math.toRadians(selGradStroke.bucketGradientAngleDeg.toDouble())
+                        val len = baseR * selGradStroke.bucketGradientScale.coerceIn(0.15f, 6.0f)
+                        val tx = ox + cos(angRad).toFloat() * len
+                        val ty = oy + sin(angRad).toFloat() * len
+                        val gLinePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                            style = AndroidPaint.Style.STROKE
+                            strokeWidth = 2.6f * invScale
+                            color = 0xFFFFD740.toInt()
+                            pathEffect = android.graphics.DashPathEffect(floatArrayOf(10f * invScale, 6f * invScale), 0f)
+                        }
+                        nc.drawLine(ox, oy, tx, ty, gLinePaint)
+                        val gOriginPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                            style = AndroidPaint.Style.FILL
+                            color = 0xFF00D2FF.toInt()
+                        }
+                        val gTipPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                            style = AndroidPaint.Style.FILL
+                            color = 0xFFFFD740.toInt()
+                        }
+                        nc.drawCircle(ox, oy, 11f * invScale, gOriginPaint)
+                        nc.drawCircle(tx, ty, 11f * invScale, gTipPaint)
+                    }
+                }
+
                 // Lasso Marquee Overlay (live or committed)
                 val lassoDrawPts = if (liveLassoPoints.size >= 2) liveLassoPoints else uiState.mangaLassoPoints
                 if (lassoDrawPts.size >= 2) {
@@ -1773,26 +1909,52 @@ fun MangaEditorScreen(
                         }
                     }
                     MangaToolMode.BALLOON_EDIT -> {
-                        Surface(
-                            modifier = Modifier
-                                .shadow(6.dp, RoundedCornerShape(999.dp))
-                                .clip(RoundedCornerShape(999.dp))
-                                .border(1.dp, OrangeAccent.copy(alpha = 0.7f), RoundedCornerShape(999.dp))
-                                .clickable {
-                                    editingBalloonSnapshot = null
-                                    editingLooseTextSnapshot = null
-                                    showTextModal = true
-                                }
-                                .testTag("manga_quick_add_balloon_chip"),
-                            color = panelColor.copy(alpha = 0.93f)
-                        ) {
-                            Text(
-                                text = "+ Novo Balão / Texto SFX",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = OrangeAccent,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Surface(
+                                modifier = Modifier
+                                    .shadow(6.dp, RoundedCornerShape(999.dp))
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .border(1.dp, accentColor.copy(alpha = 0.75f), RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        val created = viewModel.createMangaFreeLooseTextQuick(
+                                            worldX = page.widthPx * 0.5f,
+                                            worldY = page.heightPx * 0.35f
+                                        )
+                                        selectedLooseTextId = created.id
+                                        selectedBalloonId = null
+                                    }
+                                    .testTag("manga_quick_add_free_text_chip"),
+                                color = panelColor.copy(alpha = 0.93f)
+                            ) {
+                                Text(
+                                    text = "+ Texto Livre",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = accentColor,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                            Surface(
+                                modifier = Modifier
+                                    .shadow(6.dp, RoundedCornerShape(999.dp))
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .border(1.dp, OrangeAccent.copy(alpha = 0.7f), RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        editingBalloonSnapshot = null
+                                        editingLooseTextSnapshot = null
+                                        showTextModal = true
+                                    }
+                                    .testTag("manga_quick_add_balloon_chip"),
+                                color = panelColor.copy(alpha = 0.93f)
+                            ) {
+                                Text(
+                                    text = "+ Balão / Texto",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = OrangeAccent,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
                         }
                     }
                     else -> Unit
@@ -1874,7 +2036,7 @@ fun MangaEditorScreen(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
-                        .padding(bottom = 14.dp)
+                        .padding(bottom = 14.dp, start = 12.dp, end = 12.dp)
                         .shadow(10.dp, RoundedCornerShape(999.dp))
                         .border(1.dp, accentColor, RoundedCornerShape(999.dp))
                         .testTag("manga_selection_action_pill"),
@@ -1882,15 +2044,89 @@ fun MangaEditorScreen(
                     color = panelColor.copy(alpha = 0.94f)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         IconButton(
                             onClick = { toolMode = MangaToolMode.SELECTION_ARROW },
                             modifier = Modifier.size(32.dp).testTag("manga_selection_move_btn")
                         ) {
                             Icon(Icons.Default.OpenWith, contentDescription = "Mover Seleção", tint = accentColor, modifier = Modifier.size(16.dp))
+                        }
+                        if (uiState.mangaSelectedStrokeIds.isNotEmpty()) {
+                            IconButton(
+                                onClick = { viewModel.transformSelectedMangaStrokes(rotationDegDelta = -15f) },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(Icons.Default.RotateLeft, contentDescription = "Girar -15°", tint = textColor, modifier = Modifier.size(16.dp))
+                            }
+                            IconButton(
+                                onClick = { viewModel.transformSelectedMangaStrokes(rotationDegDelta = 15f) },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(Icons.Default.RotateRight, contentDescription = "Girar +15°", tint = textColor, modifier = Modifier.size(16.dp))
+                            }
+                            IconButton(
+                                onClick = { viewModel.transformSelectedMangaStrokes(scaleFactor = 0.88f) },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(Icons.Default.ZoomOut, contentDescription = "Reduzir", tint = textColor, modifier = Modifier.size(16.dp))
+                            }
+                            IconButton(
+                                onClick = { viewModel.transformSelectedMangaStrokes(scaleFactor = 1.14f) },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(Icons.Default.ZoomIn, contentDescription = "Ampliar", tint = textColor, modifier = Modifier.size(16.dp))
+                            }
+                            Text(
+                                text = "Incl-",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = textColor,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { viewModel.transformSelectedMangaStrokes(skewXDelta = -0.12f) }
+                                    .padding(horizontal = 5.dp, vertical = 5.dp)
+                            )
+                            Text(
+                                text = "Incl+",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = textColor,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { viewModel.transformSelectedMangaStrokes(skewXDelta = 0.12f) }
+                                    .padding(horizontal = 5.dp, vertical = 5.dp)
+                            )
+                            val opacityStops = listOf(1.0f, 0.70f, 0.40f)
+                            Text(
+                                text = "Opac",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = accentColor,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        mangaSelOpacityPresetIdx = (mangaSelOpacityPresetIdx + 1) % opacityStops.size
+                                        viewModel.transformSelectedMangaStrokes(opacityOverride = opacityStops[mangaSelOpacityPresetIdx])
+                                    }
+                                    .padding(horizontal = 5.dp, vertical = 5.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { viewModel.bringSelectedMangaForward() },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Trazer para Frente", tint = textColor, modifier = Modifier.size(16.dp))
+                        }
+                        IconButton(
+                            onClick = { viewModel.sendSelectedMangaBackward() },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Enviar para Trás", tint = textColor, modifier = Modifier.size(16.dp))
                         }
                         IconButton(
                             onClick = { viewModel.deleteSelectedMangaElements() },

@@ -3639,13 +3639,13 @@ class KodanimaViewModel : ViewModel() {
                 var bmp: Bitmap? = null
                 try {
                     if (!isActive || NativeRustBridge.isFloodFillCancelled()) return@withContext emptyList<StrokePoint>()
-                    val maxFloodDim = 1400f
+                    val maxFloodDim = 2200f
                     val fillScale = if (winW > maxFloodDim || winH > maxFloodDim) {
                         min(maxFloodDim / winW, maxFloodDim / winH)
                     } else 1.0f
                     fillScaleUsed = fillScale
-                    val bmpW = (winW * fillScale).toInt().coerceIn(8, 1400)
-                    val bmpH = (winH * fillScale).toInt().coerceIn(8, 1400)
+                    val bmpW = (winW * fillScale).toInt().coerceIn(8, 2200)
+                    val bmpH = (winH * fillScale).toInt().coerceIn(8, 2200)
 
                     bmp = KodanimaGraphicsEngine.renderSelectedLayersRegionToBitmap(
                         frame = currFrame,
@@ -4379,11 +4379,280 @@ class KodanimaViewModel : ViewModel() {
         }
     }
 
+    fun updateSelectionSkew(skewX: Float, skewY: Float) {
+        _uiState.update { state ->
+            val sel = ensureSelectionCaptured(state)
+            if (!sel.isActive) return@update state
+            state.copy(
+                activeSelection = sel.copy(
+                    skewX = (sel.skewX + skewX).coerceIn(-2.5f, 2.5f),
+                    skewY = (sel.skewY + skewY).coerceIn(-2.5f, 2.5f)
+                )
+            )
+        }
+    }
+
+    fun updateSelectionOpacity(opacity: Float) {
+        _uiState.update { state ->
+            val sel = ensureSelectionCaptured(state)
+            if (!sel.isActive) return@update state
+            state.copy(activeSelection = sel.copy(opacity = opacity.coerceIn(0.05f, 1.0f)))
+        }
+    }
+
+    fun bringSelectionForward() = reorderActiveSelectionZ(forward = true)
+    fun sendSelectionBackward() = reorderActiveSelectionZ(forward = false)
+
+    private fun reorderActiveSelectionZ(forward: Boolean) {
+        val stateBefore = _uiState.value
+        val frameIdx = resolveActiveTargetFrameIndex(stateBefore)
+        val currFrame = stateBefore.project.frames.getOrNull(frameIdx) ?: return
+        // 1. Loose text or balloon Z-order
+        val selLt = stateBefore.animSelectedLooseTextId
+        if (selLt != null) {
+            val idx = currFrame.looseTexts.indexOfFirst { it.id == selLt }
+            if (idx >= 0) {
+                val dst = if (forward) (idx + 1).coerceAtMost(currFrame.looseTexts.lastIndex) else (idx - 1).coerceAtLeast(0)
+                if (dst != idx) {
+                    pushUndoOp(CanvasOp.FrameSnapshot(currFrame.id, currFrame))
+                    val nextList = currFrame.looseTexts.toMutableList().apply { add(dst, removeAt(idx)) }
+                    _uiState.update { s ->
+                        val frames = s.project.frames.toMutableList()
+                        frames[frameIdx] = currFrame.copy(looseTexts = nextList)
+                        s.copy(project = s.project.copy(frames = frames, updatedAt = System.currentTimeMillis()), canUndo = true)
+                    }
+                    syncCurrentFrameIfCoop()
+                }
+            }
+            return
+        }
+        val selB = stateBefore.animSelectedBalloonId
+        if (selB != null) {
+            val idx = currFrame.balloons.indexOfFirst { it.id == selB }
+            if (idx >= 0) {
+                val dst = if (forward) (idx + 1).coerceAtMost(currFrame.balloons.lastIndex) else (idx - 1).coerceAtLeast(0)
+                if (dst != idx) {
+                    pushUndoOp(CanvasOp.FrameSnapshot(currFrame.id, currFrame))
+                    val nextList = currFrame.balloons.toMutableList().apply { add(dst, removeAt(idx)) }
+                    _uiState.update { s ->
+                        val frames = s.project.frames.toMutableList()
+                        frames[frameIdx] = currFrame.copy(balloons = nextList)
+                        s.copy(project = s.project.copy(frames = frames, updatedAt = System.currentTimeMillis()), canUndo = true)
+                    }
+                    syncCurrentFrameIfCoop()
+                }
+            }
+            return
+        }
+        // 2. Active symbol instance Z-order
+        val selSym = stateBefore.selectedSymbolInstanceId
+        if (selSym != null) {
+            val syms = stateBefore.project.symbolInstances
+            val idx = syms.indexOfFirst { it.id == selSym }
+            if (idx >= 0) {
+                val dst = if (forward) (idx + 1).coerceAtMost(syms.lastIndex) else (idx - 1).coerceAtLeast(0)
+                if (dst != idx) {
+                    val nextSyms = syms.toMutableList().apply { add(dst, removeAt(idx)) }
+                    _uiState.update { s ->
+                        s.copy(project = s.project.copy(symbolInstances = nextSyms, updatedAt = System.currentTimeMillis()))
+                    }
+                }
+            }
+            return
+        }
+        // 3. Selected strokes on active layer
+        val sel = ensureSelectionCaptured(stateBefore)
+        if (!sel.isActive) return
+        val ids = sel.hiddenSourceStrokeIds.ifEmpty { sel.capturedStrokes.map { it.id }.toSet() }
+        if (ids.isEmpty()) return
+        val useLocal = isUsingLocalLayer(stateBefore, currFrame)
+        val targetList = if (useLocal) currFrame.localLayers else currFrame.layers
+        if (targetList.isEmpty()) return
+        val validLayerIdx = (if (useLocal) stateBefore.activeLocalLayerIndex else stateBefore.activeLayerIndex).coerceIn(0, targetList.lastIndex)
+        val currLayer = targetList[validLayerIdx]
+        val list = currLayer.strokes.toMutableList()
+        if (forward) {
+            for (i in (list.size - 2) downTo 0) {
+                if (list[i].id in ids && list[i + 1].id !in ids) {
+                    val tmp = list[i]
+                    list[i] = list[i + 1]
+                    list[i + 1] = tmp
+                }
+            }
+        } else {
+            for (i in 1 until list.size) {
+                if (list[i].id in ids && list[i - 1].id !in ids) {
+                    val tmp = list[i]
+                    list[i] = list[i - 1]
+                    list[i - 1] = tmp
+                }
+            }
+        }
+        pushUndoOp(CanvasOp.ReplaceStrokes(stateBefore.userAccount.id, currFrame.id, validLayerIdx, currLayer.strokes, list, isLocalLayer = useLocal))
+        _uiState.update { s ->
+            val f = s.project.frames.getOrNull(frameIdx) ?: return@update s
+            val updatedFrame = if (useLocal && f.localLayers.isNotEmpty()) {
+                val up = f.localLayers.toMutableList()
+                up[validLayerIdx] = up[validLayerIdx].copy(strokes = list)
+                f.copy(localLayers = up)
+            } else if (f.layers.isNotEmpty()) {
+                val up = f.layers.toMutableList()
+                up[validLayerIdx] = up[validLayerIdx].copy(strokes = list)
+                f.copy(layers = up)
+            } else return@update s
+            val frames = s.project.frames.toMutableList()
+            frames[frameIdx] = updatedFrame
+            s.copy(project = s.project.copy(frames = frames, updatedAt = System.currentTimeMillis()), activeSelection = sel)
+        }
+        updateUndoRedoAvailability()
+    }
+
+    fun selectAnimationElementAt(worldX: Float, worldY: Float) {
+        val state = _uiState.value
+        val frameIdx = resolveActiveTargetFrameIndex(state)
+        val currFrame = state.project.frames.getOrNull(frameIdx) ?: return
+        // 1. Check loose texts & speech balloons
+        val hitLoose = currFrame.looseTexts.asReversed().firstOrNull {
+            MangaBalloonEngine.hitTestLooseTextHandle(it, worldX, worldY, 36f) != com.example.engine.BalloonHitTarget.NONE
+        }
+        if (hitLoose != null) {
+            _uiState.update {
+                it.copy(
+                    animSelectedLooseTextId = hitLoose.id,
+                    animSelectedBalloonId = null,
+                    selectedSymbolInstanceId = null,
+                    activeSelection = SelectionRegion(isActive = false)
+                )
+            }
+            return
+        }
+        val hitBalloon = currFrame.balloons.asReversed().firstOrNull {
+            MangaBalloonEngine.hitTestBalloonHandle(it, worldX, worldY, 36f) != com.example.engine.BalloonHitTarget.NONE
+        }
+        if (hitBalloon != null) {
+            _uiState.update {
+                it.copy(
+                    animSelectedBalloonId = hitBalloon.id,
+                    animSelectedLooseTextId = null,
+                    selectedSymbolInstanceId = null,
+                    activeSelection = SelectionRegion(isActive = false)
+                )
+            }
+            return
+        }
+        // 2. Check visible active Symbol instances
+        val tickFloat = state.currentTimelineTick.toFloat()
+        val hitSym = state.project.symbolInstances.asReversed().firstOrNull { inst ->
+            if (!inst.isVisible || state.currentTimelineTick < inst.startTick ||
+                state.currentTimelineTick >= inst.startTick + inst.durationTicks.coerceAtLeast(1)
+            ) return@firstOrNull false
+            val b = KodanimaGraphicsEngine.computeSymbolInstanceWorldBounds(state.project, inst, tickFloat).bounds
+            worldX in (b.left - 18f)..(b.right + 18f) && worldY in (b.top - 18f)..(b.bottom + 18f)
+        }
+        if (hitSym != null) {
+            _uiState.update {
+                it.copy(
+                    selectedSymbolInstanceId = hitSym.id,
+                    animSelectedBalloonId = null,
+                    animSelectedLooseTextId = null,
+                    activeSelection = SelectionRegion(isActive = false)
+                )
+            }
+            return
+        }
+        // 3. Check strokes / bucket & gradient fills on active layer
+        val useLocal = isUsingLocalLayer(state, currFrame)
+        val targetList = if (useLocal) currFrame.localLayers else currFrame.layers
+        val validLayerIdx = if (targetList.isNotEmpty()) {
+            (if (useLocal) state.activeLocalLayerIndex else state.activeLayerIndex).coerceIn(0, targetList.lastIndex)
+        } else 0
+        val layer = targetList.getOrNull(validLayerIdx)
+        val hitStroke = layer?.strokes?.asReversed()?.firstOrNull { isPointHittingStroke(it, worldX, worldY) }
+        if (hitStroke != null) {
+            val sb = SelectionGeometryHelper.withRecomputedBounds(hitStroke)
+            val minX = if (sb.minX < Float.MAX_VALUE) sb.minX - 6f else worldX - 32f
+            val minY = if (sb.minY < Float.MAX_VALUE) sb.minY - 6f else worldY - 32f
+            val maxX = if (sb.maxX > -Float.MAX_VALUE) sb.maxX + 6f else worldX + 32f
+            val maxY = if (sb.maxY > -Float.MAX_VALUE) sb.maxY + 6f else worldY + 32f
+            val rectPoly = listOf(
+                StrokePoint(minX, minY),
+                StrokePoint(maxX, minY),
+                StrokePoint(maxX, maxY),
+                StrokePoint(minX, maxY)
+            )
+            _uiState.update {
+                it.copy(
+                    selectedSymbolInstanceId = null,
+                    animSelectedBalloonId = null,
+                    animSelectedLooseTextId = null,
+                    activeSelection = SelectionRegion(
+                        isActive = true,
+                        points = rectPoly,
+                        minX = minX,
+                        minY = minY,
+                        maxX = maxX,
+                        maxY = maxY,
+                        capturedStrokes = listOf(hitStroke),
+                        hiddenSourceStrokeIds = setOf(hitStroke.id),
+                        outsideReplacementStrokes = emptyList(),
+                        isInverted = false
+                    )
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    selectedSymbolInstanceId = null,
+                    animSelectedBalloonId = null,
+                    animSelectedLooseTextId = null,
+                    activeSelection = SelectionRegion(isActive = false)
+                )
+            }
+        }
+    }
+
+    fun updateSelectedGradientTransform(
+        offsetX: Float,
+        offsetY: Float,
+        angleDeg: Float,
+        scale: Float
+    ) {
+        val safeScale = scale.coerceIn(0.15f, 6.0f)
+        _uiState.update { state ->
+            val sel = state.activeSelection
+            if (!sel.isActive) return@update state
+            val hasGrad = sel.capturedStrokes.any { it.tool == ToolType.BUCKET && it.bucketFillModeName == "GRADIENT" }
+            if (!hasGrad) return@update state
+            val nextCaptured = sel.capturedStrokes.map { st ->
+                if (st.tool == ToolType.BUCKET && st.bucketFillModeName == "GRADIENT") {
+                    st.copy(
+                        bucketGradientOffsetX = offsetX,
+                        bucketGradientOffsetY = offsetY,
+                        bucketGradientAngleDeg = angleDeg,
+                        bucketGradientScale = safeScale
+                    )
+                } else st
+            }
+            state.copy(activeSelection = sel.copy(capturedStrokes = nextCaptured))
+        }
+    }
+
     fun resetSelectionTransform() {
         _uiState.update { state ->
             val sel = state.activeSelection
             if (!sel.isActive) return@update state
-            state.copy(activeSelection = sel.copy(offsetX = 0f, offsetY = 0f, scaleX = 1f, scaleY = 1f, rotationDegrees = 0f))
+            state.copy(
+                activeSelection = sel.copy(
+                    offsetX = 0f,
+                    offsetY = 0f,
+                    scaleX = 1f,
+                    scaleY = 1f,
+                    rotationDegrees = 0f,
+                    skewX = 0f,
+                    skewY = 0f,
+                    opacity = 1.0f
+                )
+            )
         }
     }
 
@@ -4391,7 +4660,11 @@ class KodanimaViewModel : ViewModel() {
         val stateBefore = _uiState.value
         val sel = stateBefore.activeSelection
         if (!sel.isActive) return
-        if (sel.offsetX != 0f || sel.offsetY != 0f || sel.scaleX != 1f || sel.scaleY != 1f || sel.rotationDegrees != 0f) {
+        val hasGradientEdits = sel.capturedStrokes.any { it.tool == ToolType.BUCKET && it.bucketFillModeName == "GRADIENT" }
+        if (sel.offsetX != 0f || sel.offsetY != 0f || sel.scaleX != 1f || sel.scaleY != 1f ||
+            sel.rotationDegrees != 0f || sel.skewX != 0f || sel.skewY != 0f ||
+            abs(sel.opacity - 1.0f) > 0.005f || hasGradientEdits
+        ) {
             val frameIdx = resolveActiveTargetFrameIndex(stateBefore)
             val currFrame = stateBefore.project.frames.getOrNull(frameIdx) ?: return
             val useLocal = isUsingLocalLayer(stateBefore, currFrame)
@@ -11695,6 +11968,18 @@ class KodanimaViewModel : ViewModel() {
         }
     }
 
+    fun setAnimationStabilizerLevel(level: Int) {
+        val clamped = level.coerceIn(0, 10)
+        _uiState.update { state ->
+            val updated = state.project.copy(
+                stabilizerLevel = clamped,
+                updatedAt = System.currentTimeMillis()
+            )
+            multiplayerEngine.updateHostedProjectSnapshot(updated)
+            state.copy(project = updated)
+        }
+    }
+
     fun setMangaHalftoneLpi(lpi: Float) {
         updateMangaWithHistory(recordUndo = false) { project ->
             project.copy(halftoneLpi = lpi.coerceIn(15f, 120f))
@@ -11962,11 +12247,15 @@ class KodanimaViewModel : ViewModel() {
             maskedPanel == null || ownerId == null || ownerId == maskedPanel.id
         }
 
-        var bMinX = 0f
-        var bMinY = 0f
-        var bMaxX = pageW.toFloat()
-        var bMaxY = pageH.toFloat()
+        val isOutsideSheet = worldX < 0f || worldX > pageW || worldY < 0f || worldY > pageH
+        var bMinX = if (maskedPanel != null && !isOutsideSheet) (maskedPanel.minX - 16f).coerceAtLeast(0f) else 0f
+        var bMinY = if (maskedPanel != null && !isOutsideSheet) (maskedPanel.minY - 16f).coerceAtLeast(0f) else 0f
+        var bMaxX = if (maskedPanel != null && !isOutsideSheet) (maskedPanel.maxX + 16f).coerceAtMost(pageW.toFloat()) else pageW.toFloat()
+        var bMaxY = if (maskedPanel != null && !isOutsideSheet) (maskedPanel.maxY + 16f).coerceAtMost(pageH.toFloat()) else pageH.toFloat()
         for (layer in targetLayers) {
+            val ownerId = page.extrasFor(layer.id).ownerPanelId
+            val shouldExpandFromLayer = maskedPanel == null || ownerId == maskedPanel.id || isOutsideSheet
+            if (!shouldExpandFromLayer) continue
             for (st in layer.strokes) {
                 if (st.points.isEmpty()) continue
                 val pad = st.brushSize * 0.6f + 64f
@@ -11990,7 +12279,17 @@ class KodanimaViewModel : ViewModel() {
         val winTop = bMinY - 8f
         val winW = (bMaxX + 8f - winLeft).coerceAtLeast(1f)
         val winH = (bMaxY + 8f - winTop).coerceAtLeast(1f)
-        val isOutsideSheet = worldX < 0f || worldX > pageW || worldY < 0f || worldY > pageH
+        val cfg = state.bucketConfig
+        val mangaStopsJson = if (cfg.fillMode == BucketFillMode.GRADIENT && cfg.gradientStops.size >= 2) {
+            org.json.JSONArray().apply {
+                cfg.gradientStops.forEach { st ->
+                    put(org.json.JSONObject().apply {
+                        put("pos", st.position.toDouble())
+                        put("argb", st.color)
+                    })
+                }
+            }.toString()
+        } else null
 
         bucketFillJob?.cancel()
         NativeRustBridge.resetFloodFillCancellation()
@@ -12000,13 +12299,13 @@ class KodanimaViewModel : ViewModel() {
             val spans = withContext(KodanimaDispatchers.backgroundRender) {
                 var bmp: Bitmap? = null
                 try {
-                    val maxDim = 1400f
+                    val maxDim = 2200f
                     val fillScale = if (winW > maxDim || winH > maxDim) {
                         min(maxDim / winW, maxDim / winH)
                     } else 1.0f
                     fillScaleUsed = fillScale
-                    val bmpW = (winW * fillScale).toInt().coerceIn(8, 1400)
-                    val bmpH = (winH * fillScale).toInt().coerceIn(8, 1400)
+                    val bmpW = (winW * fillScale).toInt().coerceIn(8, 2200)
+                    val bmpH = (winH * fillScale).toInt().coerceIn(8, 2200)
 
                     bmp = KodanimaBitmapPool.acquire(bmpW, bmpH, Bitmap.Config.ARGB_8888, android.graphics.Color.TRANSPARENT)
                     val canvas = android.graphics.Canvas(bmp)
@@ -12084,7 +12383,7 @@ class KodanimaViewModel : ViewModel() {
                     tool = ToolType.BUCKET,
                     color = colorArgb,
                     brushSize = step,
-                    opacity = 1.0f,
+                    opacity = if (mangaStopsJson != null) cfg.fillOpacity.coerceIn(0.05f, 1.0f) else 1.0f,
                     points = spans,
                     isFilled = true,
                     clipPolygon = clipPoly,
@@ -12094,7 +12393,11 @@ class KodanimaViewModel : ViewModel() {
                     minX = sMinX,
                     minY = sMinY,
                     maxX = sMaxX,
-                    maxY = sMaxY
+                    maxY = sMaxY,
+                    bucketFillModeName = if (mangaStopsJson != null) BucketFillMode.GRADIENT.name else BucketFillMode.SOLID.name,
+                    bucketGradientTypeName = cfg.gradientType.name,
+                    bucketGradientAngleDeg = cfg.gradientAngleDeg,
+                    bucketGradientStopsJson = mangaStopsJson
                 )
                 commitMangaStroke(bucketStroke)
             }
@@ -12164,6 +12467,27 @@ class KodanimaViewModel : ViewModel() {
         }
     }
 
+    private fun isPointHittingStroke(st: DrawingStroke, worldX: Float, worldY: Float): Boolean {
+        if (st.points.isEmpty()) return false
+        if (st.tool == ToolType.BUCKET) {
+            val step = st.brushSize.coerceAtLeast(1f)
+            val pairCount = (st.points.size / 2) * 2
+            var i = 0
+            while (i < pairCount) {
+                val p0 = st.points[i]
+                val p1 = st.points[i + 1]
+                val x0 = min(p0.x, p1.x) - 6f
+                val x1 = max(p0.x, p1.x) + step + 6f
+                val y0 = p0.y - 6f
+                val y1 = p0.y + step + 6f
+                if (worldX in x0..x1 && worldY in y0..y1) return true
+                i += 2
+            }
+            return false
+        }
+        return st.points.any { pt -> hypot(pt.x - worldX, pt.y - worldY) <= max(24f, st.brushSize * 1.6f) }
+    }
+
     fun selectMangaStrokeAt(worldX: Float, worldY: Float): String? {
         val state = _uiState.value
         val page = state.activeMangaProject?.activePage ?: return null
@@ -12171,19 +12495,169 @@ class KodanimaViewModel : ViewModel() {
         if (maskedPanel != null && !MangaPanelEngine.isPointInsidePanel(maskedPanel, worldX, worldY)) {
             return null
         }
-        for (layer in page.layers) {
+        for (layer in page.layers.asReversed()) {
             if (!layer.isVisible || layer.isLocked) continue
             val ownerId = page.extrasFor(layer.id).ownerPanelId
             if (maskedPanel != null && ownerId != null && ownerId != maskedPanel.id) continue
             for (st in layer.strokes.asReversed()) {
-                val hit = st.points.any { pt -> hypot(pt.x - worldX, pt.y - worldY) <= max(24f, st.brushSize * 1.6f) }
-                if (hit) {
+                if (isPointHittingStroke(st, worldX, worldY)) {
                     _uiState.update { it.copy(mangaSelectedStrokeIds = setOf(st.id)) }
                     return st.id
                 }
             }
         }
         return null
+    }
+
+    fun updateSelectedMangaGradientTransform(
+        offsetX: Float,
+        offsetY: Float,
+        angleDeg: Float,
+        scale: Float
+    ) {
+        val selStrokes = _uiState.value.mangaSelectedStrokeIds
+        if (selStrokes.isEmpty()) return
+        val safeScale = scale.coerceIn(0.15f, 6.0f)
+        updateActiveMangaPage(recordUndo = false) { page, _ ->
+            page.copy(
+                layers = page.layers.map { layer ->
+                    if (layer.isLocked) layer else layer.copy(
+                        strokes = layer.strokes.map { st ->
+                            if (st.id in selStrokes && st.tool == ToolType.BUCKET && st.bucketFillModeName == "GRADIENT") {
+                                st.copy(
+                                    bucketGradientOffsetX = offsetX,
+                                    bucketGradientOffsetY = offsetY,
+                                    bucketGradientAngleDeg = angleDeg,
+                                    bucketGradientScale = safeScale
+                                )
+                            } else st
+                        }
+                    )
+                }
+            )
+        }
+    }
+
+    fun transformSelectedMangaStrokes(
+        scaleFactor: Float = 1f,
+        rotationDegDelta: Float = 0f,
+        skewXDelta: Float = 0f,
+        skewYDelta: Float = 0f,
+        opacityOverride: Float? = null
+    ) {
+        val state = _uiState.value
+        val selStrokes = state.mangaSelectedStrokeIds
+        if (selStrokes.isEmpty()) return
+        val page = state.activeMangaProject?.activePage ?: return
+        val targets = page.layers.flatMap { it.strokes }.filter { it.id in selStrokes }
+        if (targets.isEmpty()) return
+        var minX = Float.MAX_VALUE; var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
+        for (st in targets) {
+            for (pt in st.points) {
+                if (pt.x < minX) minX = pt.x
+                if (pt.y < minY) minY = pt.y
+                if (pt.x > maxX) maxX = pt.x
+                if (pt.y > maxY) maxY = pt.y
+            }
+        }
+        if (minX > maxX) return
+        val cx = (minX + maxX) * 0.5f
+        val cy = (minY + maxY) * 0.5f
+        val rad = Math.toRadians(rotationDegDelta.toDouble())
+        val cosR = kotlin.math.cos(rad).toFloat()
+        val sinR = kotlin.math.sin(rad).toFloat()
+        updateActiveMangaPage(recordUndo = true) { curPage, _ ->
+            curPage.copy(
+                layers = curPage.layers.map { layer ->
+                    if (layer.isLocked) layer else layer.copy(
+                        strokes = layer.strokes.map { st ->
+                            if (st.id !in selStrokes) st else {
+                                val newPts = st.points.map { pt ->
+                                    val dx0 = pt.x - cx
+                                    val dy0 = pt.y - cy
+                                    val sx = (dx0 + dy0 * skewXDelta) * scaleFactor
+                                    val sy = (dy0 + dx0 * skewYDelta) * scaleFactor
+                                    val rx = sx * cosR - sy * sinR
+                                    val ry = sx * sinR + sy * cosR
+                                    pt.copy(x = rx + cx, y = ry + cy)
+                                }
+                                val nextOp = opacityOverride?.coerceIn(0.05f, 1.0f) ?: st.opacity
+                                SelectionGeometryHelper.withRecomputedBounds(
+                                    st.copy(points = newPts, opacity = nextOp)
+                                )
+                            }
+                        }
+                    )
+                }
+            )
+        }
+    }
+
+    fun bringSelectedMangaForward() = reorderMangaSelectedZ(forward = true)
+    fun sendSelectedMangaBackward() = reorderMangaSelectedZ(forward = false)
+
+    private fun reorderMangaSelectedZ(forward: Boolean) {
+        val state = _uiState.value
+        val selStrokes = state.mangaSelectedStrokeIds
+        val selB = state.mangaSelectedBalloonId
+        val selLt = state.mangaSelectedLooseTextId
+        if (selStrokes.isEmpty() && selB == null && selLt == null) return
+        updateActiveMangaPage(recordUndo = true) { page, _ ->
+            var nextB = page.balloons
+            if (selB != null) {
+                val idx = nextB.indexOfFirst { it.id == selB }
+                if (idx >= 0) {
+                    val dst = if (forward) (idx + 1).coerceAtMost(nextB.lastIndex) else (idx - 1).coerceAtLeast(0)
+                    if (dst != idx) nextB = nextB.toMutableList().apply { add(dst, removeAt(idx)) }
+                }
+            }
+            var nextL = page.looseTexts
+            if (selLt != null) {
+                val idx = nextL.indexOfFirst { it.id == selLt }
+                if (idx >= 0) {
+                    val dst = if (forward) (idx + 1).coerceAtMost(nextL.lastIndex) else (idx - 1).coerceAtLeast(0)
+                    if (dst != idx) nextL = nextL.toMutableList().apply { add(dst, removeAt(idx)) }
+                }
+            }
+            val nextLayers = if (selStrokes.isEmpty()) page.layers else page.layers.map { l ->
+                if (l.isLocked) l else {
+                    val list = l.strokes.toMutableList()
+                    if (forward) {
+                        for (i in (list.size - 2) downTo 0) {
+                            if (list[i].id in selStrokes && list[i + 1].id !in selStrokes) {
+                                val tmp = list[i]; list[i] = list[i + 1]; list[i + 1] = tmp
+                            }
+                        }
+                    } else {
+                        for (i in 1 until list.size) {
+                            if (list[i].id in selStrokes && list[i - 1].id !in selStrokes) {
+                                val tmp = list[i]; list[i] = list[i - 1]; list[i - 1] = tmp
+                            }
+                        }
+                    }
+                    l.copy(strokes = list)
+                }
+            }
+            page.copy(layers = nextLayers, balloons = nextB, looseTexts = nextL)
+        }
+    }
+
+    fun createMangaFreeLooseTextQuick(worldX: Float, worldY: Float, defaultText: String = "Texto"): MangaLooseText {
+        val colorNow = _uiState.value.currentColor
+        val item = MangaLooseText(
+            text = defaultText,
+            x = worldX,
+            y = worldY,
+            width = 320f,
+            height = 110f,
+            fontSizeSp = 40f,
+            textColor = if (colorNow == 0xFFFFFFFFL) 0xFF101218L else colorNow,
+            outlineWidth = 2.5f,
+            outlineColor = 0xFFFFFFFFL
+        )
+        addMangaLooseText(item)
+        return item
     }
 
     fun moveSelectedMangaElements(dx: Float, dy: Float) {
@@ -12993,6 +13467,23 @@ class KodanimaViewModel : ViewModel() {
             )
         }
         syncCurrentFrameIfCoop()
+    }
+
+    fun createAnimationFreeLooseTextQuick(worldX: Float, worldY: Float, defaultText: String = "Texto"): MangaLooseText {
+        val colorNow = _uiState.value.currentColor
+        val item = MangaLooseText(
+            text = defaultText,
+            x = worldX,
+            y = worldY,
+            width = 320f,
+            height = 110f,
+            fontSizeSp = 40f,
+            textColor = if (colorNow == 0xFFFFFFFFL) 0xFF101218L else colorNow,
+            outlineWidth = 2.5f,
+            outlineColor = 0xFFFFFFFFL
+        )
+        addAnimationLooseText(item)
+        return item
     }
 
     fun updateAnimationLooseText(item: MangaLooseText, recordUndo: Boolean = true) {

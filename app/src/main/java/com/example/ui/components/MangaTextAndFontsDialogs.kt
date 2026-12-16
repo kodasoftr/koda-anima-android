@@ -104,6 +104,7 @@ fun MangaTextAndFontsDialog(
     onSaveBalloon: (SpeechBalloon) -> Unit,
     onSaveLooseText: (MangaLooseText) -> Unit,
     onDeleteExisting: (() -> Unit)? = null,
+    defaultLooseTextMode: Boolean = true,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -113,11 +114,17 @@ fun MangaTextAndFontsDialog(
 
     val isEditingExisting = initialBalloon != null || initialLooseText != null
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Editor, 1 = Fontes
-    var isLooseTextMode by remember { mutableStateOf(initialLooseText != null) }
+    var isLooseTextMode by remember {
+        mutableStateOf(
+            if (initialBalloon != null) false
+            else if (initialLooseText != null) true
+            else defaultLooseTextMode
+        )
+    }
 
     var textValue by remember {
         mutableStateOf(
-            initialBalloon?.text ?: initialLooseText?.text ?: if (isLooseTextMode) "POW!!" else "Olha isso!"
+            initialBalloon?.text ?: initialLooseText?.text ?: if (isLooseTextMode) "Texto" else "Olha isso!"
         )
     }
     var shape by remember { mutableStateOf(initialBalloon?.shape ?: BalloonShape.OVAL) }
@@ -227,7 +234,7 @@ fun MangaTextAndFontsDialog(
                     ) {
                         if (!isEditingExisting) {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(false to "Balão de Fala", true to "Texto Solto / SFX").forEach { (loose, label) ->
+                                listOf(true to "Texto Livre", false to "Balão de Fala").forEach { (loose, label) ->
                                     val sel = isLooseTextMode == loose
                                     Surface(
                                         modifier = Modifier
@@ -235,8 +242,8 @@ fun MangaTextAndFontsDialog(
                                             .clip(RoundedCornerShape(10.dp))
                                             .clickable {
                                                 isLooseTextMode = loose
-                                                if (loose && textValue == "Olha isso!") textValue = "BOOM!!"
-                                                if (!loose && textValue == "BOOM!!") textValue = "Olha isso!"
+                                                if (loose && textValue == "Olha isso!") textValue = "Texto"
+                                                if (!loose && textValue == "Texto") textValue = "Olha isso!"
                                             }
                                             .testTag(if (loose) "manga_mode_loose_text" else "manga_mode_balloon"),
                                         color = if (sel) OrangeAccent.copy(alpha = 0.22f) else textCol.copy(alpha = 0.06f),
@@ -253,7 +260,7 @@ fun MangaTextAndFontsDialog(
                         OutlinedTextField(
                             value = textValue,
                             onValueChange = { textValue = it },
-                            label = { Text(if (isLooseTextMode) "Texto SFX / Onomatopeia" else "Texto do Balão") },
+                            label = { Text(if (isLooseTextMode) "Texto" else "Texto do Balão") },
                             minLines = 2,
                             maxLines = 4,
                             modifier = Modifier.fillMaxWidth().testTag("manga_text_input")

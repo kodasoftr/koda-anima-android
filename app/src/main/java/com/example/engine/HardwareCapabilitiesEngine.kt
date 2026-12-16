@@ -95,7 +95,26 @@ data class HardwareRenderProfile(
     val supportsFrontBufferExt: Boolean = false,
     val gpuTier: GpuTier = GpuTier.MID,
     val msaaSamples: Int = 0,
-    val max3DPaintTexturePx: Int = 1024
+    val max3DPaintTexturePx: Int = 1024,
+    val cpuModel: String = Build.MODEL ?: Build.HARDWARE ?: "ARM CPU",
+    val glExtensionsSummary: String = "GLES3"
+)
+
+data class LivePerformanceSnapshot(
+    val cpuModel: String,
+    val cpuAbiLabel: String,
+    val cpuCores: Int,
+    val gpuRenderer: String,
+    val gpuVendor: String,
+    val graphicsApi: String,
+    val extensionsSummary: String,
+    val usedRamMb: Long,
+    val totalRamMb: Long,
+    val availRamMb: Long,
+    val apiLevel: Int,
+    val androidRelease: String,
+    val displayHz: Int,
+    val thermalState: String
 )
 
 private data class GlProbeSnapshot(
@@ -106,7 +125,8 @@ private data class GlProbeSnapshot(
     val maxTexSize: Int,
     val maxColorAttachments: Int,
     val supportsFloatFbo: Boolean,
-    val supportsFrontBufferExt: Boolean
+    val supportsFrontBufferExt: Boolean,
+    val extensionsSummary: String
 )
 
 /**
@@ -276,7 +296,83 @@ object HardwareCapabilitiesEngine {
             particleDensityMultiplier = if (abi.is64Bit) 0.9f else 0.7f,
             maxUndoHistory = if (abi.is64Bit) 30 else 16,
             gpuTier = tier,
-            max3DPaintTexturePx = tier.max3DPaintTexturePx
+            max3DPaintTexturePx = tier.max3DPaintTexturePx,
+            cpuModel = detectCpuModel(),
+            glExtensionsSummary = "GLES3"
+        )
+    }
+
+    fun detectCpuModel(): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val soc = runCatching { Build.SOC_MODEL }.getOrNull().orEmpty().trim()
+            if (soc.isNotEmpty() && !soc.equals("unknown", ignoreCase = true)) {
+                val mfg = runCatching { Build.SOC_MANUFACTURER }.getOrNull().orEmpty().trim()
+                return if (mfg.isNotEmpty() && !mfg.equals("unknown", ignoreCase = true) && !soc.contains(mfg, ignoreCase = true)) {
+                    "$mfg $soc"
+                } else soc
+            }
+        }
+        val procHw = runCatching {
+            java.io.File("/proc/cpuinfo").takeIf { it.canRead() }?.useLines { lines ->
+                lines.firstOrNull {
+                    it.startsWith("Hardware", ignoreCase = true) ||
+                        it.startsWith("model name", ignoreCase = true)
+                }?.substringAfter(':')?.trim()
+            }
+        }.getOrNull().orEmpty()
+        if (procHw.isNotEmpty() && !procHw.equals("unknown", ignoreCase = true)) {
+            return procHw
+        }
+        val hw = Build.HARDWARE?.takeIf { it.isNotBlank() && !it.equals("unknown", ignoreCase = true) }
+        val board = Build.BOARD?.takeIf { it.isNotBlank() && !it.equals("unknown", ignoreCase = true) }
+        return listOfNotNull(hw, board, Build.MODEL).distinct().joinToString(" • ").ifBlank { "Android CPU" }
+    }
+
+    fun captureLivePerformanceSnapshot(context: Context?): LivePerformanceSnapshot {
+        if (context != null && !initialized) {
+            runCatching { initialize(context) }
+        }
+        val p = currentProfile
+        var totalRamMb = p.totalRamMb.coerceAtLeast(512L)
+        var availRamMb = p.availableRamMb.coerceIn(64L, totalRamMb)
+        if (context != null) {
+            runCatching {
+                val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                if (am != null) {
+                    val info = ActivityManager.MemoryInfo()
+                    am.getMemoryInfo(info)
+                    totalRamMb = (info.totalMem / (1024L * 1024L)).coerceAtLeast(512L)
+                    availRamMb = (info.availMem / (1024L * 1024L)).coerceIn(32L, totalRamMb)
+                }
+            }
+        } else {
+            val rt = Runtime.getRuntime()
+            val maxMb = (rt.maxMemory() / (1024L * 1024L)).coerceAtLeast(256L)
+            val usedHeapMb = ((rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L)).coerceAtLeast(16L)
+            totalRamMb = maxOf(totalRamMb, maxMb)
+            availRamMb = (totalRamMb - usedHeapMb).coerceAtLeast(32L)
+        }
+        val usedRamMb = (totalRamMb - availRamMb).coerceAtLeast(0L)
+        val graphicsApi = buildString {
+            append("OpenGL ES ${p.glesMajorVersion}.0")
+            if (p.supportsVulkan) append(" / ${p.vulkanVersionString}")
+        }
+        val hz = if (context != null) probeDisplayMaxHz(context) else p.displayMaxHz
+        return LivePerformanceSnapshot(
+            cpuModel = p.cpuModel,
+            cpuAbiLabel = p.cpuAbi.labelPt,
+            cpuCores = p.cpuCoreCount,
+            gpuRenderer = p.gpuRenderer,
+            gpuVendor = p.gpuVendor,
+            graphicsApi = graphicsApi,
+            extensionsSummary = p.glExtensionsSummary,
+            usedRamMb = usedRamMb,
+            totalRamMb = totalRamMb,
+            availRamMb = availRamMb,
+            apiLevel = Build.VERSION.SDK_INT,
+            androidRelease = Build.VERSION.RELEASE ?: "14",
+            displayHz = hz,
+            thermalState = currentThermalState
         )
     }
 
@@ -412,7 +508,9 @@ object HardwareCapabilitiesEngine {
             supportsFrontBufferExt = glInfo.supportsFrontBufferExt,
             gpuTier = tier,
             msaaSamples = msaaSamples,
-            max3DPaintTexturePx = min(tier.max3DPaintTexturePx, glInfo.maxTexSize)
+            max3DPaintTexturePx = min(tier.max3DPaintTexturePx, glInfo.maxTexSize),
+            cpuModel = detectCpuModel(),
+            glExtensionsSummary = glInfo.extensionsSummary
         )
     }
 
@@ -448,7 +546,8 @@ object HardwareCapabilitiesEngine {
             maxTexSize = 4096,
             maxColorAttachments = 4,
             supportsFloatFbo = false,
-            supportsFrontBufferExt = false
+            supportsFrontBufferExt = false,
+            extensionsSummary = "GLES3"
         )
         var display: EGLDisplay? = null
         var context: EGLContext? = null
@@ -520,6 +619,17 @@ object HardwareCapabilitiesEngine {
             val supportsFrontBuf = eglExts.contains("EGL_ANDROID_front_buffer_render", ignoreCase = true) ||
                 eglExts.contains("EGL_KHR_mutable_render_buffer", ignoreCase = true)
 
+            val extTokens = buildList {
+                add("MaxTex ${maxTexSize}px")
+                if (supportsFloatFbo) add("FloatFBO")
+                if (supportsFrontBuf) add("FrontBuffer")
+                if (glExts.contains("GL_OES_texture_npot", ignoreCase = true) || glesMajor >= 3) add("NPOT")
+                if (glExts.contains("GL_EXT_multisampled_render_to_texture", ignoreCase = true)) add("MSAA_RTT")
+                if (glExts.contains("GL_ARM_shader_framebuffer_fetch", ignoreCase = true) ||
+                    glExts.contains("GL_EXT_shader_framebuffer_fetch", ignoreCase = true)) add("FB_Fetch")
+                if (glExts.contains("GL_KHR_debug", ignoreCase = true)) add("KHR_debug")
+            }
+
             return GlProbeSnapshot(
                 renderer = glRenderer,
                 vendor = glVendor,
@@ -528,7 +638,8 @@ object HardwareCapabilitiesEngine {
                 maxTexSize = maxTexSize,
                 maxColorAttachments = maxColorAtt,
                 supportsFloatFbo = supportsFloatFbo,
-                supportsFrontBufferExt = supportsFrontBuf
+                supportsFrontBufferExt = supportsFrontBuf,
+                extensionsSummary = extTokens.joinToString(" • ").ifBlank { "GLES$glesMajor" }
             )
         } catch (_: Throwable) {
             return fallback
