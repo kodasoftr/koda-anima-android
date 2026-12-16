@@ -138,29 +138,46 @@ object SplashAudioEngine {
                 val chunk = ShortArray(CHUNK_SAMPLES)
 
                 var offset = 0
+                var pendingPos = 0
+                var pendingCount = 0
                 var prefilledChunks = 0
                 var playbackStarted = false
 
-                while (offset < totalSamples && sessionCounter.get() == mySession) {
-                    val count = minOf(CHUNK_SAMPLES, totalSamples - offset)
-                    fillChunkSamples(
-                        out = chunk,
-                        count = count,
-                        startSampleIndex = offset,
-                        totalSamples = totalSamples,
-                        fadeInSamples = fadeInSamples,
-                        fadeOutStart = fadeOutStart,
-                        arrangement = arrangement
-                    )
+                while ((offset < totalSamples || pendingPos < pendingCount) && sessionCounter.get() == mySession) {
+                    if (pendingPos >= pendingCount && offset < totalSamples) {
+                        val count = minOf(CHUNK_SAMPLES, totalSamples - offset)
+                        fillChunkSamples(
+                            out = chunk,
+                            count = count,
+                            startSampleIndex = offset,
+                            totalSamples = totalSamples,
+                            fadeInSamples = fadeInSamples,
+                            fadeOutStart = fadeOutStart,
+                            arrangement = arrangement
+                        )
+                        offset += count
+                        pendingPos = 0
+                        pendingCount = count
+                    }
                     if (sessionCounter.get() != mySession) break
-                    val written = created.write(chunk, 0, count, AudioTrack.WRITE_BLOCKING)
+                    val remaining = pendingCount - pendingPos
+                    val written = created.write(chunk, pendingPos, remaining, AudioTrack.WRITE_NON_BLOCKING)
                     if (written < 0) break
-                    offset += count
-                    prefilledChunks++
-                    // Pre-fill 2 chunks before play() so initial playback starts jitter-free on budget phones
-                    if (!playbackStarted && (prefilledChunks >= 2 || offset >= totalSamples)) {
-                        created.play()
-                        playbackStarted = true
+                    if (written == 0) {
+                        if (!playbackStarted) {
+                            created.play()
+                            playbackStarted = true
+                        }
+                        Thread.sleep(8L)
+                    } else {
+                        pendingPos += written
+                        if (pendingPos >= pendingCount) {
+                            prefilledChunks++
+                            if (!playbackStarted && (prefilledChunks >= 2 || offset >= totalSamples)) {
+                                created.play()
+                                playbackStarted = true
+                            }
+                        }
                     }
                 }
             } catch (_: Throwable) {
@@ -207,10 +224,7 @@ object SplashAudioEngine {
             runCatching {
                 if (tr.playState == AudioTrack.PLAYSTATE_PLAYING) {
                     tr.pause()
-                    tr.flush()
-                    tr.stop()
                 }
-                tr.release()
             }
         }
     }
@@ -506,9 +520,9 @@ object SplashAudioEngine {
                 sum += chimeOsc * chimeEnv * 0.22
             }
 
-            // Soft global entry fade-in (first 0.35s)
-            val globalFade = if (t < 0.35) (t / 0.35) else 1.0
-            val shaped = tanh(sum * globalFade).coerceIn(-0.96, 0.96) * 0.44
+            // Soft global entry fade-in (first 0.25s)
+            val globalFade = if (t < 0.25) (t / 0.25) else 1.0
+            val shaped = tanh(sum * globalFade * 1.45).coerceIn(-0.96, 0.96) * 0.78
             out[i] = (shaped * Short.MAX_VALUE).toInt().toShort()
         }
         return out
@@ -516,21 +530,47 @@ object SplashAudioEngine {
 
     fun playPs2AboutAmbientLoop(context: Context? = null) {
         val mySession = aboutLoopCounter.incrementAndGet()
-        stopPs2AboutTrackOnly()
+        aboutTrack = null
 
         val t = Thread({
             var track: AudioTrack? = null
+            var audioManager: AudioManager? = null
+            var focusRequest: AudioFocusRequest? = null
             try {
                 runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
+                if (context != null) {
+                    runCatching {
+                        val am = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                        audioManager = am
+                        if (am != null) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                                    .setAudioAttributes(
+                                        AudioAttributes.Builder()
+                                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                            .build()
+                                    )
+                                    .build()
+                                focusRequest = req
+                                am.requestAudioFocus(req)
+                            } else {
+                                @Suppress("DEPRECATION")
+                                am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                            }
+                        }
+                    }
+                }
                 if (aboutLoopCounter.get() != mySession) return@Thread
 
-                val sr = 22050
+                val sr = SAMPLE_RATE
                 val chunkLen = 2048
                 val minBuf = AudioTrack.getMinBufferSize(
                     sr,
                     AudioFormat.CHANNEL_OUT_MONO,
                     AudioFormat.ENCODING_PCM_16BIT
-                ).coerceAtLeast(4096)
+                ).coerceAtLeast(8192)
+                val bufBytes = (minBuf * 4).coerceAtLeast(32768)
 
                 val created = AudioTrack.Builder()
                     .setAudioAttributes(
@@ -547,7 +587,7 @@ object SplashAudioEngine {
                             .build()
                     )
                     .setTransferMode(AudioTrack.MODE_STREAM)
-                    .setBufferSizeInBytes((minBuf * 3).coerceAtLeast(16384))
+                    .setBufferSizeInBytes(bufBytes)
                     .build()
 
                 if (aboutLoopCounter.get() != mySession || created.state != AudioTrack.STATE_INITIALIZED) {
@@ -557,27 +597,40 @@ object SplashAudioEngine {
 
                 track = created
                 aboutTrack = created
-                runCatching { created.setVolume(0.85f) }
+                runCatching { created.setVolume(1.0f) }
 
                 var sampleCursor = 0
                 val loopWrapSamples = sr * 12 // exact 12-second harmonic wrap
-                var prefilled = 0
-                var started = false
+                var pending = generatePs2AboutAmbientSamples(
+                    sampleCount = chunkLen,
+                    sampleRate = sr,
+                    startSampleIndex = sampleCursor
+                )
+                sampleCursor = (sampleCursor + chunkLen) % loopWrapSamples
+                var pendingPos = 0
+
+                // Pre-write first chunk, then immediately start playback
+                val firstWrite = created.write(pending, 0, pending.size, AudioTrack.WRITE_NON_BLOCKING)
+                if (firstWrite > 0) pendingPos = firstWrite
+                created.play()
 
                 while (aboutLoopCounter.get() == mySession) {
-                    val buf = generatePs2AboutAmbientSamples(
-                        sampleCount = chunkLen,
-                        sampleRate = sr,
-                        startSampleIndex = sampleCursor
-                    )
-                    if (aboutLoopCounter.get() != mySession) break
-                    val written = created.write(buf, 0, buf.size, AudioTrack.WRITE_BLOCKING)
+                    if (pendingPos >= pending.size) {
+                        pending = generatePs2AboutAmbientSamples(
+                            sampleCount = chunkLen,
+                            sampleRate = sr,
+                            startSampleIndex = sampleCursor
+                        )
+                        sampleCursor = (sampleCursor + chunkLen) % loopWrapSamples
+                        pendingPos = 0
+                    }
+                    val remaining = pending.size - pendingPos
+                    val written = created.write(pending, pendingPos, remaining, AudioTrack.WRITE_NON_BLOCKING)
                     if (written < 0) break
-                    sampleCursor = (sampleCursor + chunkLen) % loopWrapSamples
-                    prefilled++
-                    if (!started && prefilled >= 2) {
-                        created.play()
-                        started = true
+                    if (written == 0) {
+                        Thread.sleep(10L)
+                    } else {
+                        pendingPos += written
                     }
                 }
             } catch (_: Throwable) {
@@ -594,6 +647,16 @@ object SplashAudioEngine {
                         track.release()
                     }
                 }
+                if (audioManager != null) {
+                    runCatching {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) {
+                            audioManager?.abandonAudioFocusRequest(focusRequest!!)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            audioManager?.abandonAudioFocus(null)
+                        }
+                    }
+                }
             }
         }, "KodanimaAboutSynth-$mySession")
         t.isDaemon = true
@@ -602,20 +665,13 @@ object SplashAudioEngine {
 
     fun stopPs2AboutAmbient() {
         aboutLoopCounter.incrementAndGet()
-        stopPs2AboutTrackOnly()
-    }
-
-    private fun stopPs2AboutTrackOnly() {
         val tr = aboutTrack
         aboutTrack = null
         if (tr != null) {
             runCatching {
                 if (tr.playState == AudioTrack.PLAYSTATE_PLAYING) {
                     tr.pause()
-                    tr.flush()
-                    tr.stop()
                 }
-                tr.release()
             }
         }
     }

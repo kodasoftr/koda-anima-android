@@ -911,16 +911,18 @@ fun SketchBookLayersSheet(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                IconButton(onClick = { onToggleVisibility(idx) }, modifier = Modifier.size(40.dp)) {
+                                IconButton(onClick = { onToggleVisibility(idx) }, modifier = Modifier.size(48.dp)) {
                                     Icon(
                                         if (layer.isVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                        contentDescription = "Visibilidade"
+                                        contentDescription = "Visibilidade",
+                                        modifier = Modifier.size(22.dp)
                                     )
                                 }
-                                IconButton(onClick = { onToggleLock(idx) }, modifier = Modifier.size(40.dp)) {
+                                IconButton(onClick = { onToggleLock(idx) }, modifier = Modifier.size(48.dp)) {
                                     Icon(
                                         if (layer.isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
-                                        contentDescription = "Travar Camada"
+                                        contentDescription = "Travar Camada",
+                                        modifier = Modifier.size(22.dp)
                                     )
                                 }
                             }

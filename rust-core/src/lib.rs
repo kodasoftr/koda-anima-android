@@ -1385,4 +1385,3 @@ pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeDeformMesh
         out
     })
 }
-

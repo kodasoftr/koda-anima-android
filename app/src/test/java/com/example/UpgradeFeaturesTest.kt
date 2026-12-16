@@ -22,9 +22,10 @@ import com.example.model.SymbolInstanceKeyframe
 import com.example.model.TimelineSymbolDefinition
 import com.example.model.TimelineSymbolInstance
 import com.example.model.ToolType
-import com.example.ui.components.AndroidMascot3DController
-import com.example.ui.components.MascotAnimState
-import com.example.ui.components.MascotArchetype
+import com.example.ui.components.Android2DAnimState
+import com.example.ui.components.Android2DEra
+import com.example.ui.components.Android2DMascotController
+import com.example.ui.components.buildCachedPs2BackdropBitmap
 import com.example.ui.components.computeStabilizedPointer
 import com.example.ui.components.shouldUseUnclippedPlayViewport
 import com.example.viewmodel.KodanimaViewModel
@@ -266,32 +267,26 @@ class UpgradeFeaturesTest {
         assertEquals(11025, ambientPcm.size)
         assertTrue("PS2 synth must output audible waveform", ambientPcm.any { abs(it.toInt()) > 500 })
 
-        val mascotCtrl = AndroidMascot3DController()
-        assertEquals(3, mascotCtrl.currentSlots().size)
-        val startArch = mascotCtrl.currentForegroundArchetype()
-        mascotCtrl.cycleMascotOnTap(nowMs = 10_000L)
-        assertTrue(
-            "Tap must advance foreground mascot slot/archetype",
-            mascotCtrl.currentForegroundArchetype() != startArch || mascotCtrl.foregroundSlotIndex != 1
-        )
-        // Verify idle auto-spotlight triggers friendly gesture after > 3.5s
-        mascotCtrl.tickIdleBehavior(nowMs = 14_500L)
-        assertTrue(
-            mascotCtrl.currentForegroundAnimation() in setOf(
-                MascotAnimState.WAVE_TCHAU,
-                MascotAnimState.THUMBS_UP_JOINHA,
-                MascotAnimState.EDGE_HUG,
-                MascotAnimState.PEEK_CORNER
-            )
-        )
-        // Verify every archetype x animation state evaluates finite joint transforms
-        assertEquals(3, MascotArchetype.entries.size)
-        assertEquals(10, MascotAnimState.entries.size)
-        for (anim in MascotAnimState.entries) {
-            val pose = AndroidMascot3DController.evaluateJointPose(anim, timeSec = 1.25f, isForeground = true)
-            assertFalse(pose.bodyOffsetY.isNaN())
-            assertFalse(pose.rightArmPitchDeg.isNaN())
-            assertFalse(pose.leftLegPitchDeg.isNaN())
+        val mascotCtrl = Android2DMascotController(createdAtMs = 1_000L)
+        assertEquals(8, mascotCtrl.currentSlots().size)
+        assertTrue(Android2DEra.entries.any { it.shortBadge == "2.0" })
+        assertTrue(Android2DEra.entries.any { it.shortBadge == "4.4" })
+        assertTrue(Android2DEra.entries.any { it.shortBadge == "14–16+" })
+        val firstEra = mascotCtrl.currentMascot().era
+        mascotCtrl.nextEra(animTimeSec = 1.0f, nowMs = 10_000L)
+        assertTrue("nextEra must switch to next Android 2D mascot", mascotCtrl.currentMascot().era != firstEra)
+        mascotCtrl.prevEra(animTimeSec = 1.5f, nowMs = 11_000L)
+        assertEquals(firstEra, mascotCtrl.currentMascot().era)
+        assertTrue(mascotCtrl.tickIdleBehavior(animTimeSec = 6.0f, nowMs = 16_000L))
+        assertEquals(8, Android2DEra.entries.size)
+        assertEquals(6, Android2DAnimState.entries.size)
+        for (anim in Android2DAnimState.entries) {
+            val pose = Android2DMascotController.evaluate2DPose(anim, timeSec = 1.25f, enterProgress = 0.8f)
+            assertFalse(pose.offsetY.isNaN())
+            assertFalse(pose.rightArmDeg.isNaN())
+            assertFalse(pose.scaleX.isNaN())
         }
+        val cachedBg = buildCachedPs2BackdropBitmap(1080, 1920, savedDrawingsCount = 18)
+        assertTrue("Cached backdrop should cap largest side <= 640px", cachedBg.width <= 640 && cachedBg.height <= 640)
     }
 }
