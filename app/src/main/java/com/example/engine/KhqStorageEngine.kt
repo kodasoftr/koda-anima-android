@@ -17,6 +17,7 @@ import com.example.model.MangaPageMode
 import com.example.model.MangaPaperStyle
 import com.example.model.MangaProject
 import com.example.model.MangaReadingDirection
+import com.example.model.MangaScreentoneType
 import com.example.model.MangaUnit
 import com.example.model.ProjectType
 import com.example.model.SpeechBalloon
@@ -90,6 +91,13 @@ object KhqStorageEngine {
         root.put("speedLineCenterX", project.speedLineCenterX.toDouble())
         root.put("speedLineCenterY", project.speedLineCenterY.toDouble())
         root.put("stabilizerLevel", project.stabilizerLevel)
+        root.put("screentoneType", project.screentoneType.id)
+        root.put("screentoneDensity", project.screentoneDensity.toDouble())
+        root.put("screentoneAngleDeg", project.screentoneAngleDeg.toDouble())
+        root.put("screentoneIntensity", project.screentoneIntensity.toDouble())
+        root.put("speedLineCount", project.speedLineCount)
+        root.put("speedLineThicknessPx", project.speedLineThicknessPx.toDouble())
+        root.put("speedLineIntensity", project.speedLineIntensity.toDouble())
         root.put("createdAt", project.createdAt)
         root.put("updatedAt", project.updatedAt)
         root.put("pageIds", JSONArray(project.pages.map { it.id }))
@@ -193,9 +201,9 @@ object KhqStorageEngine {
 
         return MangaPage(
             id = obj.optString("id", UUID.randomUUID().toString()),
-            pageNumber = obj.optInt("pageNumber", fallbackIdx + 1),
-            widthPx = obj.optInt("widthPx", 2480).coerceAtLeast(128),
-            heightPx = obj.optInt("heightPx", 3508).coerceAtLeast(128),
+            pageNumber = obj.optInt("pageNumber", fallbackIdx + 1).coerceAtLeast(1),
+            widthPx = obj.optInt("widthPx", 2480).coerceIn(128, 8192),
+            heightPx = obj.optInt("heightPx", 3508).coerceIn(128, 8192),
             layers = layers,
             panels = panels,
             balloons = balloons,
@@ -261,11 +269,18 @@ object KhqStorageEngine {
                 embeddedFonts = fonts,
                 activeMangaBrush = MangaBrushType.fromId(root.optString("activeMangaBrush")),
                 crispOneBitInk = root.optBoolean("crispOneBitInk", false),
-                halftoneLpi = root.optDouble("halftoneLpi", 60.0).toFloat(),
-                hatchSpacingPx = root.optDouble("hatchSpacingPx", 10.0).toFloat(),
-                speedLineCenterX = root.optDouble("speedLineCenterX", 0.5).toFloat(),
-                speedLineCenterY = root.optDouble("speedLineCenterY", 0.5).toFloat(),
+                halftoneLpi = root.optDouble("halftoneLpi", 60.0).toFloat().coerceIn(10f, 150f),
+                hatchSpacingPx = root.optDouble("hatchSpacingPx", 10.0).toFloat().coerceIn(3f, 48f),
+                speedLineCenterX = root.optDouble("speedLineCenterX", 0.5).toFloat().coerceIn(0f, 1f),
+                speedLineCenterY = root.optDouble("speedLineCenterY", 0.5).toFloat().coerceIn(0f, 1f),
                 stabilizerLevel = root.optInt("stabilizerLevel", 4).coerceIn(0, 10),
+                screentoneType = MangaScreentoneType.fromId(root.optString("screentoneType")),
+                screentoneDensity = root.optDouble("screentoneDensity", 0.45).toFloat().coerceIn(0.05f, 0.95f),
+                screentoneAngleDeg = root.optDouble("screentoneAngleDeg", 45.0).toFloat().coerceIn(-180f, 180f),
+                screentoneIntensity = root.optDouble("screentoneIntensity", 0.85).toFloat().coerceIn(0.05f, 1f),
+                speedLineCount = root.optInt("speedLineCount", 36).coerceIn(4, 240),
+                speedLineThicknessPx = root.optDouble("speedLineThicknessPx", 3.2).toFloat().coerceIn(0.5f, 24f),
+                speedLineIntensity = root.optDouble("speedLineIntensity", 0.85).toFloat().coerceIn(0.1f, 1f),
                 paperBackground = root.optJSONObject("paperBackground")?.let {
                     FileImportExportManager.jsonToCanvasBackground(it)
                 },

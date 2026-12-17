@@ -434,7 +434,14 @@ fun MangaEditorScreen(
             opacity = uiState.brushOpacity,
             brushPresetId = if (isEraser) uiState.preferences.eraserBrushPresetId else uiState.activeBrushPreset.id,
             customBrushParams = paramsJson,
-            points = points
+            points = points,
+            mangaScreentoneTypeName = project.screentoneType.id,
+            mangaScreentoneDensity = project.screentoneDensity,
+            mangaScreentoneAngleDeg = project.screentoneAngleDeg,
+            mangaScreentoneIntensity = project.screentoneIntensity,
+            mangaSpeedLineCount = project.speedLineCount,
+            mangaSpeedLineThickness = project.speedLineThicknessPx,
+            mangaSpeedLineIntensity = project.speedLineIntensity
         )
     }
 
@@ -2561,7 +2568,14 @@ fun MangaEditorScreen(
             onSaveProject = { viewModel.saveMangaProject(context) },
             onOpenSaveShare = { showSaveShareModal = true },
             onDismiss = { showExtraMenu = false },
-            modifier = Modifier.align(Alignment.CenterStart).padding(start = 58.dp)
+            modifier = Modifier.align(Alignment.CenterStart).padding(start = 58.dp),
+            onChangeScreentoneType = { viewModel.setMangaScreentoneType(it) },
+            onChangeScreentoneDensity = { viewModel.setMangaScreentoneDensity(it) },
+            onChangeScreentoneAngle = { viewModel.setMangaScreentoneAngle(it) },
+            onChangeScreentoneIntensity = { viewModel.setMangaScreentoneIntensity(it) },
+            onChangeSpeedLineCount = { viewModel.setMangaSpeedLineCount(it) },
+            onChangeSpeedLineThickness = { viewModel.setMangaSpeedLineThickness(it) },
+            onChangeSpeedLineIntensity = { viewModel.setMangaSpeedLineIntensity(it) }
         )
 
         Box(
@@ -2761,7 +2775,11 @@ fun MangaEditorScreen(
                 viewModel.deleteMangaPanel(pid)
                 showPanelsSheet = false
             },
-            onDismiss = { showPanelsSheet = false }
+            onDismiss = { showPanelsSheet = false },
+            onQuickSplitPanel = { preset, gutterPx ->
+                viewModel.quickSplitActiveMangaPanel(preset, gutterPx)
+            },
+            hasAnyPanels = page.panels.isNotEmpty()
         )
     }
 

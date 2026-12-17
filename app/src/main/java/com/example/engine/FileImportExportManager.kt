@@ -215,15 +215,15 @@ object FileImportExportManager {
         val root = JSONObject(jsonString)
         val id = root.optString("id", java.util.UUID.randomUUID().toString())
         val name = root.optString("name", "Projeto Importado")
-        val fps = root.optInt("fps", 12)
+        val fps = root.optInt("fps", 12).coerceIn(1, 120)
         val createdAt = root.optLong("createdAt", System.currentTimeMillis())
         val updatedAt = root.optLong("updatedAt", System.currentTimeMillis())
 
         val resObj = root.optJSONObject("resolution")
         val resolution = if (resObj != null) {
             ProjectResolution(
-                width = resObj.optInt("width", 1280),
-                height = resObj.optInt("height", 720),
+                width = resObj.optInt("width", 1280).coerceIn(160, 8192),
+                height = resObj.optInt("height", 720).coerceIn(160, 8192),
                 name = resObj.optString("name", "Personalizado")
             )
         } else {
@@ -234,9 +234,9 @@ object FileImportExportManager {
         val onionSkin = if (osObj != null) {
             OnionSkinSettings(
                 isEnabled = osObj.optBoolean("isEnabled", true),
-                prevFramesCount = osObj.optInt("prevFramesCount", 2),
-                nextFramesCount = osObj.optInt("nextFramesCount", 1),
-                opacity = osObj.optDouble("opacity", 0.35).toFloat(),
+                prevFramesCount = osObj.optInt("prevFramesCount", 2).coerceIn(0, 12),
+                nextFramesCount = osObj.optInt("nextFramesCount", 1).coerceIn(0, 12),
+                opacity = osObj.optDouble("opacity", 0.35).toFloat().let { if (it.isFinite()) it else 0.35f }.coerceIn(0.05f, 1f),
                 prevColor = osObj.optLong("prevColor", 0xFFFF3366),
                 nextColor = osObj.optLong("nextColor", 0xFF00D2FF)
             )
@@ -250,7 +250,7 @@ object FileImportExportManager {
             for (fIdx in 0 until framesArray.length()) {
                 val fObj = framesArray.optJSONObject(fIdx) ?: continue
                 val fId = fObj.optString("id", java.util.UUID.randomUUID().toString())
-                val hold = fObj.optInt("holdFrames", 1)
+                val hold = fObj.optInt("holdFrames", 1).coerceIn(1, 240)
 
                 val layersList = ArrayList<Layer>()
                 val layersArray = fObj.optJSONArray("layers")
@@ -553,6 +553,8 @@ object FileImportExportManager {
         }
         layer.celHoldTicks?.let { layerObj.put("celHoldTicks", it) }
         layer.celStartTick?.let { layerObj.put("celStartTick", it) }
+        layer.groupId?.let { if (it.isNotBlank()) layerObj.put("groupId", it) }
+        layer.groupName?.let { if (it.isNotBlank()) layerObj.put("groupName", it) }
         layer.imageAttachment?.let { att ->
             val attObj = JSONObject().apply {
                 put("uriString", att.uriString)
@@ -617,6 +619,27 @@ object FileImportExportManager {
             if (stroke.bucketMeshGridDensity != 0) {
                 strokeObj.put("bucketMeshGridDensity", stroke.bucketMeshGridDensity)
             }
+            if (stroke.mangaScreentoneTypeName != "DOTS") {
+                strokeObj.put("mangaScreentoneTypeName", stroke.mangaScreentoneTypeName)
+            }
+            if (stroke.mangaScreentoneDensity != 0.45f) {
+                strokeObj.put("mangaScreentoneDensity", stroke.mangaScreentoneDensity.toDouble())
+            }
+            if (stroke.mangaScreentoneAngleDeg != 45f) {
+                strokeObj.put("mangaScreentoneAngleDeg", stroke.mangaScreentoneAngleDeg.toDouble())
+            }
+            if (stroke.mangaScreentoneIntensity != 0.85f) {
+                strokeObj.put("mangaScreentoneIntensity", stroke.mangaScreentoneIntensity.toDouble())
+            }
+            if (stroke.mangaSpeedLineCount != 36) {
+                strokeObj.put("mangaSpeedLineCount", stroke.mangaSpeedLineCount)
+            }
+            if (stroke.mangaSpeedLineThickness != 3.2f) {
+                strokeObj.put("mangaSpeedLineThickness", stroke.mangaSpeedLineThickness.toDouble())
+            }
+            if (stroke.mangaSpeedLineIntensity != 0.85f) {
+                strokeObj.put("mangaSpeedLineIntensity", stroke.mangaSpeedLineIntensity.toDouble())
+            }
             if (!stroke.bucketMeshControlPoints.isNullOrEmpty()) {
                 val meshArr = JSONArray()
                 for (mp in stroke.bucketMeshControlPoints) {
@@ -667,7 +690,7 @@ object FileImportExportManager {
         val lName = lObj.optString("name", "$defaultNamePrefix ${lIdx + 1}")
         val isVisible = lObj.optBoolean("isVisible", true)
         val isLocked = lObj.optBoolean("isLocked", false)
-        val opacity = lObj.optDouble("opacity", 1.0).toFloat()
+        val opacity = lObj.optDouble("opacity", 1.0).toFloat().let { if (it.isFinite()) it else 1f }.coerceIn(0f, 1f)
         val blendStr = lObj.optString("blendEffect", LayerBlendEffect.NORMAL.name)
         val blendEffect = try {
             LayerBlendEffect.valueOf(blendStr)
@@ -689,9 +712,9 @@ object FileImportExportManager {
                 val toolStr = sObj.optString("tool", "PEN")
                 val tool = try { ToolType.valueOf(toolStr) } catch (_: Exception) { ToolType.PEN }
                 val color = sObj.optLong("color", 0xFFFFFFFF)
-                val brushSize = sObj.optDouble("brushSize", 6.0).toFloat()
-                val strokeOpacity = sObj.optDouble("opacity", 1.0).toFloat()
-                val brushPresetId = sObj.optInt("brushPresetId", 1)
+                val brushSize = sObj.optDouble("brushSize", 6.0).toFloat().let { if (it.isFinite()) it else 6f }.coerceIn(0.5f, 300f)
+                val strokeOpacity = sObj.optDouble("opacity", 1.0).toFloat().let { if (it.isFinite()) it else 1f }.coerceIn(0f, 1f)
+                val brushPresetId = sObj.optInt("brushPresetId", 1).coerceIn(0, 64)
                 val customBrushParams = if (sObj.has("customBrushParams") && !sObj.isNull("customBrushParams")) {
                     sObj.optString("customBrushParams", "").ifBlank { null }
                 } else null
@@ -786,8 +809,15 @@ object FileImportExportManager {
                         bucketTextureUri = bucketTexUri,
                         bucketTextureScale = sObj.optDouble("bucketTextureScale", 1.0).toFloat(),
                         bucketTextureRotationDeg = sObj.optDouble("bucketTextureRotationDeg", 0.0).toFloat(),
-                        bucketMeshGridDensity = sObj.optInt("bucketMeshGridDensity", 0),
-                        bucketMeshControlPoints = meshCtrlPts
+                        bucketMeshGridDensity = sObj.optInt("bucketMeshGridDensity", 0).coerceIn(0, 16),
+                        bucketMeshControlPoints = meshCtrlPts,
+                        mangaScreentoneTypeName = sObj.optString("mangaScreentoneTypeName", "DOTS"),
+                        mangaScreentoneDensity = sObj.optDouble("mangaScreentoneDensity", 0.45).toFloat().coerceIn(0.05f, 0.95f),
+                        mangaScreentoneAngleDeg = sObj.optDouble("mangaScreentoneAngleDeg", 45.0).toFloat().coerceIn(-180f, 180f),
+                        mangaScreentoneIntensity = sObj.optDouble("mangaScreentoneIntensity", 0.85).toFloat().coerceIn(0.05f, 1f),
+                        mangaSpeedLineCount = sObj.optInt("mangaSpeedLineCount", 36).coerceIn(4, 240),
+                        mangaSpeedLineThickness = sObj.optDouble("mangaSpeedLineThickness", 3.2).toFloat().coerceIn(0.5f, 24f),
+                        mangaSpeedLineIntensity = sObj.optDouble("mangaSpeedLineIntensity", 0.85).toFloat().coerceIn(0.1f, 1f)
                     )
                 )
             }
@@ -822,7 +852,9 @@ object FileImportExportManager {
             isBucketReference = isBucketReference,
             celHoldTicks = if (lObj.has("celHoldTicks")) lObj.optInt("celHoldTicks", 1).coerceIn(0, 240) else null,
             celStartTick = if (lObj.has("celStartTick")) lObj.optInt("celStartTick", 0).coerceAtLeast(0) else null,
-            placeBelowFrame = placeBelowFrame
+            placeBelowFrame = placeBelowFrame,
+            groupId = lObj.optString("groupId", "").ifBlank { null },
+            groupName = lObj.optString("groupName", "").ifBlank { null }
         )
     }
 
@@ -894,6 +926,12 @@ object FileImportExportManager {
             put("shadingMode", cam.shadingMode.name)
             put("transformSpace", cam.transformSpace.name)
             put("isDetachedFromLayers", cam.isDetachedFromLayers)
+            put("orbitInertiaEnabled", cam.orbitInertiaEnabled)
+            put("orbitDamping", cam.orbitDamping.toDouble())
+            put("ambientLightIntensity", cam.ambientLightIntensity.toDouble())
+            put("directionalLightIntensity", cam.directionalLightIntensity.toDouble())
+            put("directionalLightAzimuthDeg", cam.directionalLightAzimuthDeg.toDouble())
+            put("directionalLightElevationDeg", cam.directionalLightElevationDeg.toDouble())
             val kArr = JSONArray()
             cam.keyframes.forEach { kf ->
                 kArr.put(JSONObject().apply {
@@ -1067,7 +1105,13 @@ object FileImportExportManager {
             showFloorGrid = camObjParsed.optBoolean("showFloorGrid", true),
             shadingMode = shadingMode,
             transformSpace = transformSpace,
-            isDetachedFromLayers = camObjParsed.optBoolean("isDetachedFromLayers", false)
+            isDetachedFromLayers = camObjParsed.optBoolean("isDetachedFromLayers", false),
+            orbitInertiaEnabled = camObjParsed.optBoolean("orbitInertiaEnabled", true),
+            orbitDamping = camObjParsed.optDouble("orbitDamping", 6.5).toFloat().coerceIn(0.5f, 30f),
+            ambientLightIntensity = camObjParsed.optDouble("ambientLightIntensity", 0.30).toFloat().coerceIn(0f, 1.5f),
+            directionalLightIntensity = camObjParsed.optDouble("directionalLightIntensity", 1.0).toFloat().coerceIn(0f, 3f),
+            directionalLightAzimuthDeg = camObjParsed.optDouble("directionalLightAzimuthDeg", 40.0).toFloat().coerceIn(-180f, 180f),
+            directionalLightElevationDeg = camObjParsed.optDouble("directionalLightElevationDeg", 52.0).toFloat().coerceIn(-90f, 90f)
         )
     }
 
@@ -1425,6 +1469,8 @@ object FileImportExportManager {
             if (includeTextures) {
                 obj.bakedTextureBase64?.let { put("bakedTextureBase64", it) }
             }
+            if (obj.isLocked) put("isLocked", true)
+            obj.parentId?.let { if (it.isNotBlank()) put("parentId", it) }
         }
     }
 
@@ -1579,7 +1625,9 @@ object FileImportExportManager {
             paintLayers = paintLayers,
             activePaintLayerIndex = oo.optInt("activePaintLayerIndex", 0).coerceIn(0, (paintLayers.size - 1).coerceAtLeast(0)),
             nodeGraph = nodeGraph,
-            bakedTextureBase64 = if (oo.has("bakedTextureBase64") && !oo.isNull("bakedTextureBase64")) oo.optString("bakedTextureBase64", "").ifBlank { null } else null
+            bakedTextureBase64 = if (oo.has("bakedTextureBase64") && !oo.isNull("bakedTextureBase64")) oo.optString("bakedTextureBase64", "").ifBlank { null } else null,
+            isLocked = oo.optBoolean("isLocked", false),
+            parentId = oo.optString("parentId", "").ifBlank { null }
         )
     }
 }

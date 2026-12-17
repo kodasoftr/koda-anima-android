@@ -688,3 +688,288 @@ pub fn apply_hsl_and_blur_argb(
         }
     });
 }
+
+/// Procedural screentone & hatching generator (`pattern_kind`: 0=DOTS, 1=LINES, 2=HALFTONE_GRADIENT, 3=CROSS_HATCH).
+pub fn generate_screentone_pattern_argb(
+    out: &mut [u32],
+    width: usize,
+    height: usize,
+    pattern_kind: i32,
+    density: f32,
+    angle_deg: f32,
+    spacing_px: f32,
+    intensity: f32,
+    ink_argb: u32,
+    one_bit: bool,
+) -> bool {
+    let Some(total) = width.checked_mul(height) else {
+        return false;
+    };
+    if total == 0 || out.len() < total {
+        return false;
+    }
+
+    let rad = angle_deg.to_radians();
+    let cos_a = rad.cos();
+    let sin_a = rad.sin();
+    let spacing = spacing_px.clamp(3.0, 48.0);
+    let dens = density.clamp(0.05, 0.95);
+    let inten = intensity.clamp(0.05, 1.0);
+    let ink_rgb = ink_argb & 0x00FF_FFFF;
+    let ink_a = (((ink_argb >> 24) & 0xFF) as f32 / 255.0).max(0.01);
+
+    for y in 0..height {
+        let fy = y as f32 + 0.5;
+        let row = y * width;
+        for x in 0..width {
+            let fx = x as f32 + 0.5;
+            let rx = fx * cos_a + fy * sin_a;
+            let ry = -fx * sin_a + fy * cos_a;
+
+            let mut cov = match pattern_kind {
+                1 => {
+                    // Parallel hatching lines
+                    let dist = ((ry / spacing).fract().abs() - 0.5).abs() * spacing;
+                    let half_w = (spacing * 0.42 * dens).max(0.45);
+                    if one_bit {
+                        if dist <= half_w { 1.0 } else { 0.0 }
+                    } else {
+                        (half_w + 0.75 - dist).clamp(0.0, 1.0)
+                    }
+                }
+                2 => {
+                    // Halftone gradient modulated smoothly top->bottom
+                    let grad_t = (1.0 - (fy / height.max(1) as f32)).clamp(0.08, 1.0);
+                    let gx = (rx / spacing).fract();
+                    let gy = (ry / spacing).fract();
+                    let ux = (if gx < 0.0 { gx + 1.0 } else { gx }) - 0.5;
+                    let uy = (if gy < 0.0 { gy + 1.0 } else { gy }) - 0.5;
+                    let d = (ux * ux + uy * uy).sqrt() * spacing;
+                    let radius = (spacing * 0.48 * dens * grad_t).max(0.35);
+                    if one_bit {
+                        if d <= radius { 1.0 } else { 0.0 }
+                    } else {
+                        (radius + 0.75 - d).clamp(0.0, 1.0)
+                    }
+                }
+                3 => {
+                    // Cross hatch (orthogonal line grids)
+                    let d1 = ((ry / spacing).fract().abs() - 0.5).abs() * spacing;
+                    let d2 = ((rx / spacing).fract().abs() - 0.5).abs() * spacing;
+                    let half_w = (spacing * 0.28 * dens).max(0.4);
+                    let d = d1.min(d2);
+                    if one_bit {
+                        if d <= half_w { 1.0 } else { 0.0 }
+                    } else {
+                        (half_w + 0.75 - d).clamp(0.0, 1.0)
+                    }
+                }
+                _ => {
+                    // Classic screentone dot screen
+                    let gx = (rx / spacing).fract();
+                    let gy = (ry / spacing).fract();
+                    let ux = (if gx < 0.0 { gx + 1.0 } else { gx }) - 0.5;
+                    let uy = (if gy < 0.0 { gy + 1.0 } else { gy }) - 0.5;
+                    let d = (ux * ux + uy * uy).sqrt() * spacing;
+                    let radius = (spacing * 0.46 * dens).max(0.4);
+                    if one_bit {
+                        if d <= radius { 1.0 } else { 0.0 }
+                    } else {
+                        (radius + 0.75 - d).clamp(0.0, 1.0)
+                    }
+                }
+            };
+
+            cov *= inten * ink_a;
+            let a_u8 = if one_bit {
+                if cov >= 0.45 { 255 } else { 0 }
+            } else {
+                (cov * 255.0).round().clamp(0.0, 255.0) as u32
+            };
+            out[row + x] = if a_u8 == 0 { 0 } else { (a_u8 << 24) | ink_rgb };
+        }
+    }
+    true
+}
+
+/// Parametric speed lines (parallel) & focus lines (radial tapered quads).
+/// Returns flat quad vertices `[x0, y0, x1, y1, x2, y2, x3, y3, ...]`.
+pub fn generate_speed_or_focus_lines(
+    is_radial: bool,
+    cx: f32,
+    cy: f32,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    inner_r: f32,
+    outer_r: f32,
+    count: i32,
+    thickness: f32,
+    intensity: f32,
+    seed: i32,
+) -> Vec<f32> {
+    let n = count.clamp(4, 240) as usize;
+    let thick = thickness.clamp(0.5, 24.0);
+    let inten = intensity.clamp(0.1, 1.0);
+    let mut rng = (seed as u32).wrapping_mul(1664525).wrapping_add(1013904223);
+    let mut next_rand = || -> f32 {
+        rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+        ((rng >> 8) as f32) / 16777216.0
+    };
+
+    let mut quads = Vec::with_capacity(n * 8);
+    if is_radial {
+        let ir = inner_r.max(8.0);
+        let or = outer_r.max(ir + 16.0);
+        let tau = std::f32::consts::PI * 2.0;
+        for i in 0..n {
+            let jitter = (next_rand() - 0.5) * (tau / n as f32) * 0.65;
+            let theta = (i as f32 / n as f32) * tau + jitter;
+            let r_in = ir * (0.85 + next_rand() * 0.38 * (1.2 - inten * 0.5));
+            let r_out = or;
+            let half_base = thick * (0.35 + next_rand() * 0.9 * inten);
+            let half_tip = (thick * 0.08).max(0.25);
+
+            let cos_t = theta.cos();
+            let sin_t = theta.sin();
+            let nx = -sin_t;
+            let ny = cos_t;
+
+            let p0x = cx + cos_t * r_out - nx * half_base;
+            let p0y = cy + sin_t * r_out - ny * half_base;
+            let p1x = cx + cos_t * r_out + nx * half_base;
+            let p1y = cy + sin_t * r_out + ny * half_base;
+            let p2x = cx + cos_t * r_in + nx * half_tip;
+            let p2y = cy + sin_t * r_in + ny * half_tip;
+            let p3x = cx + cos_t * r_in - nx * half_tip;
+            let p3y = cy + sin_t * r_in - ny * half_tip;
+
+            quads.extend_from_slice(&[p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y]);
+        }
+    } else {
+        let dx = x1 - x0;
+        let dy = y1 - y0;
+        let len = (dx * dx + dy * dy).sqrt().max(1.0);
+        let ux = dx / len;
+        let uy = dy / len;
+        let nx = -uy;
+        let ny = ux;
+        let span = len * 0.85;
+        let mid_x = (x0 + x1) * 0.5;
+        let mid_y = (y0 + y1) * 0.5;
+        for i in 0..n {
+            let t = (i as f32 / (n - 1).max(1) as f32) - 0.5;
+            let offset = t * span + (next_rand() - 0.5) * 6.0;
+            let start_shift = (next_rand() - 0.5) * len * 0.25;
+            let seg_len = len * (0.45 + next_rand() * 0.55 * inten);
+            let hw = thick * (0.35 + next_rand() * 0.75);
+
+            let sx = mid_x + nx * offset - ux * (seg_len * 0.5 - start_shift);
+            let sy = mid_y + ny * offset - uy * (seg_len * 0.5 - start_shift);
+            let ex = sx + ux * seg_len;
+            let ey = sy + uy * seg_len;
+
+            quads.extend_from_slice(&[
+                sx - nx * hw, sy - ny * hw,
+                sx + nx * hw, sy + ny * hw,
+                ex + nx * (hw * 0.25), ey + ny * (hw * 0.25),
+                ex - nx * (hw * 0.25), ey - ny * (hw * 0.25),
+            ]);
+        }
+    }
+    quads
+}
+
+fn clip_polygon_half_plane(poly: &[[f32; 2]], ax: f32, ay: f32, bx: f32, by: f32, keep_left: bool) -> Vec<[f32; 2]> {
+    if poly.is_empty() {
+        return Vec::new();
+    }
+    let dx = bx - ax;
+    let dy = by - ay;
+    let side = |px: f32, py: f32| -> f32 {
+        let cross = dx * (py - ay) - dy * (px - ax);
+        if keep_left { cross } else { -cross }
+    };
+    let mut out = Vec::with_capacity(poly.len() + 2);
+    let mut prev = poly[poly.len() - 1];
+    let mut prev_s = side(prev[0], prev[1]);
+    for &curr in poly {
+        let curr_s = side(curr[0], curr[1]);
+        if curr_s >= 0.0 {
+            if prev_s < 0.0 {
+                let denom = prev_s - curr_s;
+                let t = if denom.abs() > 1e-6 { prev_s / denom } else { 0.5 }.clamp(0.0, 1.0);
+                out.push([prev[0] + (curr[0] - prev[0]) * t, prev[1] + (curr[1] - prev[1]) * t]);
+            }
+            out.push(curr);
+        } else if prev_s >= 0.0 {
+            let denom = prev_s - curr_s;
+            let t = if denom.abs() > 1e-6 { prev_s / denom } else { 0.5 }.clamp(0.0, 1.0);
+            out.push([prev[0] + (curr[0] - prev[0]) * t, prev[1] + (curr[1] - prev[1]) * t]);
+        }
+        prev = curr;
+        prev_s = curr_s;
+    }
+    out
+}
+
+/// Sutherland-Hodgman polygon slicer for Koma panels with automatic gutter gap.
+/// Returns `[countA, ax0, ay0, ..., countB, bx0, by0, ...]`.
+pub fn split_koma_panel_polygon(
+    poly_xy: &[f32],
+    x1: f32,
+    y1: f32,
+    x2: f32,
+    y2: f32,
+    gutter_px: f32,
+) -> Vec<f32> {
+    if poly_xy.len() < 6 {
+        return Vec::new();
+    }
+    let dx = x2 - x1;
+    let dy = y2 - y1;
+    let len = (dx * dx + dy * dy).sqrt();
+    if len < 2.0 {
+        return Vec::new();
+    }
+    let nx = -dy / len;
+    let ny = dx / len;
+    let half_gap = gutter_px.clamp(0.0, 0.12) * 0.5;
+
+    let mut poly = Vec::with_capacity(poly_xy.len() / 2);
+    for c in poly_xy.chunks_exact(2) {
+        poly.push([c[0], c[1]]);
+    }
+
+    let poly_a = clip_polygon_half_plane(
+        &poly,
+        x1 + nx * half_gap, y1 + ny * half_gap,
+        x2 + nx * half_gap, y2 + ny * half_gap,
+        true,
+    );
+    let poly_b = clip_polygon_half_plane(
+        &poly,
+        x1 - nx * half_gap, y1 - ny * half_gap,
+        x2 - nx * half_gap, y2 - ny * half_gap,
+        false,
+    );
+
+    if poly_a.len() < 3 || poly_b.len() < 3 {
+        return Vec::new();
+    }
+
+    let mut result = Vec::with_capacity(2 + (poly_a.len() + poly_b.len()) * 2);
+    result.push(poly_a.len() as f32);
+    for p in poly_a {
+        result.push(p[0]);
+        result.push(p[1]);
+    }
+    result.push(poly_b.len() as f32);
+    for p in poly_b {
+        result.push(p[0]);
+        result.push(p[1]);
+    }
+    result
+}
+

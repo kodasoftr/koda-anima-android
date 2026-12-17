@@ -254,7 +254,49 @@ object Camera3DEngine {
     ): ObjectTransformKeyframe {
         val track = tracks.firstOrNull { it.layerId == layerId }
             ?: return ObjectTransformKeyframe(frameIndex = tickFloat.roundToInt().coerceAtLeast(0))
-        return evaluateObjectTransformAtTick(track.keyframes, tickFloat, autoInterpolate)
+        val kfs = track.keyframes
+        if (kfs.isEmpty()) return ObjectTransformKeyframe(frameIndex = tickFloat.roundToInt().coerceAtLeast(0))
+        val frameIndex = tickFloat.roundToInt().coerceAtLeast(0)
+        // Use Rust 2D tween evaluator for XY/Scale/RotZ/Opacity when pure 2D/hold-free track matches
+        val hasCustomZOrHold = kfs.any { it.z != 0f || it.rotX != 0f || it.rotY != 0f || it.scaleZ != 1f || it.holdTicks > 1 }
+        if (!hasCustomZOrHold) {
+            val flat = FloatArray(kfs.size * 12)
+            for ((i, kf) in kfs.withIndex()) {
+                val b = i * 12
+                flat[b] = kf.frameIndex.toFloat()
+                flat[b + 1] = kf.x
+                flat[b + 2] = kf.y
+                flat[b + 3] = kf.scaleX
+                flat[b + 4] = kf.scaleY
+                flat[b + 5] = kf.rotZ
+                flat[b + 6] = kf.opacity
+                flat[b + 7] = when (kf.easing) {
+                    CameraEasingCurve.LINEAR -> 0f
+                    CameraEasingCurve.ACELERAR -> 1f
+                    CameraEasingCurve.DESACELERAR -> 2f
+                    CameraEasingCurve.BEZIER_SUAVE, CameraEasingCurve.BEZIER_GRAFICO -> 3f
+                    CameraEasingCurve.DEGRAU -> 4f
+                    CameraEasingCurve.ELASTICO -> 3f
+                }
+                flat[b + 8] = 0.25f
+                flat[b + 9] = 0.1f
+                flat[b + 10] = 0.25f
+                flat[b + 11] = 1.0f
+            }
+            val tweened = NativeRustBridge.evalLayer2DTween(flat, tickFloat, autoInterpolate)
+            if (tweened != null && tweened.size >= 7 && tweened[6] > 0.5f) {
+                return ObjectTransformKeyframe(
+                    frameIndex = frameIndex,
+                    x = tweened[0],
+                    y = tweened[1],
+                    scaleX = tweened[2].coerceIn(0.05f, 20f),
+                    scaleY = tweened[3].coerceIn(0.05f, 20f),
+                    rotZ = tweened[4],
+                    opacity = tweened[5].coerceIn(0f, 1f)
+                )
+            }
+        }
+        return evaluateObjectTransformAtTick(kfs, tickFloat, autoInterpolate)
     }
 
     fun evaluateCameraAtFrame(settings: Camera3DSettings, frameIndex: Int): Camera3DKeyframe =
@@ -515,10 +557,11 @@ object Camera3DEngine {
         animTimeSec: Float = 0f,
         reuseBitmap: Bitmap? = null,
         shadingMode: StageShadingMode = StageShadingMode.RENDERED,
-        preferHardwareGl: Boolean = true
+        preferHardwareGl: Boolean = true,
+        showFloorGrid: Boolean = false
     ): Pair<Bitmap, Map<String, ProjectedObjectBounds>>? {
         val visibleObjs = sceneObjects.filter { it.isVisible && it.meshAssetPath.isNotBlank() }
-        if (visibleObjs.isEmpty() || outW <= 0 || outH <= 0) return null
+        if ((visibleObjs.isEmpty() && !showFloorGrid) || outW <= 0 || outH <= 0) return null
 
         if (preferHardwareGl && NativeGL3DEngine.isHardwareAvailable()) {
             NativeGL3DEngine.renderSceneObjects(
@@ -541,7 +584,8 @@ object Camera3DEngine {
                 tickFloat = tickFloat,
                 animTimeSec = animTimeSec,
                 reuseBitmap = reuseBitmap,
-                shadingMode = shadingMode
+                shadingMode = shadingMode,
+                showFloorGrid = showFloorGrid
             )?.let { return it }
         }
 
@@ -2040,4 +2084,18 @@ object Camera3DEngine {
             .sortedByDescending { (_, z, isBg) -> if (isBg) maxOf(z, maxArtworkZ + 1f) else z }
             .map { it.first }
     }
+
+    fun trimMemory(level: Int) {
+        if (level >= 15) {
+            rasterScratchThreadLocal.remove()
+        } else if (level >= 10) {
+            rasterScratchThreadLocal.get()?.let { s ->
+                s.pixels = IntArray(0)
+                s.zBuf = FloatArray(0)
+                s.ownerBuf = IntArray(0)
+                s.fxWorkPixels = IntArray(0)
+            }
+        }
+    }
 }
+

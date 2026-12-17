@@ -33,6 +33,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.SubdirectoryArrowRight
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -112,6 +114,8 @@ fun FrameLayersFloatingPanel(
     onToggleBucketReference: ((Int) -> Unit)? = null,
     onSelectBucketTargetLayer: ((String) -> Unit)? = null,
     onSetLocalLayerPlacement: ((Int, Boolean) -> Unit)? = null,
+    onDuplicateLocalLayer: ((Int) -> Unit)? = null,
+    onInvertLocalLayersOrder: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
@@ -313,6 +317,42 @@ fun FrameLayersFloatingPanel(
 
                     Spacer(modifier = Modifier.weight(1f))
 
+                    if (onDuplicateLocalLayer != null) {
+                        IconButton(
+                            onClick = { if (validLocalIdx in localLayers.indices) onDuplicateLocalLayer(validLocalIdx) },
+                            enabled = selectedLocalLayer != null,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(38.dp)
+                                .testTag("frame_layer_duplicate_button")
+                        ) {
+                            Icon(
+                                Icons.Default.ContentCopy,
+                                contentDescription = "Duplicar subcamada",
+                                tint = if (selectedLocalLayer != null) textColor else mutedText.copy(alpha = 0.4f),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+
+                    if (onInvertLocalLayersOrder != null) {
+                        IconButton(
+                            onClick = onInvertLocalLayersOrder,
+                            enabled = localLayers.size > 1,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(38.dp)
+                                .testTag("frame_layer_invert_button")
+                        ) {
+                            Icon(
+                                Icons.Default.SwapVert,
+                                contentDescription = "Inverter ordem das subcamadas",
+                                tint = if (localLayers.size > 1) textColor else mutedText.copy(alpha = 0.4f),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+
                     IconButton(
                         onClick = {
                             if (validLocalIdx in localLayers.indices) {
@@ -322,6 +362,7 @@ fun FrameLayersFloatingPanel(
                         },
                         enabled = selectedLocalLayer != null,
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .size(38.dp)
                             .testTag("frame_layer_rename_button")
                     ) {
@@ -337,6 +378,7 @@ fun FrameLayersFloatingPanel(
                         onClick = { if (validLocalIdx in localLayers.indices) onMoveLocalLayerUp(validLocalIdx) },
                         enabled = validLocalIdx in 0 until localLayers.lastIndex,
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .size(38.dp)
                             .testTag("frame_layer_move_up_button")
                     ) {
@@ -352,6 +394,7 @@ fun FrameLayersFloatingPanel(
                         onClick = { if (validLocalIdx > 0) onMoveLocalLayerDown(validLocalIdx) },
                         enabled = validLocalIdx > 0,
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .size(38.dp)
                             .testTag("frame_layer_move_down_button")
                     ) {
@@ -367,6 +410,7 @@ fun FrameLayersFloatingPanel(
                         onClick = { if (validLocalIdx in localLayers.indices) onDeleteLocalLayer(validLocalIdx) },
                         enabled = selectedLocalLayer != null,
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .size(38.dp)
                             .testTag("frame_layer_delete_button")
                     ) {

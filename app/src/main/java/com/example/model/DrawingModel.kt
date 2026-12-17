@@ -139,7 +139,14 @@ data class DrawingStroke(
     val bucketTextureScale: Float = 1.0f,
     val bucketTextureRotationDeg: Float = 0f,
     val bucketMeshGridDensity: Int = 0,
-    val bucketMeshControlPoints: List<StrokePoint>? = null
+    val bucketMeshControlPoints: List<StrokePoint>? = null,
+    val mangaScreentoneTypeName: String = "DOTS",
+    val mangaScreentoneDensity: Float = 0.45f,
+    val mangaScreentoneAngleDeg: Float = 45f,
+    val mangaScreentoneIntensity: Float = 0.85f,
+    val mangaSpeedLineCount: Int = 36,
+    val mangaSpeedLineThickness: Float = 3.2f,
+    val mangaSpeedLineIntensity: Float = 0.85f
 ) {
     /**
      * Fast AABB intersection check for viewport chunk culling.
@@ -201,7 +208,9 @@ data class Layer(
     val isBucketReference: Boolean = false,
     val celHoldTicks: Int? = null,
     val celStartTick: Int? = null,
-    val placeBelowFrame: Boolean = false
+    val placeBelowFrame: Boolean = false,
+    val groupId: String? = null,
+    val groupName: String? = null
 )
 
 enum class BucketReferenceMode(val labelPt: String) {
@@ -856,7 +865,9 @@ data class SceneObject3D(
     val paintLayers: List<ObjectTexturePaintLayer> = emptyList(),
     val activePaintLayerIndex: Int = 0,
     val nodeGraph: ShaderNodeGraph = ShaderNodeGraph(),
-    val bakedTextureBase64: String? = null
+    val bakedTextureBase64: String? = null,
+    val isLocked: Boolean = false,
+    val parentId: String? = null
 )
 
 data class CameraEffectSpan(
@@ -893,7 +904,13 @@ data class Camera3DSettings(
     val showFloorGrid: Boolean = true,
     val shadingMode: StageShadingMode = StageShadingMode.RENDERED,
     val transformSpace: TransformSpaceMode = TransformSpaceMode.GLOBAL,
-    val isDetachedFromLayers: Boolean = false
+    val isDetachedFromLayers: Boolean = false,
+    val orbitInertiaEnabled: Boolean = true,
+    val orbitDamping: Float = 6.5f,
+    val ambientLightIntensity: Float = 0.30f,
+    val directionalLightIntensity: Float = 1.0f,
+    val directionalLightAzimuthDeg: Float = 40f,
+    val directionalLightElevationDeg: Float = 52f
 )
 
 enum class AntiAliasingMode(val labelPt: String) {
@@ -930,8 +947,16 @@ data class RenderEnhancementSettings(
 
 enum class StageCameraPreset(val labelPt: String, val yawDeg: Float, val pitchDeg: Float) {
     FRONT("Frente", 0f, 0f),
+    BACK("Costas", 180f, 0f),
+    LEFT("Esquerda", -90f, 0f),
+    RIGHT("Direita", 90f, 0f),
     TOP("Topo", 0f, 82f),
-    SIDE("Lado", 90f, 0f),
-    PERSPECTIVE("Perspectiva", -28f, 16f)
+    PERSPECTIVE("Perspectiva", -28f, 16f),
+    SCENE_CAMERA("Câmera Cena", 0f, 0f);
+
+    companion object {
+        val SIDE: StageCameraPreset get() = RIGHT
+    }
 }
+
 

@@ -7,11 +7,12 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -52,6 +53,7 @@ import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PhoneAndroid
@@ -63,6 +65,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -83,12 +87,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -205,7 +212,7 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Koda Anima Logo -> Opens Magical PS2 3D About Screen
+                    // Koda Anima Logo -> Opens PS2 2D Animated Android Showcase About Screen
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -279,10 +286,10 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.End
                     ) {
                         Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.94f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            shadowElevation = 6.dp,
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.96f),
+                            tonalElevation = 6.dp,
+                            shadowElevation = 10.dp,
                             modifier = Modifier.testTag("home_three_wheels_tray")
                         ) {
                             Row(
@@ -438,8 +445,9 @@ fun HomeScreen(
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .border(1.5.dp, MaterialTheme.colorScheme.secondary, RoundedCornerShape(12.dp)),
+                                .clip(RoundedCornerShape(16.dp)),
+                            tonalElevation = 4.dp,
+                            shadowElevation = 4.dp,
                             color = MaterialTheme.colorScheme.surfaceVariant
                         ) {
                             Row(
@@ -467,8 +475,7 @@ fun HomeScreen(
                                         modifier = Modifier
                                             .size(48.dp)
                                             .clip(CircleShape)
-                                            .background(Color(0xFFFF3366).copy(alpha = 0.18f))
-                                            .border(1.dp, Color(0xFFFF3366), CircleShape)
+                                            .background(Color(0xFFFF3366).copy(alpha = 0.16f))
                                             .testTag("reject_friend_${req.id}")
                                     ) {
                                         Icon(Icons.Default.Close, contentDescription = "Recusar", tint = Color(0xFFFF3366), modifier = Modifier.size(18.dp))
@@ -479,8 +486,7 @@ fun HomeScreen(
                                         modifier = Modifier
                                             .size(48.dp)
                                             .clip(CircleShape)
-                                            .background(NeonGreen.copy(alpha = 0.18f))
-                                            .border(1.dp, NeonGreen, CircleShape)
+                                            .background(NeonGreen.copy(alpha = 0.16f))
                                             .testTag("accept_friend_${req.id}")
                                     ) {
                                         Icon(Icons.Default.Check, contentDescription = "Aceitar", tint = NeonGreen, modifier = Modifier.size(18.dp))
@@ -593,9 +599,9 @@ fun HomeScreen(
                         }
                         false
                     },
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                tonalElevation = 2.dp
             ) {
                 Row(
                     modifier = Modifier
@@ -805,60 +811,105 @@ fun HomeScreen(
             }
             }
 
-            // Centered Floating Bottom Tray: Harmonic Icon-Only Import & New Project buttons
+            // Centered Floating Bottom Dock: Elevated borderless Material 3 pills with crisp icons & labels
+            val importInteraction = remember { MutableInteractionSource() }
+            val importPressed by importInteraction.collectIsPressedAsState()
+            val importScale by animateFloatAsState(
+                targetValue = if (importPressed) 0.95f else 1f,
+                label = "import_pill_scale"
+            )
+            val createInteraction = remember { MutableInteractionSource() }
+            val createPressed by createInteraction.collectIsPressedAsState()
+            val createScale by animateFloatAsState(
+                targetValue = if (createPressed) 0.95f else 1f,
+                label = "create_pill_scale"
+            )
+
             Surface(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 18.dp)
+                    .padding(bottom = 18.dp, start = 16.dp, end = 16.dp)
                     .testTag("home_floating_bottom_tray"),
-                shape = RoundedCornerShape(26.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                shadowElevation = 14.dp,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                tonalElevation = 8.dp,
+                shadowElevation = 16.dp
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
+                    Surface(
                         onClick = { projectFilePicker.launch(arrayOf("application/json", "*/*")) },
+                        interactionSource = importInteraction,
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        tonalElevation = 2.dp,
+                        shadowElevation = 2.dp,
                         modifier = Modifier
-                            .size(54.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f))
-                            .border(
-                                1.dp,
-                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                                RoundedCornerShape(18.dp)
-                            )
+                            .heightIn(min = 48.dp)
+                            .graphicsLayer(scaleX = importScale, scaleY = importScale)
                             .testTag("home_import_file_button")
                     ) {
-                        ImportWindowPapersIcon(
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            accentColor = CyanAccent,
-                            size = 28.dp
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ImportWindowPapersIcon(
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                accentColor = CyanAccent,
+                                size = 22.dp
+                            )
+                            Text(
+                                text = "Importar",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1
+                            )
+                        }
                     }
 
-                    IconButton(
+                    Surface(
                         onClick = { showUnifiedCreatorModal = true },
+                        interactionSource = createInteraction,
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color.Transparent,
+                        shadowElevation = 6.dp,
                         modifier = Modifier
-                            .size(54.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
-                            .border(
-                                1.dp,
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-                                RoundedCornerShape(18.dp)
+                            .heightIn(min = 48.dp)
+                            .graphicsLayer(scaleX = createScale, scaleY = createScale)
+                            .background(
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(
+                                        MaterialTheme.colorScheme.primary,
+                                        CyanAccent.copy(alpha = 0.92f)
+                                    )
+                                ),
+                                shape = RoundedCornerShape(20.dp)
                             )
                             .testTag("home_create_project_button")
                     ) {
-                        NewProjectPaperIcon(
-                            tint = MaterialTheme.colorScheme.primary,
-                            accentColor = NeonGreen,
-                            size = 28.dp
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            NewProjectPaperIcon(
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                accentColor = NeonGreen,
+                                size = 22.dp
+                            )
+                            Text(
+                                text = "Criar Projeto",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
@@ -925,8 +976,8 @@ fun HomeScreen(
         Dialog(onDismissRequest = { projectToDelete = null }) {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                shape = RoundedCornerShape(16.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = RoundedCornerShape(20.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
                 modifier = Modifier.fillMaxWidth().padding(16.dp)
             ) {
                 Column(modifier = Modifier.padding(20.dp)) {
@@ -1037,9 +1088,9 @@ private fun LanguagePickerDialog(
                 .fillMaxWidth()
                 .padding(12.dp)
                 .testTag("language_picker_dialog"),
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(22.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -1099,15 +1150,11 @@ private fun LanguagePickerDialog(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .border(
-                                    width = if (isSelected) 1.5.dp else 1.dp,
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                                    shape = RoundedCornerShape(12.dp)
-                                )
+                                .clip(RoundedCornerShape(14.dp))
                                 .clickable { onSelectLanguage(lang) }
                                 .testTag("lang_option_${lang.code}"),
-                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
+                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            tonalElevation = if (isSelected) 4.dp else 0.dp
                         ) {
                             Row(
                                 modifier = Modifier
@@ -1168,17 +1215,21 @@ private fun ProjectCard(
     val dateFormat = remember { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()) }
     val formattedDate = remember(project.updatedAt) { dateFormat.format(Date(project.updatedAt)) }
 
+    var showMenu by remember { mutableStateOf(false) }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(18.dp))
             .clickable { onOpen() }
             .testTag("project_card_${project.id}"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(14.dp)
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp, pressedElevation = 1.dp),
+        shape = RoundedCornerShape(18.dp)
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Column(modifier = Modifier.padding(10.dp)) {
             val targetFrame = project.frames.getOrNull(project.lastActiveFrameIndex) ?: project.frames.firstOrNull()
             val hasDrawableContent = remember(targetFrame) {
                 targetFrame != null && (
@@ -1234,10 +1285,9 @@ private fun ProjectCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(95.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color.White)
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp)),
+                    .height(104.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White),
                 contentAlignment = Alignment.Center
             ) {
                 val cachedThumb = thumbBitmap
@@ -1267,10 +1317,10 @@ private fun ProjectCard(
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(4.dp)
-                        .clip(RoundedCornerShape(4.dp))
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(6.dp))
                         .background(Color.Black.copy(alpha = 0.72f))
-                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
                     Text(
                         text = "Q ${project.lastActiveFrameIndex + 1}/${project.frames.size}",
@@ -1283,8 +1333,8 @@ private fun ProjectCard(
                 Surface(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(4.dp),
-                    shape = RoundedCornerShape(4.dp),
+                        .padding(6.dp),
+                    shape = RoundedCornerShape(6.dp),
                     color = if (isCompressed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
                 ) {
                     Text(
@@ -1292,62 +1342,82 @@ private fun ProjectCard(
                         fontSize = 8.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (isCompressed) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondary,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            Text(
-                text = project.name,
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1
-            )
-
-            Text(
-                text = "${project.resolution.name} • ${project.fps} FPS",
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Text(
-                text = formattedDate,
-                fontSize = 10.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                IconButton(
-                    onClick = onDuplicate,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        Icons.Default.ContentCopy,
-                        contentDescription = "Duplicar",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = project.name,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "${project.resolution.name} • ${project.fps} FPS",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = formattedDate,
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        maxLines = 1
                     )
                 }
 
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        Icons.Default.Delete,
-                        contentDescription = "Excluir",
-                        tint = OrangeAccent,
-                        modifier = Modifier.size(18.dp)
-                    )
+                Box {
+                    IconButton(
+                        onClick = { showMenu = true },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("project_menu_${project.id}")
+                    ) {
+                        Icon(
+                            Icons.Default.MoreVert,
+                            contentDescription = "Mais opções do projeto",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showMenu,
+                        onDismissRequest = { showMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Duplicar") },
+                            leadingIcon = {
+                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                showMenu = false
+                                onDuplicate()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Excluir", color = OrangeAccent) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Delete, contentDescription = null, tint = OrangeAccent, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                showMenu = false
+                                onDelete()
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -1419,24 +1489,27 @@ private fun MangaProjectCard(
         }
     }
 
+    var showMenu by remember { mutableStateOf(false) }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(18.dp))
             .clickable { onOpen() }
             .testTag("home_khq_card_${khqEntry.project.id}"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, OrangeAccent.copy(alpha = 0.55f)),
-        shape = RoundedCornerShape(14.dp)
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp, pressedElevation = 1.dp),
+        shape = RoundedCornerShape(18.dp)
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Column(modifier = Modifier.padding(10.dp)) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(95.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color.White)
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp)),
+                    .height(104.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White),
                 contentAlignment = Alignment.Center
             ) {
                 val cachedThumb = thumbBitmap
@@ -1459,10 +1532,10 @@ private fun MangaProjectCard(
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(4.dp)
-                        .clip(RoundedCornerShape(4.dp))
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(6.dp))
                         .background(Color.Black.copy(alpha = 0.72f))
-                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
                     Text(
                         text = "${khqEntry.pageCount} pág",
@@ -1475,8 +1548,8 @@ private fun MangaProjectCard(
                 Surface(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(4.dp),
-                    shape = RoundedCornerShape(4.dp),
+                        .padding(6.dp),
+                    shape = RoundedCornerShape(6.dp),
                     color = OrangeAccent
                 ) {
                     Text(
@@ -1484,62 +1557,82 @@ private fun MangaProjectCard(
                         fontSize = 8.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.Black,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            Text(
-                text = khqEntry.project.name,
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1
-            )
-
-            Text(
-                text = "Mangá .KHQ • ${khqEntry.project.dpi} DPI",
-                fontSize = 11.sp,
-                color = OrangeAccent
-            )
-
-            Text(
-                text = formattedDate,
-                fontSize = 10.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                IconButton(
-                    onClick = onDuplicate,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        Icons.Default.ContentCopy,
-                        contentDescription = "Duplicar",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = khqEntry.project.name,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Mangá .KHQ • ${khqEntry.project.dpi} DPI",
+                        fontSize = 11.sp,
+                        color = OrangeAccent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = formattedDate,
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        maxLines = 1
                     )
                 }
 
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        Icons.Default.Delete,
-                        contentDescription = "Excluir",
-                        tint = OrangeAccent,
-                        modifier = Modifier.size(18.dp)
-                    )
+                Box {
+                    IconButton(
+                        onClick = { showMenu = true },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("home_khq_menu_${khqEntry.project.id}")
+                    ) {
+                        Icon(
+                            Icons.Default.MoreVert,
+                            contentDescription = "Mais opções do mangá",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showMenu,
+                        onDismissRequest = { showMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Duplicar") },
+                            leadingIcon = {
+                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                showMenu = false
+                                onDuplicate()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Excluir", color = OrangeAccent) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Delete, contentDescription = null, tint = OrangeAccent, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                showMenu = false
+                                onDelete()
+                            }
+                        )
+                    }
                 }
             }
         }

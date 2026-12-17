@@ -1,6 +1,7 @@
 pub mod archive_batch;
 pub mod archive_relink;
 pub mod audio_mixer;
+pub mod camera_physics;
 pub mod canvas_tools;
 pub mod chunk_engine;
 pub mod coop_lan;
@@ -1385,3 +1386,238 @@ pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeDeformMesh
         out
     })
 }
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeStepOrbitCameraPhysics<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    yaw_deg: jfloat,
+    pitch_deg: jfloat,
+    zoom: jfloat,
+    pan_x: jfloat,
+    pan_y: jfloat,
+    vel_yaw: jfloat,
+    vel_pitch: jfloat,
+    vel_zoom: jfloat,
+    vel_pan_x: jfloat,
+    vel_pan_y: jfloat,
+    dt_sec: jfloat,
+    damping: jfloat,
+) -> JFloatArray<'local> {
+    jni_catch(JFloatArray::default(), || {
+        let res = camera_physics::step_orbit_camera_physics(
+            yaw_deg, pitch_deg, zoom, pan_x, pan_y,
+            vel_yaw, vel_pitch, vel_zoom, vel_pan_x, vel_pan_y,
+            dt_sec, damping,
+        );
+        let Ok(out) = env.new_float_array(res.len() as i32) else {
+            return JFloatArray::default();
+        };
+        if env.set_float_array_region(&out, 0, &res).is_err() {
+            return JFloatArray::default();
+        }
+        out
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeSolveAxisLockedGizmoDelta<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    mode: jint,
+    axis_lock: jint,
+    screen_dx: jfloat,
+    screen_dy: jfloat,
+    axis_x_dx: jfloat,
+    axis_x_dy: jfloat,
+    axis_y_dx: jfloat,
+    axis_y_dy: jfloat,
+    axis_z_dx: jfloat,
+    axis_z_dy: jfloat,
+) -> JFloatArray<'local> {
+    jni_catch(JFloatArray::default(), || {
+        let res = camera_physics::solve_axis_locked_gizmo_delta(
+            mode, axis_lock, screen_dx, screen_dy,
+            axis_x_dx, axis_x_dy, axis_y_dx, axis_y_dy, axis_z_dx, axis_z_dy,
+        );
+        let Ok(out) = env.new_float_array(3) else {
+            return JFloatArray::default();
+        };
+        if env.set_float_array_region(&out, 0, &res).is_err() {
+            return JFloatArray::default();
+        }
+        out
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeStabilizeRealtimeStylusPoint<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    prev_x: jfloat,
+    prev_y: jfloat,
+    raw_x: jfloat,
+    raw_y: jfloat,
+    velocity_px: jfloat,
+    stabilizer_level: jint,
+    lazy_radius_px: jfloat,
+) -> JFloatArray<'local> {
+    jni_catch(JFloatArray::default(), || {
+        let res = camera_physics::stabilize_realtime_stylus_point(
+            prev_x, prev_y, raw_x, raw_y, velocity_px, stabilizer_level, lazy_radius_px,
+        );
+        let Ok(out) = env.new_float_array(2) else {
+            return JFloatArray::default();
+        };
+        if env.set_float_array_region(&out, 0, &res).is_err() {
+            return JFloatArray::default();
+        }
+        out
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeEvalLayer2DTween<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    kfs_flat: JFloatArray<'local>,
+    tick_float: jfloat,
+    auto_interp: jboolean,
+) -> JFloatArray<'local> {
+    jni_catch(JFloatArray::default(), || {
+        let len = env.get_array_length(&kfs_flat).unwrap_or(0).max(0) as usize;
+        if len < 12 {
+            return JFloatArray::default();
+        }
+        let mut buf = vec![0.0f32; len];
+        if env.get_float_array_region(&kfs_flat, 0, &mut buf).is_err() {
+            return JFloatArray::default();
+        }
+        let res = camera_physics::eval_layer_2d_tween(&buf, tick_float, auto_interp == JNI_TRUE);
+        let Ok(out) = env.new_float_array(7) else {
+            return JFloatArray::default();
+        };
+        if env.set_float_array_region(&out, 0, &res).is_err() {
+            return JFloatArray::default();
+        }
+        out
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeGenerateScreentonePatternArgb<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    out_argb: JIntArray<'local>,
+    width: jint,
+    height: jint,
+    pattern_kind: jint,
+    density: jfloat,
+    angle_deg: jfloat,
+    spacing_px: jfloat,
+    intensity: jfloat,
+    ink_argb: jint,
+    one_bit: jboolean,
+) -> jboolean {
+    jni_catch(JNI_FALSE, || {
+        let w = width.max(0) as usize;
+        let h = height.max(0) as usize;
+        let Some(total) = w.checked_mul(h) else {
+            return JNI_FALSE;
+        };
+        if total == 0 || out_argb.is_null() {
+            return JNI_FALSE;
+        }
+        let mut buf = vec![0u32; total];
+        let ok = manga_engine::generate_screentone_pattern_argb(
+            &mut buf,
+            w,
+            h,
+            pattern_kind,
+            density,
+            angle_deg,
+            spacing_px,
+            intensity,
+            ink_argb as u32,
+            one_bit == JNI_TRUE,
+        );
+        if !ok {
+            return JNI_FALSE;
+        }
+        let signed: Vec<jint> = buf.into_iter().map(|v| v as jint).collect();
+        if env.set_int_array_region(&out_argb, 0, &signed).is_err() {
+            return JNI_FALSE;
+        }
+        JNI_TRUE
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeGenerateSpeedOrFocusLines<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    is_radial: jboolean,
+    cx: jfloat,
+    cy: jfloat,
+    x0: jfloat,
+    y0: jfloat,
+    x1: jfloat,
+    y1: jfloat,
+    inner_r: jfloat,
+    outer_r: jfloat,
+    count: jint,
+    thickness: jfloat,
+    intensity: jfloat,
+    seed: jint,
+) -> JFloatArray<'local> {
+    jni_catch(JFloatArray::default(), || {
+        let quads = manga_engine::generate_speed_or_focus_lines(
+            is_radial == JNI_TRUE, cx, cy, x0, y0, x1, y1, inner_r, outer_r, count, thickness, intensity, seed,
+        );
+        if quads.is_empty() {
+            return JFloatArray::default();
+        }
+        let Ok(out) = env.new_float_array(quads.len() as i32) else {
+            return JFloatArray::default();
+        };
+        if env.set_float_array_region(&out, 0, &quads).is_err() {
+            return JFloatArray::default();
+        }
+        out
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeSplitKomaPanelPolygon<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    poly_xy: JFloatArray<'local>,
+    x1: jfloat,
+    y1: jfloat,
+    x2: jfloat,
+    y2: jfloat,
+    gutter_px: jfloat,
+) -> JFloatArray<'local> {
+    jni_catch(JFloatArray::default(), || {
+        let len = env.get_array_length(&poly_xy).unwrap_or(0).max(0) as usize;
+        if len < 6 {
+            return JFloatArray::default();
+        }
+        let mut buf = vec![0.0f32; len];
+        if env.get_float_array_region(&poly_xy, 0, &mut buf).is_err() {
+            return JFloatArray::default();
+        }
+        let res = manga_engine::split_koma_panel_polygon(&buf, x1, y1, x2, y2, gutter_px);
+        if res.is_empty() {
+            return JFloatArray::default();
+        }
+        let Ok(out) = env.new_float_array(res.len() as i32) else {
+            return JFloatArray::default();
+        };
+        if env.set_float_array_region(&out, 0, &res).is_err() {
+            return JFloatArray::default();
+        }
+        out
+    })
+}
+

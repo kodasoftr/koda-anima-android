@@ -12,6 +12,7 @@ import com.example.model.MangaKvmMode
 import com.example.model.MangaLayerExtras
 import com.example.model.MangaPage
 import com.example.model.MangaProject
+import com.example.model.MangaScreentoneType
 import com.example.model.ToolType
 import com.example.model.VectorPanelFrame
 import kotlin.math.roundToInt
@@ -46,6 +47,7 @@ object MangaLayerCompositor {
     fun clearCache() {
         perLayerRasterCache.evictAll()
         perLayerViewportCache.evictAll()
+        MangaBrushEngine.clearScreentoneCache()
     }
 
     fun renderStrokeToCanvas(
@@ -78,7 +80,14 @@ object MangaLayerCompositor {
                     oneBitInk = oneBit,
                     halftoneLpi = project.halftoneLpi,
                     pageDpi = project.dpi,
-                    stabilizerLevel = project.stabilizerLevel
+                    stabilizerLevel = project.stabilizerLevel,
+                    screentoneType = MangaScreentoneType.fromId(stroke.mangaScreentoneTypeName),
+                    screentoneDensity = stroke.mangaScreentoneDensity,
+                    screentoneAngleDeg = stroke.mangaScreentoneAngleDeg,
+                    screentoneIntensity = stroke.mangaScreentoneIntensity,
+                    speedLineCount = stroke.mangaSpeedLineCount,
+                    speedLineThickness = stroke.mangaSpeedLineThickness,
+                    speedLineIntensity = stroke.mangaSpeedLineIntensity
                 )
             } else {
                 KodanimaGraphicsEngine.drawStrokeToCanvas(stroke, canvas)

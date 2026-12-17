@@ -432,10 +432,23 @@ enum class BalloonShape(val id: String, val labelPt: String) {
     CLOUD("CLOUD", "Nuvem Pensamento"),
     SHOUT_SPIKY("SHOUT_SPIKY", "Grito / Explosão"),
     NARRATION_BOX("NARRATION_BOX", "Narração"),
+    WHISPER("WHISPER", "Sussurro (Tracejado)"),
     BORDERLESS("BORDERLESS", "Sem Borda");
 
     companion object {
         fun fromId(raw: String?): BalloonShape = entries.firstOrNull { it.id.equals(raw?.trim(), true) } ?: OVAL
+    }
+}
+
+enum class MangaScreentoneType(val id: String, val labelPt: String, val rustKind: Int) {
+    DOTS("DOTS", "Retícula Pontos", 0),
+    LINES("LINES", "Linhas Paralelas", 1),
+    HALFTONE_GRADIENT("HALFTONE_GRADIENT", "Degradê Retícula", 2),
+    CROSS_HATCH("CROSS_HATCH", "Hachura Cruzada", 3);
+
+    companion object {
+        fun fromId(raw: String?): MangaScreentoneType =
+            entries.firstOrNull { it.id.equals(raw?.trim(), true) } ?: DOTS
     }
 }
 
@@ -823,6 +836,13 @@ data class MangaProject(
     val speedLineCenterX: Float = 0.5f,
     val speedLineCenterY: Float = 0.5f,
     val stabilizerLevel: Int = 4,
+    val screentoneType: MangaScreentoneType = MangaScreentoneType.DOTS,
+    val screentoneDensity: Float = 0.45f,
+    val screentoneAngleDeg: Float = 45f,
+    val screentoneIntensity: Float = 0.85f,
+    val speedLineCount: Int = 36,
+    val speedLineThicknessPx: Float = 3.2f,
+    val speedLineIntensity: Float = 0.85f,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 ) {

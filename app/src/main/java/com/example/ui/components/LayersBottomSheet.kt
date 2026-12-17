@@ -49,12 +49,26 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.automirrored.filled.VolumeMute
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import com.example.model.Layer
 import com.example.model.SpecialMediaAsset
 import com.example.ui.theme.NeonGreen
@@ -86,10 +100,16 @@ fun LayersBottomSheet(
     onAddBucketLayer: (() -> Unit)? = null,
     onSelectBucketTargetLayer: ((String) -> Unit)? = null,
     onToggleBucketReference: ((Int) -> Unit)? = null,
+    onDuplicateLayer: ((Int) -> Unit)? = null,
+    onInvertLayersOrder: (() -> Unit)? = null,
+    onToggleClippingMask: ((Int) -> Unit)? = null,
+    onSetLayerGroup: ((Int, String?) -> Unit)? = null,
     onOpenPaperBackground: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var groupEditTargetIdx by remember { mutableStateOf<Int?>(null) }
+    var groupDraftName by remember { mutableStateOf("") }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -128,6 +148,18 @@ fun LayersBottomSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    if (onInvertLayersOrder != null && layers.size > 1) {
+                        OutlinedButton(
+                            onClick = onInvertLayersOrder,
+                            modifier = Modifier.testTag("invert_layers_order_button"),
+                            shape = RoundedCornerShape(10.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            Icon(Icons.Default.SwapVert, contentDescription = "Inverter ordem das camadas", modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Inverter", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                     if (onOpenPaperBackground != null) {
                         OutlinedButton(
                             onClick = {
@@ -244,6 +276,36 @@ fun LayersBottomSheet(
                                                     )
                                                 }
                                             }
+                                            if (layer.isClippingMask) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(5.dp))
+                                                        .background(NeonGreen.copy(alpha = 0.22f))
+                                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "Recorte",
+                                                        fontSize = 8.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = NeonGreen
+                                                    )
+                                                }
+                                            }
+                                            if (!layer.groupName.isNullOrBlank()) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(5.dp))
+                                                        .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.2f))
+                                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                                ) {
+                                                    Text(
+                                                        text = layer.groupName,
+                                                        fontSize = 8.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.secondary
+                                                    )
+                                                }
+                                            }
                                         }
                                         Text(
                                             text = "${layer.strokes.size} traços",
@@ -253,14 +315,69 @@ fun LayersBottomSheet(
                                     }
                                 }
 
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                                ) {
+                                    if (onDuplicateLayer != null) {
+                                        IconButton(
+                                            onClick = { onDuplicateLayer(originalIndex) },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .size(34.dp)
+                                                .testTag("layer_duplicate_$originalIndex")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.ContentCopy,
+                                                contentDescription = "Duplicar camada",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                    if (onToggleClippingMask != null) {
+                                        IconButton(
+                                            onClick = { onToggleClippingMask(originalIndex) },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .size(34.dp)
+                                                .testTag("layer_clip_$originalIndex")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.ContentCut,
+                                                contentDescription = "Máscara de recorte",
+                                                tint = if (layer.isClippingMask) NeonGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                    if (onSetLayerGroup != null) {
+                                        IconButton(
+                                            onClick = {
+                                                groupDraftName = layer.groupName ?: ""
+                                                groupEditTargetIdx = originalIndex
+                                            },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .size(34.dp)
+                                                .testTag("layer_group_$originalIndex")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Folder,
+                                                contentDescription = "Grupo de camadas",
+                                                tint = if (!layer.groupName.isNullOrBlank()) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
                                     if (onMoveLayerUp != null) {
                                         val canMoveUp = originalIndex < layers.lastIndex
                                         IconButton(
                                             onClick = { onMoveLayerUp(originalIndex) },
                                             enabled = canMoveUp,
                                             modifier = Modifier
-                                                .size(32.dp)
+                                                .minimumInteractiveComponentSize()
+                                                .size(34.dp)
                                                 .testTag("layer_move_up_$originalIndex")
                                         ) {
                                             Icon(
@@ -277,7 +394,8 @@ fun LayersBottomSheet(
                                             onClick = { onMoveLayerDown(originalIndex) },
                                             enabled = canMoveDown,
                                             modifier = Modifier
-                                                .size(32.dp)
+                                                .minimumInteractiveComponentSize()
+                                                .size(34.dp)
                                                 .testTag("layer_move_down_$originalIndex")
                                         ) {
                                             Icon(
@@ -290,7 +408,9 @@ fun LayersBottomSheet(
                                     }
                                     IconButton(
                                         onClick = { onToggleLock(originalIndex) },
-                                        modifier = Modifier.size(36.dp)
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .size(36.dp)
                                     ) {
                                         Icon(
                                             imageVector = if (layer.isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
@@ -302,7 +422,9 @@ fun LayersBottomSheet(
 
                                     IconButton(
                                         onClick = { onToggleVisibility(originalIndex) },
-                                        modifier = Modifier.size(36.dp)
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .size(36.dp)
                                     ) {
                                         Icon(
                                             imageVector = if (layer.isVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
@@ -678,5 +800,33 @@ fun LayersBottomSheet(
 
             Spacer(modifier = Modifier.height(24.dp))
         }
+    }
+
+    val grpIdx = groupEditTargetIdx
+    if (grpIdx != null && onSetLayerGroup != null) {
+        AlertDialog(
+            onDismissRequest = { groupEditTargetIdx = null },
+            title = { Text("Grupo da Camada") },
+            text = {
+                OutlinedTextField(
+                    value = groupDraftName,
+                    onValueChange = { groupDraftName = it },
+                    label = { Text("Nome do grupo (vazio remove)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSetLayerGroup(grpIdx, groupDraftName.takeIf { it.isNotBlank() })
+                        groupEditTargetIdx = null
+                    }
+                ) { Text("Aplicar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { groupEditTargetIdx = null }) { Text("Cancelar") }
+            }
+        )
     }
 }

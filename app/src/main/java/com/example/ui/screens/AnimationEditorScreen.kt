@@ -13,6 +13,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -137,7 +138,9 @@ import com.example.ui.components.UvUnfoldWindowOverlay
 import com.example.ui.theme.NeonGreen
 import com.example.ui.theme.NeonPink
 import com.example.ui.theme.OrangeAccent
+import com.example.model.KodanimaTheme
 import com.example.viewmodel.EditorDialog
+import com.example.viewmodel.EditorUiState
 import com.example.viewmodel.ExportState
 import com.example.viewmodel.KodanimaViewModel
 import java.io.BufferedReader
@@ -525,7 +528,8 @@ fun AnimationEditorScreen(
                             onResetOnionGhostTransforms = { viewModel.resetOnionGhostTransforms() },
                             onChangeOnionPrevNext = { prevCnt, nextCnt -> viewModel.setOnionPrevNextCounts(prevCnt, nextCnt) },
                             onToggleOnionGradualOpacity = { viewModel.setOnionGradualOpacity(!uiState.project.onionSkin.gradualOpacity) },
-                            rigSetups = uiState.project.rigSetups
+                            rigSetups = uiState.project.rigSetups,
+                            onStepHoldFrames = { delta -> viewModel.stepCurrentFrameHoldFrames(delta) }
                         )
                     }
                 }
@@ -1757,6 +1761,8 @@ fun AnimationEditorScreen(
                 onToggleBucketReference = { viewModel.toggleFrameLocalLayerBucketReference(it) },
                 onSelectBucketTargetLayer = { viewModel.setActiveBucketTargetLayer(it) },
                 onSetLocalLayerPlacement = { idx, below -> viewModel.setFrameLocalLayerPlacement(idx, below) },
+                onDuplicateLocalLayer = { viewModel.duplicateFrameLocalLayer(it) },
+                onInvertLocalLayersOrder = { viewModel.invertFrameLocalLayersOrder() },
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .padding(end = 10.dp)
@@ -1798,208 +1804,29 @@ fun AnimationEditorScreen(
                     }
                 }
             }
-            // Estúdio 3D: 3 Rodas (Textura & UV, Shader & Luz, Pintura 3D), Janela UV Desdobrado & Nodes Split-Screen
+            // Estúdio 3D: 3 Rodas (Textura & UV, Shader & Luz, Pintura 3D), Outliner, Janela UV & Nodes Split-Screen
             if (uiState.isCameraTimelineOpen && !uiState.isZenModeActive) {
-                val studio3DObjs = uiState.project.camera3D.scene3DObjects
-                val selectedStudio3DObj = if (uiState.stageSelection.type == StageTargetType.OBJECT_3D) {
-                    studio3DObjs.firstOrNull { it.id == uiState.stageSelection.id } ?: studio3DObjs.firstOrNull()
-                } else {
-                    studio3DObjs.firstOrNull()
-                }
-
-                if (uiState.isStudio3DThreeWheelsOpen) {
-                    Studio3DThreeWheelsSheet(
-                        sceneObjects = studio3DObjs,
-                        selectedObjectId = selectedStudio3DObj?.id,
-                        onSelectObject = { viewModel.selectStageTarget(StageSelection(StageTargetType.OBJECT_3D, it)) },
-                        onUpdateObject = { id, bump, tf -> viewModel.updateSceneObject3D(id, bump, tf) },
-                        onPickTextureImage = { objId, slotIdx ->
-                            pendingTexObjId = objId
-                            pendingTexSlotIdx = slotIdx
-                            studio3DTexturePicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
-                        isUvUnfoldOpen = uiState.isStudio3DUVUnfoldOpen,
-                        onToggleUvUnfold = { viewModel.toggleStudio3DUVUnfold() },
-                        onOpenUvVertexEditor = { viewModel.openStudio3DUvEditor() },
-                        onOpenSplitNodes = {
-                            viewModel.closeStudio3DThreeWheels()
-                            viewModel.toggleStudio3DSplitNodes()
-                        },
-                        onOpenFullscreenUvPaint = { viewModel.openStudio3DUvPaintScreen() },
-                        onRequestImport3D = { scene3DPicker.launch(arrayOf("*/*")) },
-                        onExportObjectZip = { obj ->
-                            pendingExportObjId = obj.id
-                            export3DObjLauncher.launch("${obj.name.ifBlank { "modelo_3d" }}.zip")
-                        },
-                        shadingMode = uiState.project.camera3D.shadingMode,
-                        onSelectShadingMode = { viewModel.setStageShadingMode(it) },
-                        showFloorGrid = uiState.project.camera3D.showFloorGrid,
-                        onToggleFloorGrid = { viewModel.toggleStageFloorGrid() },
-                        studio3DPaintEnabled = uiState.studio3DPaintEnabled,
-                        onToggleStudio3DPaint = { viewModel.setStudio3DPaintEnabled(it) },
-                        paintTool = uiState.studio3DPaintTool,
-                        onSelectPaintTool = { viewModel.setStudio3DPaintTool(it) },
-                        paintSize = uiState.studio3DPaintSize,
-                        onChangePaintSize = { viewModel.setStudio3DPaintSize(it) },
-                        paintOpacity = uiState.studio3DPaintOpacity,
-                        onChangePaintOpacity = { viewModel.setStudio3DPaintOpacity(it) },
-                        activeBrushId = uiState.activeBrushPreset.id,
-                        importedBrushes = uiState.importedKritaBrushes,
-                        onSelectBrushPreset = { viewModel.selectBrushPreset(it) },
-                        currentColorArgb = uiState.currentColor,
-                        onMergePaintLayers = { viewModel.mergeSceneObjectPaintLayers(it) },
-                        onClose = { viewModel.closeStudio3DThreeWheels() },
-                        bgColor = panelColor,
-                        textColor = textColor,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(start = 56.dp, end = 10.dp, bottom = 8.dp)
-                    )
-                }
-
-                if (uiState.isStudio3DOutlinerOpen && !uiState.isStudio3DSplitNodesOpen && !uiState.isStudio3DUvPaintScreenOpen && !uiState.isStudio3DUvEditorOpen) {
-                    Studio3DOutlinerPanel(
-                        sceneObjects = studio3DObjs,
-                        stageSelection = uiState.stageSelection,
-                        shadingMode = uiState.project.camera3D.shadingMode,
-                        activeGizmoMode = uiState.studio3DTransformShortcutMode,
-                        activeAxisLock = uiState.studio3DActiveAxisLock,
-                        theme = currentTheme,
-                        onSelectTarget = { viewModel.selectStageTarget(it) },
-                        onToggleObjectVisibility = { objId ->
-                            viewModel.updateSceneObject3D(objId) { obj -> obj.copy(isVisible = !obj.isVisible) }
-                        },
-                        onUpdateObject = { id, bump, tf -> viewModel.updateSceneObject3D(id, bump, tf) },
-                        onSelectShadingMode = { viewModel.setStageShadingMode(it) },
-                        onSelectCameraPreset = { viewModel.selectStageCameraPreset(it) },
-                        onSelectGizmoMode = { viewModel.setStudio3DTransformGizmoMode(it) },
-                        onSelectAxisLock = { viewModel.setStudio3DAxisLock(it) },
-                        onClose = { viewModel.closeStudio3DOutliner() },
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .statusBarsPadding()
-                            .padding(top = 50.dp, end = 10.dp)
-                    )
-                }
-
-                if (uiState.isStudio3DUVUnfoldOpen && selectedStudio3DObj != null && !uiState.isStudio3DUvPaintScreenOpen && !uiState.isStudio3DUvEditorOpen) {
-                    UvUnfoldWindowOverlay(
-                        selectedObject = selectedStudio3DObj,
-                        paintTool = uiState.studio3DPaintTool,
-                        paintSize = uiState.studio3DPaintSize,
-                        paintOpacity = uiState.studio3DPaintOpacity,
-                        activeBrushId = uiState.activeBrushPreset.id,
-                        activeBrushParamsJson = activeBrushParamsJson,
-                        currentColorArgb = uiState.currentColor,
-                        onPaintUVSegment = { objId, u0, v0, u1, v1 ->
-                            viewModel.paintSceneObjectSurfaceSegment(objId, u0, v0, u1, v1)
-                        },
-                        onPaintUVStrokeFinished = { objId ->
-                            viewModel.finishStudio3DPaintStroke(objId)
-                        },
-                        onOpenUvVertexEditor = { viewModel.openStudio3DUvEditor() },
-                        onClose = { viewModel.toggleStudio3DUVUnfold() },
-                        bgColor = panelColor,
-                        textColor = textColor,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .statusBarsPadding()
-                            .padding(top = 50.dp, end = 10.dp)
-                    )
-                }
-
-                if (uiState.isStudio3DSplitNodesOpen) {
-                    BackHandler {
-                        viewModel.closeStudio3DSplitNodes()
-                    }
-                    Studio3DSplitNodesOverlay(
-                        selectedObject = selectedStudio3DObj,
-                        onUpdateObject = { id, bump, tf -> viewModel.updateSceneObject3D(id, bump, tf) },
-                        customPresets = uiState.customShaderNodePresets,
-                        onSaveCustomPreset = { name, graph -> viewModel.saveCustomShaderNodePreset(name, graph) },
-                        onApplyCustomPreset = { objId, preset -> viewModel.applyCustomShaderNodePreset(objId, preset) },
-                        onDeleteCustomPreset = { presetId -> viewModel.deleteCustomShaderNodePreset(presetId) },
-                        onClose = { viewModel.closeStudio3DSplitNodes() },
-                        bgColor = panelColor,
-                        textColor = textColor,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-
-                if (uiState.isStudio3DUvPaintScreenOpen) {
-                    Studio3DUvPaintScreen(
-                        sceneObjects = studio3DObjs,
-                        selectedObjectId = selectedStudio3DObj?.id,
-                        onSelectObject = { viewModel.selectStageTarget(StageSelection(StageTargetType.OBJECT_3D, it)) },
-                        onUpdateObject = { id, bump, tf -> viewModel.updateSceneObject3D(id, bump, tf) },
-                        onPaintUVSegment = { objId, u0, v0, u1, v1 ->
-                            viewModel.paintSceneObjectSurfaceSegment(objId, u0, v0, u1, v1)
-                        },
-                        onPaintUVStrokeFinished = { objId ->
-                            viewModel.finishStudio3DPaintStroke(objId)
-                        },
-                        onMergePaintLayers = { viewModel.mergeSceneObjectPaintLayers(it) },
-                        onApplyUvSeamPadding = { viewModel.applyUvSeamPaddingToSelectedObject(it) },
-                        onExportObjectZip = { obj ->
-                            pendingExportObjId = obj.id
-                            export3DObjLauncher.launch("${obj.name.ifBlank { "modelo_3d" }}.zip")
-                        },
-                        paintTool = uiState.studio3DPaintTool,
-                        onSelectPaintTool = { viewModel.setStudio3DPaintTool(it) },
-                        symmetryAxis = uiState.studio3DSymmetryAxis,
-                        onSelectSymmetryAxis = { viewModel.setStudio3DSymmetryAxis(it) },
-                        paintSize = uiState.studio3DPaintSize,
-                        onChangePaintSize = { viewModel.setStudio3DPaintSize(it) },
-                        paintOpacity = uiState.studio3DPaintOpacity,
-                        onChangePaintOpacity = { viewModel.setStudio3DPaintOpacity(it) },
-                        activeBrushPreset = uiState.activeBrushPreset,
-                        nativeBrushPresets = uiState.nativeBrushPresets,
-                        importedBrushes = uiState.importedKritaBrushes,
-                        onSelectBrushPreset = { viewModel.selectBrushPreset(it) },
-                        onSaveBrushCustomization = { preset, sz, op, params ->
-                            viewModel.saveBrushCustomization(context, preset, sz, op, params)
-                        },
-                        onResetBrushCustomization = { preset ->
-                            viewModel.resetBrushCustomization(context, preset)
-                        },
-                        onRequestImportKrita = { kritaBrushPicker.launch(arrayOf("*/*")) },
-                        onDeleteImportedBrush = { viewModel.deleteImportedKritaBrush(context, it) },
-                        currentColorArgb = uiState.currentColor,
-                        onOpenColorPicker = { viewModel.openDialog(EditorDialog.COLOR_PICKER) },
-                        canUndo = uiState.canUndo,
-                        canRedo = uiState.canRedo,
-                        onUndo = { viewModel.undo() },
-                        onRedo = { viewModel.redo() },
-                        onOpenUvVertexEditor = { viewModel.openStudio3DUvEditor() },
-                        theme = currentTheme,
-                        onClose = { viewModel.closeStudio3DUvPaintScreen() },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-
-                if (uiState.isStudio3DUvEditorOpen) {
-                    Studio3DUvEditorScreen(
-                        sceneObjects = studio3DObjs,
-                        selectedObjectId = selectedStudio3DObj?.id,
-                        onSelectObject = { viewModel.selectStageTarget(StageSelection(StageTargetType.OBJECT_3D, it)) },
-                        onUpdateObject = { id, bump, tf -> viewModel.updateSceneObject3D(id, bump, tf) },
-                        onCommitCustomUvs = { objId, flatUvs, coalesce -> viewModel.updateSceneObjectUvVertices(objId, flatUvs, coalesce) },
-                        onResetCustomUvs = { objId -> viewModel.resetSceneObjectCustomUvs(objId) },
-                        onExportObjectZip = { obj ->
-                            pendingExportObjId = obj.id
-                            export3DObjLauncher.launch("${obj.name.ifBlank { "modelo_3d" }}.zip")
-                        },
-                        canUndo = uiState.canUndo,
-                        canRedo = uiState.canRedo,
-                        onUndo = { viewModel.undo() },
-                        onRedo = { viewModel.redo() },
-                        theme = currentTheme,
-                        onClose = { viewModel.closeStudio3DUvEditor() },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
+                AnimationEditorStudio3DOverlays(
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    currentTheme = currentTheme,
+                    panelColor = panelColor,
+                    textColor = textColor,
+                    activeBrushParamsJson = activeBrushParamsJson,
+                    onPickTextureImage = { objId, slotIdx ->
+                        pendingTexObjId = objId
+                        pendingTexSlotIdx = slotIdx
+                        studio3DTexturePicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    onRequestImport3D = { scene3DPicker.launch(arrayOf("*/*")) },
+                    onExportObjectZip = { obj ->
+                        pendingExportObjId = obj.id
+                        export3DObjLauncher.launch("${obj.name.ifBlank { "modelo_3d" }}.zip")
+                    },
+                    onRequestImportKrita = { kritaBrushPicker.launch(arrayOf("*/*")) }
+                )
             }
         }
     }
@@ -2047,6 +1874,10 @@ fun AnimationEditorScreen(
                 onAddBucketLayer = { viewModel.addBucketLayer(insertBelowActive = true) },
                 onSelectBucketTargetLayer = { viewModel.setActiveBucketTargetLayer(it) },
                 onToggleBucketReference = { viewModel.toggleTimelineLayerBucketReference(it) },
+                onDuplicateLayer = { viewModel.duplicateLayer(it) },
+                onInvertLayersOrder = { viewModel.invertLayersOrder() },
+                onToggleClippingMask = { viewModel.toggleLayerClippingMask(it) },
+                onSetLayerGroup = { idx, name -> viewModel.setLayerGroup(idx, name) },
                 onOpenPaperBackground = {
                     viewModel.closeDialog()
                     showPaperBgDialog = true
@@ -2301,6 +2132,224 @@ fun AnimationEditorScreen(
                 }
             } else null,
             onDismiss = { showAnimTextDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun BoxScope.AnimationEditorStudio3DOverlays(
+    uiState: EditorUiState,
+    viewModel: KodanimaViewModel,
+    currentTheme: KodanimaTheme,
+    panelColor: Color,
+    textColor: Color,
+    activeBrushParamsJson: String?,
+    onPickTextureImage: (String, Int) -> Unit,
+    onRequestImport3D: () -> Unit,
+    onExportObjectZip: (SceneObject3D) -> Unit,
+    onRequestImportKrita: () -> Unit
+) {
+    val context = LocalContext.current
+    val studio3DObjs = uiState.project.camera3D.scene3DObjects
+    val selectedStudio3DObj = if (uiState.stageSelection.type == StageTargetType.OBJECT_3D) {
+        studio3DObjs.firstOrNull { it.id == uiState.stageSelection.id } ?: studio3DObjs.firstOrNull()
+    } else {
+        studio3DObjs.firstOrNull()
+    }
+
+    if (uiState.isStudio3DThreeWheelsOpen) {
+        Studio3DThreeWheelsSheet(
+            sceneObjects = studio3DObjs,
+            selectedObjectId = selectedStudio3DObj?.id,
+            onSelectObject = { viewModel.selectStageTarget(StageSelection(StageTargetType.OBJECT_3D, it)) },
+            onUpdateObject = { id, bump, tf -> viewModel.updateSceneObject3D(id, bump, tf) },
+            onPickTextureImage = onPickTextureImage,
+            isUvUnfoldOpen = uiState.isStudio3DUVUnfoldOpen,
+            onToggleUvUnfold = { viewModel.toggleStudio3DUVUnfold() },
+            onOpenUvVertexEditor = { viewModel.openStudio3DUvEditor() },
+            onOpenSplitNodes = {
+                viewModel.closeStudio3DThreeWheels()
+                viewModel.toggleStudio3DSplitNodes()
+            },
+            onOpenFullscreenUvPaint = { viewModel.openStudio3DUvPaintScreen() },
+            onRequestImport3D = onRequestImport3D,
+            onExportObjectZip = onExportObjectZip,
+            shadingMode = uiState.project.camera3D.shadingMode,
+            onSelectShadingMode = { viewModel.setStageShadingMode(it) },
+            showFloorGrid = uiState.project.camera3D.showFloorGrid,
+            onToggleFloorGrid = { viewModel.toggleStageFloorGrid() },
+            studio3DPaintEnabled = uiState.studio3DPaintEnabled,
+            onToggleStudio3DPaint = { viewModel.setStudio3DPaintEnabled(it) },
+            paintTool = uiState.studio3DPaintTool,
+            onSelectPaintTool = { viewModel.setStudio3DPaintTool(it) },
+            paintSize = uiState.studio3DPaintSize,
+            onChangePaintSize = { viewModel.setStudio3DPaintSize(it) },
+            paintOpacity = uiState.studio3DPaintOpacity,
+            onChangePaintOpacity = { viewModel.setStudio3DPaintOpacity(it) },
+            activeBrushId = uiState.activeBrushPreset.id,
+            importedBrushes = uiState.importedKritaBrushes,
+            onSelectBrushPreset = { viewModel.selectBrushPreset(it) },
+            currentColorArgb = uiState.currentColor,
+            onMergePaintLayers = { viewModel.mergeSceneObjectPaintLayers(it) },
+            onClose = { viewModel.closeStudio3DThreeWheels() },
+            bgColor = panelColor,
+            textColor = textColor,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(start = 56.dp, end = 10.dp, bottom = 8.dp)
+        )
+    }
+
+    if (uiState.isStudio3DOutlinerOpen && !uiState.isStudio3DSplitNodesOpen && !uiState.isStudio3DUvPaintScreenOpen && !uiState.isStudio3DUvEditorOpen) {
+        val curLayers2D = uiState.project.frames.getOrNull(uiState.currentFrameIndex)?.layers ?: emptyList()
+        val evalFov = remember(uiState.project.camera3D, uiState.currentTimelineTick) {
+            com.example.engine.Camera3DEngine.evaluateCameraAtFrame(
+                uiState.project.camera3D,
+                uiState.currentTimelineTick
+            ).fovDegrees
+        }
+        Studio3DOutlinerPanel(
+            sceneObjects = studio3DObjs,
+            stageSelection = uiState.stageSelection,
+            shadingMode = uiState.project.camera3D.shadingMode,
+            activeGizmoMode = uiState.studio3DTransformShortcutMode,
+            activeAxisLock = uiState.studio3DActiveAxisLock,
+            theme = currentTheme,
+            onSelectTarget = { viewModel.selectStageTarget(it) },
+            onToggleObjectVisibility = { objId ->
+                viewModel.updateSceneObject3D(objId) { obj -> obj.copy(isVisible = !obj.isVisible) }
+            },
+            onUpdateObject = { id, bump, tf -> viewModel.updateSceneObject3D(id, bump, tf) },
+            onSelectShadingMode = { viewModel.setStageShadingMode(it) },
+            onSelectCameraPreset = { viewModel.selectStageCameraPreset(it) },
+            onSelectGizmoMode = { viewModel.setStudio3DTransformGizmoMode(it) },
+            onSelectAxisLock = { viewModel.setStudio3DAxisLock(it) },
+            onClose = { viewModel.closeStudio3DOutliner() },
+            layers2D = curLayers2D,
+            cameraSettings = uiState.project.camera3D,
+            activeCameraFov = evalFov,
+            onChangeCameraFov = { viewModel.updateActiveCameraFov(it) },
+            onToggleOrbitInertia = { viewModel.toggleStageOrbitInertia() },
+            onToggleFloorGrid = { viewModel.toggleStageFloorGrid() },
+            onUpdateStageLighting = { amb, dir, az, el -> viewModel.updateStageLighting(amb, dir, az, el) },
+            onToggleObjectLock = { viewModel.toggleSceneObjectLock(it) },
+            onSetObjectParent = { id, pId -> viewModel.setSceneObjectParent(id, pId) },
+            onAddCameraKeyframe = { viewModel.addOrUpdateCameraKeyframeAtCurrentFrame(null) },
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(top = 50.dp, end = 10.dp)
+        )
+    }
+
+    if (uiState.isStudio3DUVUnfoldOpen && selectedStudio3DObj != null && !uiState.isStudio3DUvPaintScreenOpen && !uiState.isStudio3DUvEditorOpen) {
+        UvUnfoldWindowOverlay(
+            selectedObject = selectedStudio3DObj,
+            paintTool = uiState.studio3DPaintTool,
+            paintSize = uiState.studio3DPaintSize,
+            paintOpacity = uiState.studio3DPaintOpacity,
+            activeBrushId = uiState.activeBrushPreset.id,
+            activeBrushParamsJson = activeBrushParamsJson,
+            currentColorArgb = uiState.currentColor,
+            onPaintUVSegment = { objId, u0, v0, u1, v1 ->
+                viewModel.paintSceneObjectSurfaceSegment(objId, u0, v0, u1, v1)
+            },
+            onPaintUVStrokeFinished = { objId ->
+                viewModel.finishStudio3DPaintStroke(objId)
+            },
+            onOpenUvVertexEditor = { viewModel.openStudio3DUvEditor() },
+            onClose = { viewModel.toggleStudio3DUVUnfold() },
+            bgColor = panelColor,
+            textColor = textColor,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(top = 50.dp, end = 10.dp)
+        )
+    }
+
+    if (uiState.isStudio3DSplitNodesOpen) {
+        BackHandler {
+            viewModel.closeStudio3DSplitNodes()
+        }
+        Studio3DSplitNodesOverlay(
+            selectedObject = selectedStudio3DObj,
+            onUpdateObject = { id, bump, tf -> viewModel.updateSceneObject3D(id, bump, tf) },
+            customPresets = uiState.customShaderNodePresets,
+            onSaveCustomPreset = { name, graph -> viewModel.saveCustomShaderNodePreset(name, graph) },
+            onApplyCustomPreset = { objId, preset -> viewModel.applyCustomShaderNodePreset(objId, preset) },
+            onDeleteCustomPreset = { presetId -> viewModel.deleteCustomShaderNodePreset(presetId) },
+            onClose = { viewModel.closeStudio3DSplitNodes() },
+            bgColor = panelColor,
+            textColor = textColor,
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+
+    if (uiState.isStudio3DUvPaintScreenOpen) {
+        Studio3DUvPaintScreen(
+            sceneObjects = studio3DObjs,
+            selectedObjectId = selectedStudio3DObj?.id,
+            onSelectObject = { viewModel.selectStageTarget(StageSelection(StageTargetType.OBJECT_3D, it)) },
+            onUpdateObject = { id, bump, tf -> viewModel.updateSceneObject3D(id, bump, tf) },
+            onPaintUVSegment = { objId, u0, v0, u1, v1 ->
+                viewModel.paintSceneObjectSurfaceSegment(objId, u0, v0, u1, v1)
+            },
+            onPaintUVStrokeFinished = { objId ->
+                viewModel.finishStudio3DPaintStroke(objId)
+            },
+            onMergePaintLayers = { viewModel.mergeSceneObjectPaintLayers(it) },
+            onApplyUvSeamPadding = { viewModel.applyUvSeamPaddingToSelectedObject(it) },
+            onExportObjectZip = onExportObjectZip,
+            paintTool = uiState.studio3DPaintTool,
+            onSelectPaintTool = { viewModel.setStudio3DPaintTool(it) },
+            symmetryAxis = uiState.studio3DSymmetryAxis,
+            onSelectSymmetryAxis = { viewModel.setStudio3DSymmetryAxis(it) },
+            paintSize = uiState.studio3DPaintSize,
+            onChangePaintSize = { viewModel.setStudio3DPaintSize(it) },
+            paintOpacity = uiState.studio3DPaintOpacity,
+            onChangePaintOpacity = { viewModel.setStudio3DPaintOpacity(it) },
+            activeBrushPreset = uiState.activeBrushPreset,
+            nativeBrushPresets = uiState.nativeBrushPresets,
+            importedBrushes = uiState.importedKritaBrushes,
+            onSelectBrushPreset = { viewModel.selectBrushPreset(it) },
+            onSaveBrushCustomization = { preset, sz, op, params ->
+                viewModel.saveBrushCustomization(context, preset, sz, op, params)
+            },
+            onResetBrushCustomization = { preset ->
+                viewModel.resetBrushCustomization(context, preset)
+            },
+            onRequestImportKrita = onRequestImportKrita,
+            onDeleteImportedBrush = { viewModel.deleteImportedKritaBrush(context, it) },
+            currentColorArgb = uiState.currentColor,
+            onOpenColorPicker = { viewModel.openDialog(EditorDialog.COLOR_PICKER) },
+            canUndo = uiState.canUndo,
+            canRedo = uiState.canRedo,
+            onUndo = { viewModel.undo() },
+            onRedo = { viewModel.redo() },
+            onOpenUvVertexEditor = { viewModel.openStudio3DUvEditor() },
+            theme = currentTheme,
+            onClose = { viewModel.closeStudio3DUvPaintScreen() },
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+
+    if (uiState.isStudio3DUvEditorOpen) {
+        Studio3DUvEditorScreen(
+            sceneObjects = studio3DObjs,
+            selectedObjectId = selectedStudio3DObj?.id,
+            onSelectObject = { viewModel.selectStageTarget(StageSelection(StageTargetType.OBJECT_3D, it)) },
+            onUpdateObject = { id, bump, tf -> viewModel.updateSceneObject3D(id, bump, tf) },
+            onCommitCustomUvs = { objId, flatUvs, coalesce -> viewModel.updateSceneObjectUvVertices(objId, flatUvs, coalesce) },
+            onResetCustomUvs = { objId -> viewModel.resetSceneObjectCustomUvs(objId) },
+            onExportObjectZip = onExportObjectZip,
+            canUndo = uiState.canUndo,
+            canRedo = uiState.canRedo,
+            onUndo = { viewModel.undo() },
+            onRedo = { viewModel.redo() },
+            theme = currentTheme,
+            onClose = { viewModel.closeStudio3DUvEditor() },
+            modifier = Modifier.fillMaxSize()
         )
     }
 }

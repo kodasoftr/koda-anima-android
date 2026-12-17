@@ -1038,6 +1038,9 @@ fun CanvasView(
     var view3DPanX by remember { mutableFloatStateOf(0f) }
     var view3DPanY by remember { mutableFloatStateOf(0f) }
     var view3DZoom by remember { mutableFloatStateOf(1f) }
+    var orbitVelYaw by remember { mutableFloatStateOf(0f) }
+    var orbitVelPitch by remember { mutableFloatStateOf(0f) }
+    var lastOrbitEventMs by remember { mutableLongStateOf(0L) }
     var isOrbiting3D by remember { mutableStateOf(false) }
     var isDraggingStage3DCam by remember { mutableStateOf(false) }
     var isPaintingStage3DObject by remember { mutableStateOf(false) }
@@ -1050,6 +1053,7 @@ fun CanvasView(
     val stage3DGizmo = remember { Stage3DCamGizmoState() }
     val stage3DObjectBounds = remember { HashMap<String, ProjectedObjectBounds>() }
     val stage3DLayerBounds = remember { HashMap<String, RectF>() }
+    var lastStylusSampleMs by remember { mutableLongStateOf(0L) }
 
     // Camera Mode 1-finger drag state & Canvas-navigation pan in 2D Camera mode
     var isDraggingCameraTool by remember { mutableStateOf(false) }
@@ -1507,12 +1511,54 @@ fun CanvasView(
 
     LaunchedEffect(stageCameraPresetNonce) {
         if (stageCameraPresetNonce > 0) {
-            view3DYaw = stageCameraPreset.yawDeg
-            view3DPitch = stageCameraPreset.pitchDeg
-            view3DPanX = 0f
-            view3DPanY = 0f
-            view3DZoom = 1f
+            orbitVelYaw = 0f
+            orbitVelPitch = 0f
+            if (stageCameraPreset == StageCameraPreset.SCENE_CAMERA) {
+                val kf = Camera3DEngine.evaluateCameraAtTick(project.camera3D, effectiveTickFloat)
+                view3DYaw = -kf.yawY
+                view3DPitch = kf.pitchX.coerceIn(-78f, 78f)
+                view3DPanX = 0f
+                view3DPanY = 0f
+                view3DZoom = kf.zoom.coerceIn(0.35f, 3.5f)
+            } else {
+                view3DYaw = stageCameraPreset.yawDeg
+                view3DPitch = stageCameraPreset.pitchDeg
+                view3DPanX = 0f
+                view3DPanY = 0f
+                view3DZoom = 1f
+            }
         }
+    }
+
+    // Rust orbital camera inertia damping loop when user flings the 3D Stage viewport
+    LaunchedEffect(isCameraSideView3D, isOrbiting3D, project.camera3D.orbitInertiaEnabled, project.camera3D.orbitDamping) {
+        if (!isCameraSideView3D || isOrbiting3D || !project.camera3D.orbitInertiaEnabled) return@LaunchedEffect
+        var guardTicks = 0
+        while (guardTicks < 240 && (abs(orbitVelYaw) > 0.35f || abs(orbitVelPitch) > 0.35f)) {
+            delay(16L)
+            guardTicks++
+            val stepped = NativeRustBridge.stepOrbitCameraPhysics(
+                yawDeg = view3DYaw,
+                pitchDeg = view3DPitch,
+                zoom = view3DZoom,
+                panX = view3DPanX,
+                panY = view3DPanY,
+                velYaw = orbitVelYaw,
+                velPitch = orbitVelPitch,
+                velZoom = 0f,
+                velPanX = 0f,
+                velPanY = 0f,
+                dtSec = 0.016f,
+                damping = project.camera3D.orbitDamping
+            )
+            view3DYaw = stepped[0]
+            view3DPitch = stepped[1]
+            orbitVelYaw = stepped[5]
+            orbitVelPitch = stepped[6]
+            canvasLayerVersion++
+        }
+        orbitVelYaw = 0f
+        orbitVelPitch = 0f
     }
 
     // Precompute trigonometric rotation coefficients once per rotation change
@@ -3549,34 +3595,39 @@ fun CanvasView(
                                         }
                                     } else if (!isCamTarget && curOnStageObjectDelta != null) {
                                         val objStep = 2.6f * projStepScale
-                                        when (active3DGizmoAxis) {
-                                            1 -> {
-                                                val projAlong = dx * stage3DGizmo.xDirScreenX + dy * stage3DGizmo.xDirScreenY
-                                                curOnStageObjectDelta!!.invoke(projAlong * objStep, 0f, 0f, 0f, 0f, 0f, 1f)
-                                            }
-                                            2 -> {
-                                                val projAlong = dx * stage3DGizmo.yDirScreenX + dy * stage3DGizmo.yDirScreenY
-                                                curOnStageObjectDelta!!.invoke(0f, projAlong * objStep, 0f, 0f, 0f, 0f, 1f)
-                                            }
-                                            3 -> {
-                                                val projAlong = dx * stage3DGizmo.zDirScreenX + dy * stage3DGizmo.zDirScreenY
-                                                curOnStageObjectDelta!!.invoke(0f, 0f, projAlong * objStep, 0f, 0f, 0f, 1f)
-                                            }
-                                            else -> {
-                                                when (curCameraToolAction) {
-                                                    CameraToolAction.PAN_2D ->
-                                                        curOnStageObjectDelta!!.invoke(dx * objStep * 0.7f, dy * objStep * 0.7f, 0f, 0f, 0f, 0f, 1f)
-                                                    CameraToolAction.ZOOM -> {
-                                                        val sf = (1f - dy * 0.006f).coerceIn(0.85f, 1.18f)
-                                                        curOnStageObjectDelta!!.invoke(0f, 0f, 0f, 0f, 0f, 0f, sf)
-                                                    }
-                                                    CameraToolAction.ROTATE_Z ->
-                                                        curOnStageObjectDelta!!.invoke(0f, 0f, 0f, 0f, 0f, dx * 0.52f, 1f)
-                                                    CameraToolAction.ORBIT_3D ->
-                                                        curOnStageObjectDelta!!.invoke(0f, 0f, 0f, -dy * 0.52f, dx * 0.52f, 0f, 1f)
-                                                    CameraToolAction.FOV_LENS ->
-                                                        curOnStageObjectDelta!!.invoke(0f, 0f, -dy * objStep * 0.6f, 0f, 0f, 0f, 1f)
+                                        if (active3DGizmoAxis in 1..3) {
+                                            val resolved = NativeRustBridge.solveAxisLockedGizmoDelta(
+                                                mode = 0,
+                                                axisLock = active3DGizmoAxis,
+                                                screenDx = dx,
+                                                screenDy = dy,
+                                                axisXDx = stage3DGizmo.xDirScreenX,
+                                                axisXDy = stage3DGizmo.xDirScreenY,
+                                                axisYDx = stage3DGizmo.yDirScreenX,
+                                                axisYDy = stage3DGizmo.yDirScreenY,
+                                                axisZDx = stage3DGizmo.zDirScreenX,
+                                                axisZDy = stage3DGizmo.zDirScreenY
+                                            )
+                                            curOnStageObjectDelta!!.invoke(
+                                                resolved[0] * objStep,
+                                                resolved[1] * objStep,
+                                                resolved[2] * objStep,
+                                                0f, 0f, 0f, 1f
+                                            )
+                                        } else {
+                                            when (curCameraToolAction) {
+                                                CameraToolAction.PAN_2D ->
+                                                    curOnStageObjectDelta!!.invoke(dx * objStep * 0.7f, dy * objStep * 0.7f, 0f, 0f, 0f, 0f, 1f)
+                                                CameraToolAction.ZOOM -> {
+                                                    val sf = (1f - dy * 0.006f).coerceIn(0.85f, 1.18f)
+                                                    curOnStageObjectDelta!!.invoke(0f, 0f, 0f, 0f, 0f, 0f, sf)
                                                 }
+                                                CameraToolAction.ROTATE_Z ->
+                                                    curOnStageObjectDelta!!.invoke(0f, 0f, 0f, 0f, 0f, dx * 0.52f, 1f)
+                                                CameraToolAction.ORBIT_3D ->
+                                                    curOnStageObjectDelta!!.invoke(0f, 0f, 0f, -dy * 0.52f, dx * 0.52f, 0f, 1f)
+                                                CameraToolAction.FOV_LENS ->
+                                                    curOnStageObjectDelta!!.invoke(0f, 0f, -dy * objStep * 0.6f, 0f, 0f, 0f, 1f)
                                             }
                                         }
                                     }
@@ -3602,9 +3653,18 @@ fun CanvasView(
                                     if (isShiftHeld || isMiddleMouse) {
                                         view3DPanX += dx
                                         view3DPanY += dy
+                                        orbitVelYaw = 0f
+                                        orbitVelPitch = 0f
                                     } else {
-                                        view3DYaw = (view3DYaw + dx * 0.42f) % 360f
-                                        view3DPitch = (view3DPitch - dy * 0.36f).coerceIn(-78f, 78f)
+                                        val dYaw = dx * 0.42f
+                                        val dPitch = -dy * 0.36f
+                                        view3DYaw = (view3DYaw + dYaw) % 360f
+                                        view3DPitch = (view3DPitch + dPitch).coerceIn(-78f, 78f)
+                                        val nowEvMs = motionEvent.eventTime
+                                        val dtSec = ((nowEvMs - lastOrbitEventMs).coerceIn(8L, 80L)) / 1000f
+                                        orbitVelYaw = (orbitVelYaw * 0.55f + (dYaw / dtSec) * 0.45f).coerceIn(-480f, 480f)
+                                        orbitVelPitch = (orbitVelPitch * 0.55f + (dPitch / dtSec) * 0.45f).coerceIn(-360f, 360f)
+                                        lastOrbitEventMs = nowEvMs
                                     }
                                     lastOrbitTouchPos = Offset(motionEvent.x, motionEvent.y)
                                     return@pointerInteropFilter true
@@ -3980,12 +4040,16 @@ fun CanvasView(
                                 if (isDrawingActive) {
                                     val useStabilizer = curStabilizerLevel > 0 &&
                                         (curSelectedTool == ToolType.PEN || curSelectedTool == ToolType.PENCIL || curSelectedTool == ToolType.BRUSH)
+                                    val curEvMs = motionEvent.eventTime
+                                    val dtDrawMs = (curEvMs - lastStylusSampleMs).coerceIn(1L, 60L)
+                                    lastStylusSampleMs = curEvMs
                                     val historySize = motionEvent.historySize
                                     for (h in 0 until historySize) {
                                         val hRaw = screenToProjectCoords(motionEvent.getHistoricalX(h), motionEvent.getHistoricalY(h))
                                         val hInv = applyTabletInversion(hRaw.x, hRaw.y)
                                         val hFiltered = if (useStabilizer) {
-                                            computeStabilizedPointer(stabilizerFilteredX, stabilizerFilteredY, hInv.x, hInv.y, curStabilizerLevel).also {
+                                            val vel = hypot(hInv.x - stabilizerFilteredX, hInv.y - stabilizerFilteredY) / (dtDrawMs / 16f)
+                                            computeStabilizedPointer(stabilizerFilteredX, stabilizerFilteredY, hInv.x, hInv.y, curStabilizerLevel, vel).also {
                                                 stabilizerFilteredX = it.x
                                                 stabilizerFilteredY = it.y
                                             }
@@ -4011,7 +4075,8 @@ fun CanvasView(
                                         }
                                     }
                                     val filteredCur = if (useStabilizer) {
-                                        computeStabilizedPointer(stabilizerFilteredX, stabilizerFilteredY, projPt.x, projPt.y, curStabilizerLevel).also {
+                                        val vel = hypot(projPt.x - stabilizerFilteredX, projPt.y - stabilizerFilteredY) / (dtDrawMs / 16f)
+                                        computeStabilizedPointer(stabilizerFilteredX, stabilizerFilteredY, projPt.x, projPt.y, curStabilizerLevel, vel).also {
                                             stabilizerFilteredX = it.x
                                             stabilizerFilteredY = it.y
                                         }
@@ -6256,8 +6321,8 @@ fun CanvasView(
                         activeColor = Color(0xFF00D2FF),
                         testTag = "stage_3d_view_side"
                     ) {
-                        view3DYaw = StageCameraPreset.SIDE.yawDeg
-                        view3DPitch = StageCameraPreset.SIDE.pitchDeg
+                        view3DYaw = StageCameraPreset.RIGHT.yawDeg
+                        view3DPitch = StageCameraPreset.RIGHT.pitchDeg
                         view3DPanX = 0f
                         view3DPanY = 0f
                         view3DZoom = 1f
@@ -7511,14 +7576,19 @@ internal fun computeStabilizedPointer(
     prevY: Float,
     rawX: Float,
     rawY: Float,
-    stabilizerLevel: Int
+    stabilizerLevel: Int,
+    velocityPx: Float = 0f
 ): Offset {
     if (stabilizerLevel <= 0) return Offset(rawX, rawY)
-    val alpha = (1.0f - (stabilizerLevel.coerceIn(1, 10) * 0.082f)).coerceIn(0.14f, 0.92f)
-    return Offset(
-        x = prevX + (rawX - prevX) * alpha,
-        y = prevY + (rawY - prevY) * alpha
+    val res = NativeRustBridge.stabilizeRealtimeStylusPoint(
+        prevX = prevX,
+        prevY = prevY,
+        rawX = rawX,
+        rawY = rawY,
+        velocityPx = velocityPx,
+        stabilizerLevel = stabilizerLevel
     )
+    return Offset(x = res[0], y = res[1])
 }
 
 internal fun shouldUseUnclippedPlayViewport(

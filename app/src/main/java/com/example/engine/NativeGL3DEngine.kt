@@ -62,6 +62,7 @@ object NativeGL3DEngine {
     private var meshProgram = 0
     private var maskProgram = 0
     private var outlineProgram = 0
+    private var gridProgram = 0
 
     private var mainFbo = 0
     private var mainColorTex = 0
@@ -286,11 +287,12 @@ object NativeGL3DEngine {
         tickFloat: Float,
         animTimeSec: Float,
         reuseBitmap: Bitmap?,
-        shadingMode: StageShadingMode
+        shadingMode: StageShadingMode,
+        showFloorGrid: Boolean = false
     ): Pair<Bitmap, Map<String, ProjectedObjectBounds>>? {
         if (!isHardwareAvailable() || outW <= 0 || outH <= 0) return null
         val visibleObjs = sceneObjects.filter { it.isVisible && it.meshAssetPath.isNotBlank() }
-        if (visibleObjs.isEmpty()) return null
+        if (visibleObjs.isEmpty() && !showFloorGrid) return null
 
         return try {
             glExecutor.submit(Callable {
@@ -314,7 +316,8 @@ object NativeGL3DEngine {
                     tickFloat = tickFloat,
                     animTimeSec = animTimeSec,
                     reuseBitmap = reuseBitmap,
-                    shadingMode = shadingMode
+                    shadingMode = shadingMode,
+                    showFloorGrid = showFloorGrid
                 )
             }).get(5, TimeUnit.SECONDS)
         } catch (_: Throwable) {
@@ -472,7 +475,8 @@ object NativeGL3DEngine {
         tickFloat: Float,
         animTimeSec: Float,
         reuseBitmap: Bitmap?,
-        shadingMode: StageShadingMode
+        shadingMode: StageShadingMode,
+        showFloorGrid: Boolean = false
     ): Pair<Bitmap, Map<String, ProjectedObjectBounds>>? {
         if (!ensureGlInitializedOnGlThread()) return null
         if (!ensureFboSize(outW, outH)) return null
@@ -831,6 +835,22 @@ object NativeGL3DEngine {
         GLES20.glClearColor(0f, 0f, 0f, 0f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
 
+        if (showFloorGrid && gridProgram != 0) {
+            drawInfiniteFloorGridOnGl(
+                outW = outW.toFloat(),
+                outH = outH.toFloat(),
+                camYawDeg = camYawDeg,
+                camPitchDeg = camPitchDeg,
+                camRollDeg = camRollDeg,
+                camPanX = camPanX,
+                camPanY = camPanY,
+                focalPx = focalPx,
+                vpCx = vpCx,
+                vpCy = vpCy,
+                worldUnitScale = worldUnitScale
+            )
+        }
+
         GLES20.glUseProgram(meshProgram)
         for (call in allDrawCalls) {
             drawSubMeshOnGl(call, isMaskPass = false)
@@ -1026,6 +1046,52 @@ object NativeGL3DEngine {
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
     }
 
+    private fun drawInfiniteFloorGridOnGl(
+        outW: Float,
+        outH: Float,
+        camYawDeg: Float,
+        camPitchDeg: Float,
+        camRollDeg: Float,
+        camPanX: Float,
+        camPanY: Float,
+        focalPx: Float,
+        vpCx: Float,
+        vpCy: Float,
+        worldUnitScale: Float
+    ) {
+        if (gridProgram == 0 || quadVbo == 0) return
+        val yawRad = Math.toRadians(camYawDeg.toDouble())
+        val pitchRad = Math.toRadians(camPitchDeg.toDouble())
+        val rollRad = Math.toRadians(camRollDeg.toDouble())
+        GLES20.glUseProgram(gridProgram)
+        GLES20.glDepthMask(false)
+        GLES20.glUniform4f(
+            GLES20.glGetUniformLocation(gridProgram, "uCamTrig"),
+            sin(yawRad).toFloat(),
+            cos(yawRad).toFloat(),
+            sin(pitchRad).toFloat(),
+            cos(pitchRad).toFloat()
+        )
+        GLES20.glUniform4f(
+            GLES20.glGetUniformLocation(gridProgram, "uCamRollDist"),
+            sin(rollRad).toFloat(),
+            cos(rollRad).toFloat(),
+            focalPx.coerceAtLeast(240f),
+            worldUnitScale.coerceAtLeast(0.1f)
+        )
+        GLES20.glUniform4f(GLES20.glGetUniformLocation(gridProgram, "uViewport"), vpCx, vpCy, outW, outH)
+        GLES20.glUniform2f(GLES20.glGetUniformLocation(gridProgram, "uPan"), camPanX, camPanY)
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, quadVbo)
+        val aPos = GLES20.glGetAttribLocation(gridProgram, "aPos")
+        if (aPos >= 0) {
+            GLES20.glEnableVertexAttribArray(aPos)
+            GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 8, 0)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        }
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
+        GLES20.glDepthMask(true)
+    }
+
     private fun getOrUploadTexture(key: String, pixels: IntArray, w: Int, h: Int): Int {
         textureCache[key]?.let { return it.texId }
         val ids = IntArray(1)
@@ -1131,6 +1197,7 @@ object NativeGL3DEngine {
                     if (meshProgram != 0) GLES20.glDeleteProgram(meshProgram)
                     if (maskProgram != 0) GLES20.glDeleteProgram(maskProgram)
                     if (outlineProgram != 0) GLES20.glDeleteProgram(outlineProgram)
+                    if (gridProgram != 0) GLES20.glDeleteProgram(gridProgram)
                 }
                 EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
                 if (eglSurface != null && eglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, eglSurface)
@@ -1140,7 +1207,7 @@ object NativeGL3DEngine {
         } catch (_: Throwable) {
         } finally {
             eglDisplay = null; eglSurface = null; eglContext = null
-            meshProgram = 0; maskProgram = 0; outlineProgram = 0
+            meshProgram = 0; maskProgram = 0; outlineProgram = 0; gridProgram = 0
             mainFbo = 0; mainColorTex = 0; mainDepthRb = 0
             maskFbo = 0; maskColorTex = 0; maskDepthRb = 0
             quadVbo = 0; fboWidth = 0; fboHeight = 0
@@ -1158,14 +1225,14 @@ object NativeGL3DEngine {
             GLES20.glDeleteFramebuffers(2, intArrayOf(mainFbo, maskFbo), 0)
             GLES20.glDeleteTextures(2, intArrayOf(mainColorTex, maskColorTex), 0)
             GLES20.glDeleteRenderbuffers(2, intArrayOf(mainDepthRb, maskDepthRb), 0)
+            mainFbo = 0; maskFbo = 0
+            mainColorTex = 0; maskColorTex = 0
+            mainDepthRb = 0; maskDepthRb = 0
         }
         val fbos = IntArray(2); val texs = IntArray(2); val rbs = IntArray(2)
         GLES20.glGenFramebuffers(2, fbos, 0)
         GLES20.glGenTextures(2, texs, 0)
         GLES20.glGenRenderbuffers(2, rbs, 0)
-        mainFbo = fbos[0]; maskFbo = fbos[1]
-        mainColorTex = texs[0]; maskColorTex = texs[1]
-        mainDepthRb = rbs[0]; maskDepthRb = rbs[1]
 
         for (i in 0..1) {
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texs[i])
@@ -1183,10 +1250,20 @@ object NativeGL3DEngine {
             GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, texs[i], 0)
             GLES20.glFramebufferRenderbuffer(GLES20.GL_FRAMEBUFFER, GLES20.GL_DEPTH_ATTACHMENT, GLES20.GL_RENDERBUFFER, rbs[i])
             if (GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) != GLES20.GL_FRAMEBUFFER_COMPLETE) {
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+                GLES20.glDeleteFramebuffers(2, fbos, 0)
+                GLES20.glDeleteTextures(2, texs, 0)
+                GLES20.glDeleteRenderbuffers(2, rbs, 0)
+                mainFbo = 0; maskFbo = 0
+                mainColorTex = 0; maskColorTex = 0
+                mainDepthRb = 0; maskDepthRb = 0
                 fboWidth = 0; fboHeight = 0
                 return false
             }
         }
+        mainFbo = fbos[0]; maskFbo = fbos[1]
+        mainColorTex = texs[0]; maskColorTex = texs[1]
+        mainDepthRb = rbs[0]; maskDepthRb = rbs[1]
         fboWidth = w; fboHeight = h
         return true
     }
@@ -1213,15 +1290,22 @@ object NativeGL3DEngine {
         val cfgs = arrayOfNulls<EGLConfig>(1)
         val numCfg = IntArray(1)
         if (!EGL14.eglChooseConfig(dpy, cfgAttribs, 0, cfgs, 0, 1, numCfg, 0) || numCfg[0] <= 0 || cfgs[0] == null) {
+            EGL14.eglTerminate(dpy)
             return false
         }
         val surf = EGL14.eglCreatePbufferSurface(dpy, cfgs[0], intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0)
-        if (surf == null || surf == EGL14.EGL_NO_SURFACE) return false
+        if (surf == null || surf == EGL14.EGL_NO_SURFACE) {
+            EGL14.eglTerminate(dpy)
+            return false
+        }
         var ctx = EGL14.eglCreateContext(dpy, cfgs[0], EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0)
         if (ctx == null || ctx == EGL14.EGL_NO_CONTEXT) {
             ctx = EGL14.eglCreateContext(dpy, cfgs[0], EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0)
         }
         if (ctx == null || ctx == EGL14.EGL_NO_CONTEXT || !EGL14.eglMakeCurrent(dpy, surf, surf, ctx)) {
+            if (ctx != null && ctx != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(dpy, ctx)
+            EGL14.eglDestroySurface(dpy, surf)
+            EGL14.eglTerminate(dpy)
             return false
         }
         val rendererStr = try { GLES20.glGetString(GLES20.GL_RENDERER) } catch (_: Throwable) { null }
@@ -1229,15 +1313,22 @@ object NativeGL3DEngine {
             EGL14.eglMakeCurrent(dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
             EGL14.eglDestroyContext(dpy, ctx)
             EGL14.eglDestroySurface(dpy, surf)
+            EGL14.eglTerminate(dpy)
             return false
         }
         val mp = compileProgram(MESH_VERT_SHADER, MESH_FRAG_SHADER)
         val mkp = compileProgram(MASK_VERT_SHADER, MASK_FRAG_SHADER)
         val op = compileProgram(OUTLINE_VERT_SHADER, OUTLINE_FRAG_SHADER)
+        val gp = compileProgram(GRID_VERT_SHADER, GRID_FRAG_SHADER)
         if (mp == 0 || mkp == 0 || op == 0) {
+            if (mp != 0) GLES20.glDeleteProgram(mp)
+            if (mkp != 0) GLES20.glDeleteProgram(mkp)
+            if (op != 0) GLES20.glDeleteProgram(op)
+            if (gp != 0) GLES20.glDeleteProgram(gp)
             EGL14.eglMakeCurrent(dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
             EGL14.eglDestroyContext(dpy, ctx)
             EGL14.eglDestroySurface(dpy, surf)
+            EGL14.eglTerminate(dpy)
             return false
         }
 
@@ -1269,9 +1360,11 @@ object NativeGL3DEngine {
             GLES20.glDeleteProgram(mp)
             GLES20.glDeleteProgram(mkp)
             GLES20.glDeleteProgram(op)
+            if (gp != 0) GLES20.glDeleteProgram(gp)
             EGL14.eglMakeCurrent(dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
             EGL14.eglDestroyContext(dpy, ctx)
             EGL14.eglDestroySurface(dpy, surf)
+            EGL14.eglTerminate(dpy)
             return false
         }
 
@@ -1287,7 +1380,7 @@ object NativeGL3DEngine {
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
 
         eglDisplay = dpy; eglSurface = surf; eglContext = ctx
-        meshProgram = mp; maskProgram = mkp; outlineProgram = op
+        meshProgram = mp; maskProgram = mkp; outlineProgram = op; gridProgram = gp
         return true
     }
 
@@ -1307,9 +1400,17 @@ object NativeGL3DEngine {
         }
         val vs = compile(GLES20.GL_VERTEX_SHADER, vsSrc)
         val fs = compile(GLES20.GL_FRAGMENT_SHADER, fsSrc)
-        if (vs == 0 || fs == 0) return 0
+        if (vs == 0 || fs == 0) {
+            if (vs != 0) GLES20.glDeleteShader(vs)
+            if (fs != 0) GLES20.glDeleteShader(fs)
+            return 0
+        }
         val prog = GLES20.glCreateProgram()
-        if (prog == 0) return 0
+        if (prog == 0) {
+            GLES20.glDeleteShader(vs)
+            GLES20.glDeleteShader(fs)
+            return 0
+        }
         GLES20.glAttachShader(prog, vs)
         GLES20.glAttachShader(prog, fs)
         GLES20.glLinkProgram(prog)
@@ -1564,4 +1665,56 @@ object NativeGL3DEngine {
             gl_FragColor = uOutlineColor;
         }
     """
+
+    private const val GRID_VERT_SHADER = """
+        attribute vec2 aPos;
+        varying vec2 vScreenPx;
+        uniform vec4 uViewport;
+        void main() {
+            gl_Position = vec4(aPos, 0.999, 1.0);
+            vec2 uv = aPos * 0.5 + 0.5;
+            vScreenPx = vec2(uv.x * uViewport.z, (1.0 - uv.y) * uViewport.w);
+        }
+    """
+
+    private const val GRID_FRAG_SHADER = """
+        precision mediump float;
+        varying vec2 vScreenPx;
+        uniform vec4 uCamTrig;
+        uniform vec4 uCamRollDist;
+        uniform vec4 uViewport;
+        uniform vec2 uPan;
+        void main() {
+            float sx = vScreenPx.x - uViewport.x;
+            float sy = vScreenPx.y - uViewport.y;
+            float sinR = uCamRollDist.x;
+            float cosR = uCamRollDist.y;
+            float camDist = uCamRollDist.z;
+            float unitScale = uCamRollDist.w;
+            float ux = sx * cosR + sy * sinR;
+            float uy = -sx * sinR + sy * cosR;
+            float sinP = uCamTrig.z;
+            float cosP = uCamTrig.w;
+            float denom = uy * cosP - camDist * sinP;
+            if (denom <= 2.0) discard;
+            float rz = (camDist * cosP * (120.0 * unitScale) + uy * sinP * (120.0 * unitScale)) / denom;
+            float wx = (ux * (camDist + rz)) / camDist + uPan.x;
+            float wz = ((camDist + rz) * sinP - uy * cosP) / max(0.05, abs(denom));
+            float sinY = uCamTrig.x;
+            float cosY = uCamTrig.y;
+            float gx = (wx * cosY + rz * sinY) / max(10.0, 90.0 * unitScale);
+            float gz = (-wx * sinY + rz * cosY) / max(10.0, 90.0 * unitScale);
+            float fx = abs(fract(gx - 0.5) - 0.5);
+            float fz = abs(fract(gz - 0.5) - 0.5);
+            float line = smoothstep(0.045, 0.012, min(fx, fz));
+            float distFade = clamp(1.0 - length(vec2(gx, gz)) * 0.055, 0.0, 1.0);
+            if (line * distFade <= 0.01) discard;
+            vec3 col = vec3(0.45, 0.55, 0.72);
+            if (abs(gz) < 0.06) col = vec3(0.95, 0.30, 0.35);
+            else if (abs(gx) < 0.06) col = vec3(0.25, 0.65, 0.98);
+            float a = line * distFade * 0.38;
+            gl_FragColor = vec4(col * a, a);
+        }
+    """
 }
+

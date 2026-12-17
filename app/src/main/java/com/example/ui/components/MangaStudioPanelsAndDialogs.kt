@@ -99,6 +99,7 @@ import com.example.model.MangaFontAsset
 import com.example.model.MangaPage
 import com.example.model.MangaProject
 import com.example.model.MangaReadingDirection
+import com.example.model.MangaScreentoneType
 import com.example.model.PanelTemplateKind
 import com.example.ui.theme.NeonGreen
 import com.example.ui.theme.OrangeAccent
@@ -402,7 +403,14 @@ fun MangaExtraToolsMenu(
     onSaveProject: () -> Unit,
     onOpenSaveShare: () -> Unit = onSaveProject,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onChangeScreentoneType: ((MangaScreentoneType) -> Unit)? = null,
+    onChangeScreentoneDensity: ((Float) -> Unit)? = null,
+    onChangeScreentoneAngle: ((Float) -> Unit)? = null,
+    onChangeScreentoneIntensity: ((Float) -> Unit)? = null,
+    onChangeSpeedLineCount: ((Int) -> Unit)? = null,
+    onChangeSpeedLineThickness: ((Float) -> Unit)? = null,
+    onChangeSpeedLineIntensity: ((Float) -> Unit)? = null
 ) {
     AnimatedVisibility(
         visible = visible,
@@ -416,8 +424,8 @@ fun MangaExtraToolsMenu(
 
         Surface(
             modifier = Modifier
-                .width(232.dp)
-                .heightIn(max = 430.dp)
+                .width(244.dp)
+                .heightIn(max = 460.dp)
                 .shadow(14.dp, RoundedCornerShape(16.dp))
                 .border(1.dp, accentColor.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
                 .testTag("manga_extra_tools_menu"),
@@ -467,6 +475,144 @@ fun MangaExtraToolsMenu(
                         modifier = Modifier.height(24.dp),
                         colors = SliderDefaults.colors(thumbColor = OrangeAccent, activeTrackColor = OrangeAccent)
                     )
+                }
+
+                if (onChangeScreentoneType != null) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Retículas & Hachuras",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = accentColor
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            MangaScreentoneType.entries.forEach { stType ->
+                                val sel = project.screentoneType == stType
+                                Surface(
+                                    modifier = Modifier
+                                        .heightIn(min = 34.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onChangeScreentoneType(stType) }
+                                        .testTag("manga_screentone_type_${stType.id.lowercase()}"),
+                                    color = if (sel) OrangeAccent.copy(alpha = 0.24f) else textColor.copy(alpha = 0.08f),
+                                    border = BorderStroke(1.dp, if (sel) OrangeAccent else textColor.copy(alpha = 0.2f))
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                                        Text(
+                                            text = stType.labelPt,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (sel) OrangeAccent else textColor
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        onChangeScreentoneDensity?.let { onDensity ->
+                            Text(
+                                text = "Densidade: ${(project.screentoneDensity * 100f).roundToInt()}%",
+                                fontSize = 9.5.sp,
+                                color = textColor.copy(alpha = 0.78f)
+                            )
+                            Slider(
+                                value = project.screentoneDensity.coerceIn(0.05f, 0.95f),
+                                onValueChange = onDensity,
+                                valueRange = 0.05f..0.95f,
+                                modifier = Modifier.height(22.dp).testTag("manga_screentone_density_slider"),
+                                colors = SliderDefaults.colors(thumbColor = accentColor, activeTrackColor = accentColor)
+                            )
+                        }
+                        onChangeScreentoneAngle?.let { onAngle ->
+                            Text(
+                                text = "Ângulo: ${project.screentoneAngleDeg.roundToInt()}°",
+                                fontSize = 9.5.sp,
+                                color = textColor.copy(alpha = 0.78f)
+                            )
+                            Slider(
+                                value = project.screentoneAngleDeg.coerceIn(0f, 180f),
+                                onValueChange = onAngle,
+                                valueRange = 0f..180f,
+                                modifier = Modifier.height(22.dp).testTag("manga_screentone_angle_slider"),
+                                colors = SliderDefaults.colors(thumbColor = accentColor, activeTrackColor = accentColor)
+                            )
+                        }
+                        onChangeScreentoneIntensity?.let { onIntensity ->
+                            Text(
+                                text = "Intensidade Retícula: ${(project.screentoneIntensity * 100f).roundToInt()}%",
+                                fontSize = 9.5.sp,
+                                color = textColor.copy(alpha = 0.78f)
+                            )
+                            Slider(
+                                value = project.screentoneIntensity.coerceIn(0.05f, 1f),
+                                onValueChange = onIntensity,
+                                valueRange = 0.05f..1f,
+                                modifier = Modifier.height(22.dp).testTag("manga_screentone_intensity_slider"),
+                                colors = SliderDefaults.colors(thumbColor = OrangeAccent, activeTrackColor = OrangeAccent)
+                            )
+                        }
+                    }
+                }
+
+                if (onChangeSpeedLineCount != null) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Linhas de Velocidade",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = NeonGreen
+                        )
+                        Text(
+                            text = "Quantidade: ${project.speedLineCount}",
+                            fontSize = 9.5.sp,
+                            color = textColor.copy(alpha = 0.78f)
+                        )
+                        Slider(
+                            value = project.speedLineCount.coerceIn(8, 180).toFloat(),
+                            onValueChange = { onChangeSpeedLineCount(it.roundToInt()) },
+                            valueRange = 8f..180f,
+                            modifier = Modifier.height(22.dp).testTag("manga_speedline_count_slider"),
+                            colors = SliderDefaults.colors(thumbColor = NeonGreen, activeTrackColor = NeonGreen)
+                        )
+                        onChangeSpeedLineThickness?.let { onThick ->
+                            Text(
+                                text = "Espessura: ${String.format(java.util.Locale.US, "%.1f", project.speedLineThicknessPx)}px",
+                                fontSize = 9.5.sp,
+                                color = textColor.copy(alpha = 0.78f)
+                            )
+                            Slider(
+                                value = project.speedLineThicknessPx.coerceIn(0.8f, 16f),
+                                onValueChange = onThick,
+                                valueRange = 0.8f..16f,
+                                modifier = Modifier.height(22.dp).testTag("manga_speedline_thickness_slider"),
+                                colors = SliderDefaults.colors(thumbColor = NeonGreen, activeTrackColor = NeonGreen)
+                            )
+                        }
+                        onChangeSpeedLineIntensity?.let { onSpInt ->
+                            Text(
+                                text = "Intensidade Velocidade: ${(project.speedLineIntensity * 100f).roundToInt()}%",
+                                fontSize = 9.5.sp,
+                                color = textColor.copy(alpha = 0.78f)
+                            )
+                            Slider(
+                                value = project.speedLineIntensity.coerceIn(0.1f, 1f),
+                                onValueChange = onSpInt,
+                                valueRange = 0.1f..1f,
+                                modifier = Modifier.height(22.dp).testTag("manga_speedline_intensity_slider"),
+                                colors = SliderDefaults.colors(thumbColor = OrangeAccent, activeTrackColor = OrangeAccent)
+                            )
+                        }
+                    }
                 }
 
                 MangaMenuItem(

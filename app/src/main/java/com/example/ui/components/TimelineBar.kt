@@ -161,6 +161,7 @@ fun TimelineBar(
     onChangeOnionPrevNext: ((Int, Int) -> Unit)? = null,
     onToggleOnionGradualOpacity: (() -> Unit)? = null,
     rigSetups: List<RigSetup> = emptyList(),
+    onStepHoldFrames: ((Int) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val strings = com.example.model.LocalAppStrings.current
@@ -666,6 +667,34 @@ fun TimelineBar(
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold
                         )
+                    }
+
+                    if (onStepHoldFrames != null) {
+                        val activeHoldVal = frames.getOrNull(currentFrameIndex)?.layers?.getOrNull(activeLayerIndex)?.celHoldTicks
+                            ?: frames.getOrNull(currentFrameIndex)?.holdFrames
+                            ?: 1
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(bgColor.copy(alpha = 0.7f))
+                                .border(0.5.dp, subtleBorder, RoundedCornerShape(6.dp))
+                                .clickable { onStepHoldFrames(-1) }
+                                .padding(horizontal = 5.dp, vertical = 3.dp)
+                                .testTag("timeline_hold_minus_btn")
+                        ) {
+                            Text("-1q", color = textColor, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(bgColor.copy(alpha = 0.7f))
+                                .border(0.5.dp, subtleBorder, RoundedCornerShape(6.dp))
+                                .clickable { onStepHoldFrames(1) }
+                                .padding(horizontal = 5.dp, vertical = 3.dp)
+                                .testTag("timeline_hold_plus_btn")
+                        ) {
+                            Text("+1q (${activeHoldVal}q)", color = accentColor, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
 

@@ -1,8 +1,6 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -23,7 +21,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.ViewInAr
@@ -31,14 +34,22 @@ import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.ZoomOutMap
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,7 +61,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.engine.Mesh3DImporter
+import com.example.model.Camera3DSettings
 import com.example.model.KodanimaTheme
+import com.example.model.Layer
 import com.example.model.SceneObject3D
 import com.example.model.StageCameraPreset
 import com.example.model.StageSelection
@@ -63,9 +76,9 @@ import kotlin.math.roundToInt
 
 /**
  * Blender-inspired Outliner / Scene Hierarchy panel for Kodanima 3D Studio.
- * Lists Scene Camera, Quick Camera Presets (Frente/Topo/Lado/Perspectiva),
- * Transform Gizmo modes (Mover/Girar/Escalar + Eixo X/Y/Z), Shading modes,
- * imported 3D Objects, sub-meshes/PBR materials, visibility toggles, and lighting sliders.
+ * Lists Scene Camera, 7 Quick Camera Presets (Frente/Costas/Esq/Dir/Topo/Persp/Câmera),
+ * FOV & Orbit Inertia, Scene Ambient/Directional Lights, Gizmos & Axis Locks, Shading,
+ * 2D Layers in 3D space, and 3D Objects with Lock, Parenting, Visibility & Material Lights.
  */
 @Composable
 fun Studio3DOutlinerPanel(
@@ -83,6 +96,16 @@ fun Studio3DOutlinerPanel(
     onSelectGizmoMode: (Int) -> Unit,
     onSelectAxisLock: (Int) -> Unit,
     onClose: () -> Unit,
+    layers2D: List<Layer> = emptyList(),
+    cameraSettings: Camera3DSettings = Camera3DSettings(),
+    activeCameraFov: Float = 50f,
+    onChangeCameraFov: (Float) -> Unit = {},
+    onToggleOrbitInertia: () -> Unit = {},
+    onToggleFloorGrid: () -> Unit = {},
+    onUpdateStageLighting: (ambient: Float?, directional: Float?, azimuth: Float?, elevation: Float?) -> Unit = { _, _, _, _ -> },
+    onToggleObjectLock: (String) -> Unit = {},
+    onSetObjectParent: (String, String?) -> Unit = { _, _ -> },
+    onAddCameraKeyframe: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val panelColor = Color(theme.panel)
@@ -96,13 +119,13 @@ fun Studio3DOutlinerPanel(
 
     Surface(
         modifier = modifier
-            .widthIn(min = 250.dp, max = 310.dp)
-            .heightIn(max = 480.dp)
-            .shadow(14.dp, RoundedCornerShape(16.dp))
+            .widthIn(min = 264.dp, max = 324.dp)
+            .heightIn(max = 520.dp)
+            .shadow(16.dp, RoundedCornerShape(20.dp))
             .testTag("studio3d_outliner_panel"),
-        color = panelColor.copy(alpha = 0.96f),
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.2.dp, accent.copy(alpha = 0.55f))
+        color = panelColor.copy(alpha = 0.94f),
+        tonalElevation = 6.dp,
+        shape = RoundedCornerShape(20.dp)
     ) {
         Column(
             modifier = Modifier
@@ -126,7 +149,7 @@ fun Studio3DOutlinerPanel(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "Hierarquia da Cena",
+                        text = "Estúdio 3D & Hierarquia",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = textColor
@@ -142,10 +165,10 @@ fun Studio3DOutlinerPanel(
                 }
             }
 
-            // Quick Camera Views (Frente, Topo, Lado, Perspectiva)
+            // Quick Camera Views (7 presets: Frente, Costas, Esq, Dir, Topo, Persp, Câmera)
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "CÂMERA RÁPIDA",
+                    text = "CÂMERA RÁPIDA (7 ÂNGULOS)",
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = mutedColor
@@ -170,10 +193,80 @@ fun Studio3DOutlinerPanel(
                 }
             }
 
+            // Camera Lens FOV, Orbit Inertia, Floor Grid & Keyframe
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(bgColor.copy(alpha = 0.42f))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Lente FOV: ${activeCameraFov.roundToInt()}°",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = textColor
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinerChip(
+                            label = if (cameraSettings.showFloorGrid) "Grade On" else "Grade Off",
+                            selected = cameraSettings.showFloorGrid,
+                            accent = CyanAccent,
+                            textColor = textColor,
+                            bgColor = panelColor,
+                            testTag = "outliner_floor_grid_toggle",
+                            onClick = onToggleFloorGrid
+                        )
+                        OutlinerChip(
+                            label = "+ Chave",
+                            selected = true,
+                            accent = NeonGreen,
+                            textColor = textColor,
+                            bgColor = panelColor,
+                            testTag = "outliner_add_cam_kf",
+                            onClick = onAddCameraKeyframe
+                        )
+                    }
+                }
+                Slider(
+                    value = activeCameraFov.coerceIn(18f, 120f),
+                    onValueChange = onChangeCameraFov,
+                    valueRange = 18f..120f,
+                    colors = SliderDefaults.colors(thumbColor = CyanAccent, activeTrackColor = CyanAccent),
+                    modifier = Modifier
+                        .height(28.dp)
+                        .testTag("outliner_fov_slider")
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Inércia Orbital Suave",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = textColor
+                    )
+                    Switch(
+                        checked = cameraSettings.orbitInertiaEnabled,
+                        onCheckedChange = { onToggleOrbitInertia() },
+                        colors = SwitchDefaults.colors(checkedThumbColor = NeonGreen, checkedTrackColor = NeonGreen.copy(alpha = 0.35f)),
+                        modifier = Modifier.testTag("outliner_orbit_inertia_switch")
+                    )
+                }
+            }
+
             // Transform Gizmos (Mover, Girar, Escalar) + Axis Locks
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "GIZMO 3D & EIXO",
+                    text = "GIZMO 3D & TRAVA DE EIXO",
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = mutedColor
@@ -262,7 +355,48 @@ fun Studio3DOutlinerPanel(
                 }
             }
 
-            // Scene Hierarchy Items (Camera + Objects & Sub-meshes)
+            // Scene Global Lighting (Ambient & Directional)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(bgColor.copy(alpha = 0.42f))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(Icons.Default.LightMode, contentDescription = null, tint = OrangeAccent, modifier = Modifier.size(14.dp))
+                    Text(
+                        text = "Luz da Cena: Sol ${(cameraSettings.directionalLightIntensity * 100).roundToInt()}% • Amb ${(cameraSettings.ambientLightIntensity * 100).roundToInt()}%",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = textColor
+                    )
+                }
+                Slider(
+                    value = cameraSettings.directionalLightIntensity.coerceIn(0f, 3f),
+                    onValueChange = { onUpdateStageLighting(null, it, null, null) },
+                    valueRange = 0f..3f,
+                    colors = SliderDefaults.colors(thumbColor = OrangeAccent, activeTrackColor = OrangeAccent),
+                    modifier = Modifier
+                        .height(26.dp)
+                        .testTag("outliner_scene_dir_light_slider")
+                )
+                Slider(
+                    value = cameraSettings.ambientLightIntensity.coerceIn(0f, 1.5f),
+                    onValueChange = { onUpdateStageLighting(it, null, null, null) },
+                    valueRange = 0f..1.5f,
+                    colors = SliderDefaults.colors(thumbColor = CyanAccent, activeTrackColor = CyanAccent),
+                    modifier = Modifier
+                        .height(26.dp)
+                        .testTag("outliner_scene_amb_light_slider")
+                )
+            }
+
+            // Scene Hierarchy Items (Camera + 3D Objects with Lock/Parenting + 2D Layers in 3D space)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     text = "OBJETOS & CÂMERA (${sceneObjects.size})",
@@ -276,13 +410,8 @@ fun Studio3DOutlinerPanel(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (camSelected) CyanAccent.copy(alpha = 0.2f) else bgColor.copy(alpha = 0.45f))
-                        .border(
-                            1.dp,
-                            if (camSelected) CyanAccent else textColor.copy(alpha = 0.14f),
-                            RoundedCornerShape(10.dp)
-                        )
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (camSelected) CyanAccent.copy(alpha = 0.22f) else bgColor.copy(alpha = 0.45f))
                         .clickable { onSelectTarget(StageSelection(StageTargetType.CAMERA, "camera")) }
                         .padding(horizontal = 10.dp, vertical = 6.dp)
                         .testTag("outliner_camera_item"),
@@ -314,16 +443,14 @@ fun Studio3DOutlinerPanel(
                         val hasPbr = cachedScene?.subMeshes?.any {
                             it.normalPixels != null || it.roughnessPixels != null || it.metallicPixels != null
                         } == true
+                        val parentName = sceneObjects.firstOrNull { it.id == obj.parentId }?.name
+                        var showParentMenu by remember(obj.id) { mutableStateOf(false) }
+
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (isSelected) OrangeAccent.copy(alpha = 0.18f) else bgColor.copy(alpha = 0.45f))
-                                .border(
-                                    1.dp,
-                                    if (isSelected) OrangeAccent else textColor.copy(alpha = 0.14f),
-                                    RoundedCornerShape(10.dp)
-                                )
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isSelected) OrangeAccent.copy(alpha = 0.20f) else bgColor.copy(alpha = 0.45f))
                                 .clickable { onSelectTarget(StageSelection(StageTargetType.OBJECT_3D, obj.id)) }
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                                 .testTag("outliner_obj_${obj.id}")
@@ -349,10 +476,64 @@ fun Studio3DOutlinerPanel(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "$subCount malha(s) • ${obj.shaderMode.labelPt}" + if (hasPbr) " • PBR" else "",
+                                        text = buildString {
+                                            append("$subCount malha(s) • ${obj.shaderMode.labelPt}")
+                                            if (hasPbr) append(" • PBR")
+                                            if (!parentName.isNullOrBlank()) append(" • Pai: $parentName")
+                                        },
                                         fontSize = 9.sp,
                                         color = mutedColor,
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Box {
+                                    IconButton(
+                                        onClick = { showParentMenu = true },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("outliner_parent_${obj.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Link,
+                                            contentDescription = "Definir objeto pai",
+                                            tint = if (obj.parentId != null) CyanAccent else mutedColor,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = showParentMenu,
+                                        onDismissRequest = { showParentMenu = false }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Sem Pai (Raiz)") },
+                                            onClick = {
+                                                showParentMenu = false
+                                                onSetObjectParent(obj.id, null)
+                                            }
+                                        )
+                                        sceneObjects.filter { it.id != obj.id }.forEach { candidate ->
+                                            DropdownMenuItem(
+                                                text = { Text("Pai: ${candidate.name}") },
+                                                onClick = {
+                                                    showParentMenu = false
+                                                    onSetObjectParent(obj.id, candidate.id)
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { onToggleObjectLock(obj.id) },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("outliner_lock_${obj.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = if (obj.isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                                        contentDescription = if (obj.isLocked) "Destravar objeto" else "Travar objeto",
+                                        tint = if (obj.isLocked) OrangeAccent else mutedColor,
+                                        modifier = Modifier.size(16.dp)
                                     )
                                 }
                                 IconButton(
@@ -374,12 +555,43 @@ fun Studio3DOutlinerPanel(
                 }
             }
 
+            // 2D Layers in 3D Stage Space
+            if (layers2D.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "CAMADAS 2D NO PALCO 3D (${layers2D.size})",
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = mutedColor
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        layers2D.forEach { layer ->
+                            val isLayerSel = stageSelection.type == StageTargetType.LAYER && stageSelection.id == layer.id
+                            OutlinerChip(
+                                label = layer.name.ifBlank { "Camada" },
+                                selected = isLayerSel,
+                                accent = CyanAccent,
+                                textColor = textColor,
+                                bgColor = bgColor,
+                                testTag = "outliner_layer_${layer.id}",
+                                onClick = { onSelectTarget(StageSelection(StageTargetType.LAYER, layer.id)) }
+                            )
+                        }
+                    }
+                }
+            }
+
             // Studio Light Quick Controls for Selected Object
             if (selectedObj != null) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(bgColor.copy(alpha = 0.5f))
                         .padding(8.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -441,16 +653,12 @@ private fun OutlinerChip(
 ) {
     Box(
         modifier = Modifier
-            .heightIn(min = 36.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) accent.copy(alpha = 0.24f) else bgColor.copy(alpha = 0.45f))
-            .border(
-                width = if (selected) 1.2.dp else 0.7.dp,
-                color = if (selected) accent else textColor.copy(alpha = 0.18f),
-                shape = RoundedCornerShape(8.dp)
-            )
+            .minimumInteractiveComponentSize()
+            .heightIn(min = 38.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) accent.copy(alpha = 0.24f) else bgColor.copy(alpha = 0.48f))
             .clickable { onClick() }
-            .padding(horizontal = 9.dp, vertical = 6.dp)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
             .testTag(testTag),
         contentAlignment = Alignment.Center
     ) {
@@ -458,7 +666,9 @@ private fun OutlinerChip(
             text = label,
             fontSize = 10.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) accent else textColor
+            color = if (selected) accent else textColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

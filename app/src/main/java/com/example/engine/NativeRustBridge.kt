@@ -637,6 +637,95 @@ object NativeRustBridge {
         weightsFlat: FloatArray?
     ): FloatArray?
 
+    @JvmStatic
+    external fun nativeStepOrbitCameraPhysics(
+        yawDeg: Float,
+        pitchDeg: Float,
+        zoom: Float,
+        panX: Float,
+        panY: Float,
+        velYaw: Float,
+        velPitch: Float,
+        velZoom: Float,
+        velPanX: Float,
+        velPanY: Float,
+        dtSec: Float,
+        damping: Float
+    ): FloatArray?
+
+    @JvmStatic
+    external fun nativeSolveAxisLockedGizmoDelta(
+        mode: Int,
+        axisLock: Int,
+        screenDx: Float,
+        screenDy: Float,
+        axisXDx: Float,
+        axisXDy: Float,
+        axisYDx: Float,
+        axisYDy: Float,
+        axisZDx: Float,
+        axisZDy: Float
+    ): FloatArray?
+
+    @JvmStatic
+    external fun nativeStabilizeRealtimeStylusPoint(
+        prevX: Float,
+        prevY: Float,
+        rawX: Float,
+        rawY: Float,
+        velocityPx: Float,
+        stabilizerLevel: Int,
+        lazyRadiusPx: Float
+    ): FloatArray?
+
+    @JvmStatic
+    external fun nativeEvalLayer2DTween(
+        kfsFlat: FloatArray,
+        tickFloat: Float,
+        autoInterp: Boolean
+    ): FloatArray?
+
+    @JvmStatic
+    external fun nativeGenerateScreentonePatternArgb(
+        outArgb: IntArray,
+        width: Int,
+        height: Int,
+        patternKind: Int,
+        density: Float,
+        angleDeg: Float,
+        spacingPx: Float,
+        intensity: Float,
+        inkArgb: Int,
+        oneBit: Boolean
+    ): Boolean
+
+    @JvmStatic
+    external fun nativeGenerateSpeedOrFocusLines(
+        isRadial: Boolean,
+        cx: Float,
+        cy: Float,
+        x0: Float,
+        y0: Float,
+        x1: Float,
+        y1: Float,
+        innerR: Float,
+        outerR: Float,
+        count: Int,
+        thickness: Float,
+        intensity: Float,
+        seed: Int
+    ): FloatArray?
+
+    @JvmStatic
+    external fun nativeSplitKomaPanelPolygon(
+        polyXy: FloatArray,
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float,
+        gutterPx: Float
+    ): FloatArray?
+
     /**
      * Task 1: Sutherland-Hodgman 3D near-plane clipper (`camZ >= nearZ`) across Rust JNI or pure-Kotlin math.
      * Prevents perspective sign-flips, bow-tie homographies, and duplicate ghost layers when zooming close.
@@ -3218,5 +3307,526 @@ object NativeRustBridge {
         } catch (_: Throwable) {
             null
         }
+    }
+
+    private fun cleanFloat(v: Float, fallback: Float): Float = if (v.isFinite()) v else fallback
+
+    /**
+     * Rust orbital camera inertia physics step with pure-Kotlin fallback.
+     * Returns `[yawDeg, pitchDeg, zoom, panX, panY, velYaw, velPitch, velZoom, velPanX, velPanY]`.
+     */
+    fun stepOrbitCameraPhysics(
+        yawDeg: Float,
+        pitchDeg: Float,
+        zoom: Float,
+        panX: Float,
+        panY: Float,
+        velYaw: Float,
+        velPitch: Float,
+        velZoom: Float,
+        velPanX: Float,
+        velPanY: Float,
+        dtSec: Float,
+        damping: Float = 6.5f
+    ): FloatArray {
+        if (isNativeAvailable()) {
+            try {
+                val res = nativeStepOrbitCameraPhysics(
+                    yawDeg, pitchDeg, zoom, panX, panY,
+                    velYaw, velPitch, velZoom, velPanX, velPanY,
+                    dtSec, damping
+                )
+                if (res != null && res.size >= 10) return res
+            } catch (_: Throwable) {
+            }
+        }
+        val dt = cleanFloat(dtSec, 1f / 60f).coerceIn(0.0005f, 0.08f)
+        val damp = cleanFloat(damping, 6.5f).coerceIn(0.5f, 30f)
+        val decay = kotlin.math.exp(-damp * dt)
+
+        var vy = cleanFloat(velYaw, 0f).coerceIn(-720f, 720f) * decay
+        var vp = cleanFloat(velPitch, 0f).coerceIn(-540f, 540f) * decay
+        var vz = cleanFloat(velZoom, 0f).coerceIn(-12f, 12f) * decay
+        var vpx = cleanFloat(velPanX, 0f).coerceIn(-4000f, 4000f) * decay
+        var vpy = cleanFloat(velPanY, 0f).coerceIn(-4000f, 4000f) * decay
+
+        if (kotlin.math.abs(vy) < 0.005f) vy = 0f
+        if (kotlin.math.abs(vp) < 0.005f) vp = 0f
+        if (kotlin.math.abs(vz) < 0.0005f) vz = 0f
+        if (kotlin.math.abs(vpx) < 0.02f) vpx = 0f
+        if (kotlin.math.abs(vpy) < 0.02f) vpy = 0f
+
+        var nextYaw = (cleanFloat(yawDeg, 0f) + vy * dt) % 360f
+        if (nextYaw > 180f) nextYaw -= 360f
+        if (nextYaw < -180f) nextYaw += 360f
+        val nextPitch = (cleanFloat(pitchDeg, 18f) + vp * dt).coerceIn(-88f, 88f)
+        val nextZoom = (cleanFloat(zoom, 1f) + vz * dt).coerceIn(0.15f, 6.0f)
+        val nextPanX = (cleanFloat(panX, 0f) + vpx * dt).coerceIn(-5000f, 5000f)
+        val nextPanY = (cleanFloat(panY, 0f) + vpy * dt).coerceIn(-5000f, 5000f)
+
+        return floatArrayOf(nextYaw, nextPitch, nextZoom, nextPanX, nextPanY, vy, vp, vz, vpx, vpy)
+    }
+
+    /**
+     * Rust axis-locked 3D gizmo projection delta (`axisLock`: 0=Free, 1=X, 2=Y, 3=Z; `mode`: 0=Move, 1=Rotate, 2=Scale).
+     */
+    fun solveAxisLockedGizmoDelta(
+        mode: Int,
+        axisLock: Int,
+        screenDx: Float,
+        screenDy: Float,
+        axisXDx: Float = 1f,
+        axisXDy: Float = 0f,
+        axisYDx: Float = 0f,
+        axisYDy: Float = -1f,
+        axisZDx: Float = 0.6f,
+        axisZDy: Float = 0.4f
+    ): FloatArray {
+        if (isNativeAvailable()) {
+            try {
+                val res = nativeSolveAxisLockedGizmoDelta(
+                    mode, axisLock, screenDx, screenDy,
+                    axisXDx, axisXDy, axisYDx, axisYDy, axisZDx, axisZDy
+                )
+                if (res != null && res.size >= 3) return res
+            } catch (_: Throwable) {
+            }
+        }
+        val sdx = cleanFloat(screenDx, 0f)
+        val sdy = cleanFloat(screenDy, 0f)
+        val gain = when (mode) {
+            1 -> 0.45f
+            2 -> 0.005f
+            else -> 1f
+        }
+        if (axisLock == 0) {
+            return when (mode) {
+                1 -> floatArrayOf(sdy * gain, sdx * gain, 0f)
+                2 -> {
+                    val u = (sdx - sdy) * gain
+                    floatArrayOf(u, u, u)
+                }
+                else -> floatArrayOf(sdx, sdy, 0f)
+            }
+        }
+        val ax: Float
+        val ay: Float
+        when (axisLock) {
+            1 -> { ax = cleanFloat(axisXDx, 1f); ay = cleanFloat(axisXDy, 0f) }
+            2 -> { ax = cleanFloat(axisYDx, 0f); ay = cleanFloat(axisYDy, -1f) }
+            3 -> { ax = cleanFloat(axisZDx, 0.6f); ay = cleanFloat(axisZDy, 0.4f) }
+            else -> { ax = 1f; ay = 0f }
+        }
+        val len2 = ax * ax + ay * ay
+        val proj = if (len2 > 1e-4f) {
+            val len = kotlin.math.sqrt(len2)
+            ((sdx * ax + sdy * ay) / len) * gain
+        } else {
+            (sdx - sdy) * 0.5f * gain
+        }
+        return when (axisLock) {
+            1 -> floatArrayOf(proj, 0f, 0f)
+            2 -> floatArrayOf(0f, proj, 0f)
+            3 -> floatArrayOf(0f, 0f, proj)
+            else -> floatArrayOf(sdx * gain, sdy * gain, 0f)
+        }
+    }
+
+    /**
+     * Rust realtime adaptive Lazy-Mouse + velocity-weighted stylus stabilizer.
+     */
+    fun stabilizeRealtimeStylusPoint(
+        prevX: Float,
+        prevY: Float,
+        rawX: Float,
+        rawY: Float,
+        velocityPx: Float,
+        stabilizerLevel: Int,
+        lazyRadiusPx: Float = (stabilizerLevel.coerceIn(0, 10) * 1.4f)
+    ): FloatArray {
+        if (isNativeAvailable()) {
+            try {
+                val res = nativeStabilizeRealtimeStylusPoint(
+                    prevX, prevY, rawX, rawY, velocityPx, stabilizerLevel, lazyRadiusPx
+                )
+                if (res != null && res.size >= 2) return res
+            } catch (_: Throwable) {
+            }
+        }
+        val px = cleanFloat(prevX, rawX)
+        val py = cleanFloat(prevY, rawY)
+        val rx = cleanFloat(rawX, px)
+        val ry = cleanFloat(rawY, py)
+        val lvl = stabilizerLevel.coerceIn(0, 10)
+        if (lvl <= 0) return floatArrayOf(rx, ry)
+
+        val dx = rx - px
+        val dy = ry - py
+        val dist = kotlin.math.hypot(dx, dy)
+        if (dist < 1e-4f) return floatArrayOf(px, py)
+
+        val lazyR = cleanFloat(lazyRadiusPx, 0f).coerceIn(0f, 64f)
+        var targetX = rx
+        var targetY = ry
+        if (lazyR > 0.5f) {
+            if (dist <= lazyR) return floatArrayOf(px, py)
+            val pull = (dist - lazyR) / dist
+            targetX = px + dx * pull
+            targetY = py + dy * pull
+        }
+        val vel = cleanFloat(velocityPx, 0f).coerceAtLeast(0f)
+        val baseAlpha = (1f - lvl * 0.082f).coerceIn(0.12f, 0.96f)
+        val velBoost = (vel / 48f).coerceIn(0f, 0.25f)
+        val alpha = (baseAlpha + velBoost * (1f - baseAlpha)).coerceIn(0.12f, 0.98f)
+        return floatArrayOf(px + (targetX - px) * alpha, py + (targetY - py) * alpha)
+    }
+
+    /**
+     * Rust 2D layer transform keyframe tween evaluator.
+     * `kfsFlat` stride-12: `[frameIndex, x, y, scaleX, scaleY, rotZ, opacity, easingId, p1x, p1y, p2x, p2y]`.
+     * Returns `[x, y, scaleX, scaleY, rotZ, opacity, valid_flag]` or null when empty.
+     */
+    fun evalLayer2DTween(
+        kfsFlat: FloatArray,
+        tickFloat: Float,
+        autoInterp: Boolean = true
+    ): FloatArray? {
+        val n = kfsFlat.size / 12
+        if (n <= 0) return null
+        if (isNativeAvailable()) {
+            try {
+                val res = nativeEvalLayer2DTween(kfsFlat, tickFloat, autoInterp)
+                if (res != null && res.size >= 7 && res[6] > 0.5f) return res
+            } catch (_: Throwable) {
+            }
+        }
+        val tf = cleanFloat(tickFloat, 0f)
+        var firstIdx = 0
+        var lastIdx = 0
+        for (i in 0 until n) {
+            if (kfsFlat[i * 12] < kfsFlat[firstIdx * 12]) firstIdx = i
+            if (kfsFlat[i * 12] > kfsFlat[lastIdx * 12]) lastIdx = i
+        }
+        if (tf <= kfsFlat[firstIdx * 12]) {
+            val b = firstIdx * 12
+            return floatArrayOf(kfsFlat[b + 1], kfsFlat[b + 2], kfsFlat[b + 3], kfsFlat[b + 4], kfsFlat[b + 5], kfsFlat[b + 6], 1f)
+        }
+        if (tf >= kfsFlat[lastIdx * 12]) {
+            val b = lastIdx * 12
+            return floatArrayOf(kfsFlat[b + 1], kfsFlat[b + 2], kfsFlat[b + 3], kfsFlat[b + 4], kfsFlat[b + 5], kfsFlat[b + 6], 1f)
+        }
+        var leftIdx = firstIdx
+        var rightIdx = lastIdx
+        for (i in 0 until n) {
+            val f = kfsFlat[i * 12]
+            if (f <= tf && f >= kfsFlat[leftIdx * 12]) leftIdx = i
+            if (f >= tf && f <= kfsFlat[rightIdx * 12]) rightIdx = i
+        }
+        val lb = leftIdx * 12
+        val rb = rightIdx * 12
+        val lf = kfsFlat[lb]
+        val rf = kfsFlat[rb]
+        if (leftIdx == rightIdx || kotlin.math.abs(rf - lf) < 1e-4f) {
+            return floatArrayOf(kfsFlat[lb + 1], kfsFlat[lb + 2], kfsFlat[lb + 3], kfsFlat[lb + 4], kfsFlat[lb + 5], kfsFlat[lb + 6], 1f)
+        }
+        val easing = kotlin.math.round(kfsFlat[lb + 7]).toInt()
+        if (!autoInterp || easing == 4) {
+            return floatArrayOf(kfsFlat[lb + 1], kfsFlat[lb + 2], kfsFlat[lb + 3], kfsFlat[lb + 4], kfsFlat[lb + 5], kfsFlat[lb + 6], 1f)
+        }
+        val u = ((tf - lf) / (rf - lf)).coerceIn(0f, 1f)
+        val t = when (easing) {
+            1 -> u * u
+            2 -> 1f - (1f - u) * (1f - u)
+            3 -> u * u * (3f - 2f * u)
+            5 -> {
+                var lo = 0f
+                var hi = 1f
+                var mid = u
+                val p1x = kfsFlat[lb + 8].coerceIn(0f, 1f)
+                val p1y = kfsFlat[lb + 9]
+                val p2x = kfsFlat[lb + 10].coerceIn(0f, 1f)
+                val p2y = kfsFlat[lb + 11]
+                repeat(10) {
+                    mid = 0.5f * (lo + hi)
+                    val mu = 1f - mid
+                    val bx = 3f * mu * mu * mid * p1x + 3f * mu * mid * mid * p2x + mid * mid * mid
+                    if (bx < u) lo = mid else hi = mid
+                }
+                val mu = 1f - mid
+                (3f * mu * mu * mid * p1y + 3f * mu * mid * mid * p2y + mid * mid * mid).coerceIn(-0.25f, 1.25f)
+            }
+            else -> u
+        }
+        fun lerp(a: Float, b: Float) = a + (b - a) * t
+        return floatArrayOf(
+            lerp(kfsFlat[lb + 1], kfsFlat[rb + 1]),
+            lerp(kfsFlat[lb + 2], kfsFlat[rb + 2]),
+            lerp(kfsFlat[lb + 3], kfsFlat[rb + 3]),
+            lerp(kfsFlat[lb + 4], kfsFlat[rb + 4]),
+            lerp(kfsFlat[lb + 5], kfsFlat[rb + 5]),
+            lerp(kfsFlat[lb + 6], kfsFlat[rb + 6]).coerceIn(0f, 1f),
+            1f
+        )
+    }
+
+    /**
+     * Rust procedural screentone & hatching generator (`patternKind`: 0=DOTS, 1=LINES, 2=HALFTONE_GRADIENT, 3=CROSS_HATCH).
+     */
+    fun generateScreentonePatternArgb(
+        outArgb: IntArray,
+        width: Int,
+        height: Int,
+        patternKind: Int,
+        density: Float,
+        angleDeg: Float,
+        spacingPx: Float,
+        intensity: Float,
+        inkArgb: Int,
+        oneBit: Boolean
+    ): Boolean {
+        val total = width * height
+        if (width <= 0 || height <= 0 || outArgb.size < total) return false
+        if (isNativeAvailable()) {
+            try {
+                if (nativeGenerateScreentonePatternArgb(
+                        outArgb, width, height, patternKind, density, angleDeg, spacingPx, intensity, inkArgb, oneBit
+                    )
+                ) return true
+            } catch (_: Throwable) {
+            }
+        }
+        val rad = Math.toRadians(angleDeg.toDouble())
+        val cosA = kotlin.math.cos(rad).toFloat()
+        val sinA = kotlin.math.sin(rad).toFloat()
+        val spacing = spacingPx.coerceIn(3f, 48f)
+        val dens = density.coerceIn(0.05f, 0.95f)
+        val inten = intensity.coerceIn(0.05f, 1f)
+        val inkRgb = inkArgb and 0x00FFFFFF
+        val inkA = (((inkArgb ushr 24) and 0xFF) / 255f).coerceAtLeast(0.01f)
+
+        fun fract(v: Float): Float {
+            val f = v - kotlin.math.floor(v.toDouble()).toFloat()
+            return if (f < 0f) f + 1f else f
+        }
+
+        for (y in 0 until height) {
+            val fy = y + 0.5f
+            val row = y * width
+            for (x in 0 until width) {
+                val fx = x + 0.5f
+                val rx = fx * cosA + fy * sinA
+                val ry = -fx * sinA + fy * cosA
+                var cov = when (patternKind) {
+                    1 -> {
+                        val dist = kotlin.math.abs(fract(ry / spacing) - 0.5f) * spacing
+                        val halfW = (spacing * 0.42f * dens).coerceAtLeast(0.45f)
+                        if (oneBit) { if (dist <= halfW) 1f else 0f } else (halfW + 0.75f - dist).coerceIn(0f, 1f)
+                    }
+                    2 -> {
+                        val gradT = (1f - (fy / height.coerceAtLeast(1))).coerceIn(0.08f, 1f)
+                        val ux = fract(rx / spacing) - 0.5f
+                        val uy = fract(ry / spacing) - 0.5f
+                        val d = kotlin.math.hypot(ux, uy) * spacing
+                        val radius = (spacing * 0.48f * dens * gradT).coerceAtLeast(0.35f)
+                        if (oneBit) { if (d <= radius) 1f else 0f } else (radius + 0.75f - d).coerceIn(0f, 1f)
+                    }
+                    3 -> {
+                        val d1 = kotlin.math.abs(fract(ry / spacing) - 0.5f) * spacing
+                        val d2 = kotlin.math.abs(fract(rx / spacing) - 0.5f) * spacing
+                        val halfW = (spacing * 0.28f * dens).coerceAtLeast(0.4f)
+                        val d = kotlin.math.min(d1, d2)
+                        if (oneBit) { if (d <= halfW) 1f else 0f } else (halfW + 0.75f - d).coerceIn(0f, 1f)
+                    }
+                    else -> {
+                        val ux = fract(rx / spacing) - 0.5f
+                        val uy = fract(ry / spacing) - 0.5f
+                        val d = kotlin.math.hypot(ux, uy) * spacing
+                        val radius = (spacing * 0.46f * dens).coerceAtLeast(0.4f)
+                        if (oneBit) { if (d <= radius) 1f else 0f } else (radius + 0.75f - d).coerceIn(0f, 1f)
+                    }
+                }
+                cov *= inten * inkA
+                val aU8 = if (oneBit) {
+                    if (cov >= 0.45f) 255 else 0
+                } else {
+                    kotlin.math.round(cov * 255f).toInt().coerceIn(0, 255)
+                }
+                outArgb[row + x] = if (aU8 == 0) 0 else (aU8 shl 24) or inkRgb
+            }
+        }
+        return true
+    }
+
+    /**
+     * Rust parametric speed lines & focus lines generator returning flat quads `[x0,y0, x1,y1, x2,y2, x3,y3, ...]`.
+     */
+    fun generateSpeedOrFocusLines(
+        isRadial: Boolean,
+        cx: Float,
+        cy: Float,
+        x0: Float,
+        y0: Float,
+        x1: Float,
+        y1: Float,
+        innerR: Float,
+        outerR: Float,
+        count: Int,
+        thickness: Float,
+        intensity: Float,
+        seed: Int
+    ): FloatArray {
+        if (isNativeAvailable()) {
+            try {
+                val res = nativeGenerateSpeedOrFocusLines(
+                    isRadial, cx, cy, x0, y0, x1, y1, innerR, outerR, count, thickness, intensity, seed
+                )
+                if (res != null && res.isNotEmpty()) return res
+            } catch (_: Throwable) {
+            }
+        }
+        val n = count.coerceIn(4, 240)
+        val thick = thickness.coerceIn(0.5f, 24f)
+        val inten = intensity.coerceIn(0.1f, 1f)
+        var rng = (seed * 1664525) + 1013904223
+        fun nextRand(): Float {
+            rng = rng * 1664525 + 1013904223
+            return ((rng ushr 8) and 0xFFFFFF).toFloat() / 16777216f
+        }
+        val out = FloatArray(n * 8)
+        var idx = 0
+        if (isRadial) {
+            val ir = innerR.coerceAtLeast(8f)
+            val or = outerR.coerceAtLeast(ir + 16f)
+            val tau = (Math.PI * 2.0).toFloat()
+            for (i in 0 until n) {
+                val jitter = (nextRand() - 0.5f) * (tau / n) * 0.65f
+                val theta = (i.toFloat() / n) * tau + jitter
+                val rIn = ir * (0.85f + nextRand() * 0.38f * (1.2f - inten * 0.5f))
+                val halfBase = thick * (0.35f + nextRand() * 0.9f * inten)
+                val halfTip = (thick * 0.08f).coerceAtLeast(0.25f)
+                val cosT = kotlin.math.cos(theta)
+                val sinT = kotlin.math.sin(theta)
+                val nx = -sinT
+                val ny = cosT
+                out[idx++] = cx + cosT * or - nx * halfBase
+                out[idx++] = cy + sinT * or - ny * halfBase
+                out[idx++] = cx + cosT * or + nx * halfBase
+                out[idx++] = cy + sinT * or + ny * halfBase
+                out[idx++] = cx + cosT * rIn + nx * halfTip
+                out[idx++] = cy + sinT * rIn + ny * halfTip
+                out[idx++] = cx + cosT * rIn - nx * halfTip
+                out[idx++] = cy + sinT * rIn - ny * halfTip
+            }
+        } else {
+            val dx = x1 - x0
+            val dy = y1 - y0
+            val len = kotlin.math.hypot(dx, dy).coerceAtLeast(1f)
+            val ux = dx / len
+            val uy = dy / len
+            val nx = -uy
+            val ny = ux
+            val span = len * 0.85f
+            val midX = (x0 + x1) * 0.5f
+            val midY = (y0 + y1) * 0.5f
+            for (i in 0 until n) {
+                val t = (i.toFloat() / (n - 1).coerceAtLeast(1)) - 0.5f
+                val offset = t * span + (nextRand() - 0.5f) * 6f
+                val startShift = (nextRand() - 0.5f) * len * 0.25f
+                val segLen = len * (0.45f + nextRand() * 0.55f * inten)
+                val hw = thick * (0.35f + nextRand() * 0.75f)
+                val sx = midX + nx * offset - ux * (segLen * 0.5f - startShift)
+                val sy = midY + ny * offset - uy * (segLen * 0.5f - startShift)
+                val ex = sx + ux * segLen
+                val ey = sy + uy * segLen
+                out[idx++] = sx - nx * hw; out[idx++] = sy - ny * hw
+                out[idx++] = sx + nx * hw; out[idx++] = sy + ny * hw
+                out[idx++] = ex + nx * (hw * 0.25f); out[idx++] = ey + ny * (hw * 0.25f)
+                out[idx++] = ex - nx * (hw * 0.25f); out[idx++] = ey - ny * (hw * 0.25f)
+            }
+        }
+        return out
+    }
+
+    /**
+     * Rust Sutherland-Hodgman polygon slicer for Koma panels with automatic gutter gap.
+     */
+    fun splitKomaPanelPolygon(
+        polyXy: FloatArray,
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float,
+        gutterNorm: Float
+    ): FloatArray? {
+        if (polyXy.size < 6) return null
+        if (isNativeAvailable()) {
+            try {
+                val res = nativeSplitKomaPanelPolygon(polyXy, x1, y1, x2, y2, gutterNorm)
+                if (res != null && res.isNotEmpty()) return res
+            } catch (_: Throwable) {
+            }
+        }
+        val dx = x2 - x1
+        val dy = y2 - y1
+        val len = kotlin.math.hypot(dx, dy)
+        if (len < 1e-4f) return null
+        val nx = -dy / len
+        val ny = dx / len
+        val halfGap = gutterNorm.coerceIn(0f, 0.12f) * 0.5f
+
+        fun clip(pts: List<FloatArray>, ax: Float, ay: Float, bx: Float, by: Float, keepLeft: Boolean): List<FloatArray> {
+            if (pts.isEmpty()) return emptyList()
+            val cdx = bx - ax
+            val cdy = by - ay
+            fun side(px: Float, py: Float): Float {
+                val cross = cdx * (py - ay) - cdy * (px - ax)
+                return if (keepLeft) cross else -cross
+            }
+            val out = ArrayList<FloatArray>(pts.size + 2)
+            var prev = pts.last()
+            var prevS = side(prev[0], prev[1])
+            for (curr in pts) {
+                val currS = side(curr[0], curr[1])
+                if (currS >= 0f) {
+                    if (prevS < 0f) {
+                        val denom = prevS - currS
+                        val t = (if (kotlin.math.abs(denom) > 1e-6f) prevS / denom else 0.5f).coerceIn(0f, 1f)
+                        out.add(floatArrayOf(prev[0] + (curr[0] - prev[0]) * t, prev[1] + (curr[1] - prev[1]) * t))
+                    }
+                    out.add(curr)
+                } else if (prevS >= 0f) {
+                    val denom = prevS - currS
+                    val t = (if (kotlin.math.abs(denom) > 1e-6f) prevS / denom else 0.5f).coerceIn(0f, 1f)
+                    out.add(floatArrayOf(prev[0] + (curr[0] - prev[0]) * t, prev[1] + (curr[1] - prev[1]) * t))
+                }
+                prev = curr
+                prevS = currS
+            }
+            return out
+        }
+
+        val poly = ArrayList<FloatArray>(polyXy.size / 2)
+        var i = 0
+        while (i + 1 < polyXy.size) {
+            poly.add(floatArrayOf(polyXy[i], polyXy[i + 1]))
+            i += 2
+        }
+        val polyA = clip(poly, x1 + nx * halfGap, y1 + ny * halfGap, x2 + nx * halfGap, y2 + ny * halfGap, true)
+        val polyB = clip(poly, x1 - nx * halfGap, y1 - ny * halfGap, x2 - nx * halfGap, y2 - ny * halfGap, false)
+        if (polyA.size < 3 || polyB.size < 3) return null
+
+        val out = FloatArray(2 + (polyA.size + polyB.size) * 2)
+        var k = 0
+        out[k++] = polyA.size.toFloat()
+        for (p in polyA) {
+            out[k++] = p[0]
+            out[k++] = p[1]
+        }
+        out[k++] = polyB.size.toFloat()
+        for (p in polyB) {
+            out[k++] = p[0]
+            out[k++] = p[1]
+        }
+        return out
     }
 }

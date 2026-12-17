@@ -3,6 +3,7 @@ package com.example.engine
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -214,7 +215,7 @@ object MangaBalloonEngine {
         val path = Path()
 
         when (balloon.shape) {
-            BalloonShape.OVAL -> path.addOval(rect, Path.Direction.CW)
+            BalloonShape.OVAL, BalloonShape.WHISPER -> path.addOval(rect, Path.Direction.CW)
             BalloonShape.RECTANGLE, BalloonShape.NARRATION_BOX -> path.addRoundRect(rect, 18f, 18f, Path.Direction.CW)
             BalloonShape.BORDERLESS -> path.addRect(rect, Path.Direction.CW)
             BalloonShape.CLOUD -> {
@@ -326,6 +327,9 @@ object MangaBalloonEngine {
                     strokeWidth = balloon.borderWidth
                     strokeJoin = Paint.Join.ROUND
                     color = balloon.borderColor.toInt()
+                    if (balloon.shape == BalloonShape.WHISPER) {
+                        pathEffect = DashPathEffect(floatArrayOf(14f, 10f), 0f)
+                    }
                 }
                 canvas.drawPath(bodyPath, strokePaint)
             }

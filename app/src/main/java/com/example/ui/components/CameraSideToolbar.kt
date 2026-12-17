@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,6 +26,8 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CenterFocusWeak
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Layers
@@ -42,6 +45,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,7 +71,7 @@ import com.example.ui.theme.OrangeAccent
 /**
  * Barra lateral dedicada ao Modo Câmera (2D Plano e Estúdio 3D Espacial).
  * Oferece manipulação direta por toque/mouse (Mover, Zoom, Girar, Lente FOV, Órbita 3D),
- * Desfazer/Refazer, acesso às 3 Rodas 3D (UV/Shader/Luz/Pintura 3D) e Editor de Nodes em tela dividida.
+ * Desfazer/Refazer, acesso às 3 Rodas 3D (UV/Shader/Luz/Pintura 3D), Editor de Nodes e modo retrátil.
  */
 @Composable
 fun CameraSideToolbar(
@@ -101,7 +108,8 @@ fun CameraSideToolbar(
     val bgColor = Color(theme.bg)
     val accentColor = Color(theme.accent)
     val textColor = Color(theme.text)
-    val borderColor = accentColor.copy(alpha = 0.45f)
+    val borderColor = accentColor.copy(alpha = 0.28f)
+    var isCollapsed by rememberSaveable { mutableStateOf(false) }
 
     BoxWithConstraints(
         modifier = modifier
@@ -112,29 +120,84 @@ fun CameraSideToolbar(
         val btnSize = if (isCompactHeight) 32.dp else 36.dp
         val maxDockHeight = (maxHeight - 16.dp).coerceAtLeast(180.dp)
 
+        if (isCollapsed) {
+            Surface(
+                color = panelColor.copy(alpha = 0.90f),
+                shape = RoundedCornerShape(22.dp),
+                shadowElevation = 10.dp,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(22.dp))
+                    .clickable { isCollapsed = false }
+                    .testTag("camera_side_toolbar_expand")
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ChevronRight,
+                        contentDescription = "Expandir barra 3D",
+                        tint = if (is3DMode) OrangeAccent else CyanAccent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = if (is3DMode) "3D" else "Câm",
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = textColor
+                    )
+                }
+            }
+            return@BoxWithConstraints
+        }
+
         Surface(
-            color = panelColor.copy(alpha = 0.96f),
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.2.dp, borderColor),
-            shadowElevation = 10.dp,
+            color = panelColor.copy(alpha = 0.92f),
+            shape = RoundedCornerShape(18.dp),
+            shadowElevation = 12.dp,
+            tonalElevation = 4.dp,
             modifier = Modifier
                 .heightIn(max = maxDockHeight)
-                .shadow(10.dp, RoundedCornerShape(14.dp))
+                .shadow(10.dp, RoundedCornerShape(18.dp))
                 .testTag("camera_side_toolbar")
         ) {
             Column(
                 modifier = Modifier
-                    .padding(horizontal = 4.dp, vertical = 6.dp)
+                    .padding(horizontal = 5.dp, vertical = 6.dp)
                     .verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 3.dp else 4.dp)
             ) {
-                Text(
-                    text = if (isSideView3D) "EST. 3D" else if (is3DMode) "CÂM 3D" else "CÂM 2D",
-                    fontSize = 7.5.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = if (is3DMode) OrangeAccent else CyanAccent
-                )
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = bgColor.copy(alpha = 0.45f),
+                    modifier = Modifier
+                        .width(48.dp)
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { isCollapsed = true }
+                        .testTag("camera_side_toolbar_collapse")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ChevronLeft,
+                            contentDescription = "Recolher barra 3D",
+                            tint = textColor.copy(alpha = 0.78f),
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = if (isSideView3D) "EST. 3D" else if (is3DMode) "CÂM 3D" else "CÂM 2D",
+                            fontSize = 7.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (is3DMode) OrangeAccent else CyanAccent
+                        )
+                    }
+                }
 
                 CameraActionBtn(
                     icon = Icons.AutoMirrored.Filled.Undo,

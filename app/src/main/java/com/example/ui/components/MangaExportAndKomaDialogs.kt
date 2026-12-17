@@ -52,6 +52,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -329,7 +330,9 @@ fun MangaPanelsControlDialog(
     onUpdatePanel: (VectorPanelFrame) -> Unit,
     onEnterPanelMaskMode: (String) -> Unit,
     onDeletePanel: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onQuickSplitPanel: ((preset: String, gutterPx: Float) -> Unit)? = null,
+    hasAnyPanels: Boolean = selectedPanel != null
 ) {
     val panelBg = Color(theme.panel)
     val textCol = Color(theme.text)
@@ -337,6 +340,7 @@ fun MangaPanelsControlDialog(
 
     var gutterX by remember { mutableStateOf("24") }
     var gutterY by remember { mutableStateOf("28") }
+    var splitGutterPx by remember { mutableFloatStateOf(24f) }
 
     Dialog(onDismissRequest = onDismiss) {
         Card(
@@ -463,7 +467,7 @@ fun MangaPanelsControlDialog(
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
                                     onClick = { onEnterPanelMaskMode(selectedPanel.id) },
-                                    modifier = Modifier.weight(1f).heightIn(min = 42.dp).testTag("manga_enter_koma_mask_btn"),
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("manga_enter_koma_mask_btn"),
                                     colors = ButtonDefaults.buttonColors(containerColor = accentCol, contentColor = Color(theme.bg))
                                 ) {
                                     Icon(Icons.Default.Layers, contentDescription = null, modifier = Modifier.size(14.dp))
@@ -473,11 +477,77 @@ fun MangaPanelsControlDialog(
                                 if (!selectedPanel.isLocked) {
                                     OutlinedButton(
                                         onClick = { onDeletePanel(selectedPanel.id) },
-                                        modifier = Modifier.heightIn(min = 42.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp),
                                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.error)
                                     ) {
                                         Icon(Icons.Default.Delete, contentDescription = "Excluir Koma", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (onQuickSplitPanel != null && (selectedPanel != null || hasAnyPanels)) {
+                    HorizontalDivider(color = textCol.copy(alpha = 0.12f))
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = OrangeAccent.copy(alpha = 0.08f),
+                        border = BorderStroke(1.dp, OrangeAccent.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Divisão Rápida Koma (Sutherland-Hodgman)",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = OrangeAccent
+                            )
+                            Text(
+                                text = "Espaço (Gutter): ${splitGutterPx.roundToInt()} px",
+                                fontSize = 10.sp,
+                                color = textCol.copy(alpha = 0.8f)
+                            )
+                            Slider(
+                                value = splitGutterPx.coerceIn(0f, 48f),
+                                onValueChange = { splitGutterPx = it },
+                                valueRange = 0f..48f,
+                                modifier = Modifier.height(24.dp).testTag("manga_koma_split_gutter_slider"),
+                                colors = SliderDefaults.colors(thumbColor = OrangeAccent, activeTrackColor = OrangeAccent)
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(
+                                    onClick = { onQuickSplitPanel("HORIZONTAL", splitGutterPx) },
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("manga_koma_split_horizontal"),
+                                    border = BorderStroke(1.dp, OrangeAccent.copy(alpha = 0.65f))
+                                ) {
+                                    Text("Horizontal", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = textCol)
+                                }
+                                OutlinedButton(
+                                    onClick = { onQuickSplitPanel("VERTICAL", splitGutterPx) },
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("manga_koma_split_vertical"),
+                                    border = BorderStroke(1.dp, OrangeAccent.copy(alpha = 0.65f))
+                                ) {
+                                    Text("Vertical", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = textCol)
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(
+                                    onClick = { onQuickSplitPanel("DIAGONAL_TL_BR", splitGutterPx) },
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("manga_koma_split_diag_tl"),
+                                    border = BorderStroke(1.dp, accentCol.copy(alpha = 0.65f))
+                                ) {
+                                    Text("Diag ↘", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = textCol)
+                                }
+                                OutlinedButton(
+                                    onClick = { onQuickSplitPanel("DIAGONAL_BL_TR", splitGutterPx) },
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("manga_koma_split_diag_bl"),
+                                    border = BorderStroke(1.dp, accentCol.copy(alpha = 0.65f))
+                                ) {
+                                    Text("Diag ↗", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = textCol)
                                 }
                             }
                         }

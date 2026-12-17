@@ -266,8 +266,20 @@ object MangaPanelEngine {
         gutterOverride: Float? = null
     ): Pair<VectorPanelFrame, VectorPanelFrame>? {
         if (panel.isLocked) return null
-        val count = minOf(panel.pointsX.size, panel.pointsY.size)
-        if (count < 3) return null
+        val pts: List<Pair<Float, Float>> = if (panel.shapeKind == KomaShapeKind.OVAL) {
+            val cx = (panel.minX + panel.maxX) * 0.5f
+            val cy = (panel.minY + panel.maxY) * 0.5f
+            val rx = ((panel.maxX - panel.minX) * 0.5f).coerceAtLeast(8f)
+            val ry = ((panel.maxY - panel.minY) * 0.5f).coerceAtLeast(8f)
+            (0 until 24).map { i ->
+                val a = (2.0 * Math.PI * i) / 24.0
+                (cx + (kotlin.math.cos(a) * rx).toFloat()) to (cy + (kotlin.math.sin(a) * ry).toFloat())
+            }
+        } else {
+            val count = minOf(panel.pointsX.size, panel.pointsY.size)
+            if (count < 3) return null
+            (0 until count).map { i -> panel.pointsX[i] to panel.pointsY[i] }
+        }
         val dx = x2 - x1
         val dy = y2 - y1
         val len = hypot(dx, dy)
@@ -277,26 +289,46 @@ object MangaPanelEngine {
         val ny = dx / len
         val effectiveGutter = (gutterOverride ?: ((abs(nx) * panel.gutterX) + (abs(ny) * panel.gutterY)))
             .coerceIn(0f, 120f)
-        val halfGap = effectiveGutter * 0.5f
 
-        val pts = (0 until count).map { i -> panel.pointsX[i] to panel.pointsY[i] }
+        val originX = panel.minX
+        val originY = panel.minY
+        val span = max(panel.maxX - panel.minX, panel.maxY - panel.minY).coerceAtLeast(1f)
+        val normPoly = FloatArray(pts.size * 2)
+        for (i in pts.indices) {
+            normPoly[i * 2] = (pts[i].first - originX) / span
+            normPoly[i * 2 + 1] = (pts[i].second - originY) / span
+        }
+        val gutterNorm = (effectiveGutter / span).coerceIn(0f, 0.12f)
+        val packed = NativeRustBridge.splitKomaPanelPolygon(
+            polyXy = normPoly,
+            x1 = (x1 - originX) / span,
+            y1 = (y1 - originY) / span,
+            x2 = (x2 - originX) / span,
+            y2 = (y2 - originY) / span,
+            gutterNorm = gutterNorm
+        ) ?: return null
 
-        val polyPos = clipPolygonHalfPlane(
-            polygon = pts,
-            lineX = x1 + nx * halfGap,
-            lineY = y1 + ny * halfGap,
-            nx = nx,
-            ny = ny
-        )
-        val polyNeg = clipPolygonHalfPlane(
-            polygon = pts,
-            lineX = x1 - nx * halfGap,
-            lineY = y1 - ny * halfGap,
-            nx = -nx,
-            ny = -ny
-        )
+        if (packed.size < 8) return null
+        val countA = packed[0].toInt()
+        val endA = 1 + countA * 2
+        if (countA < 3 || endA >= packed.size) return null
+        val countB = packed[endA].toInt()
+        val endB = endA + 1 + countB * 2
+        if (countB < 3 || endB > packed.size) return null
 
-        if (polyPos.size < 3 || polyNeg.size < 3) return null
+        val polyPos = ArrayList<Pair<Float, Float>>(countA)
+        for (i in 0 until countA) {
+            val px = packed[1 + i * 2] * span + originX
+            val py = packed[1 + i * 2 + 1] * span + originY
+            polyPos.add(px to py)
+        }
+        val polyNeg = ArrayList<Pair<Float, Float>>(countB)
+        for (i in 0 until countB) {
+            val px = packed[endA + 1 + i * 2] * span + originX
+            val py = packed[endA + 1 + i * 2 + 1] * span + originY
+            polyNeg.add(px to py)
+        }
+
         if (polygonArea(polyPos) < 150f || polygonArea(polyNeg) < 150f) return null
 
         val first = panel.copy(
@@ -316,36 +348,27 @@ object MangaPanelEngine {
         return first to second
     }
 
-    private fun clipPolygonHalfPlane(
-        polygon: List<Pair<Float, Float>>,
-        lineX: Float,
-        lineY: Float,
-        nx: Float,
-        ny: Float
-    ): List<Pair<Float, Float>> {
-        if (polygon.isEmpty()) return emptyList()
-        val output = ArrayList<Pair<Float, Float>>(polygon.size + 2)
-        for (i in polygon.indices) {
-            val curr = polygon[i]
-            val prev = polygon[(i + polygon.size - 1) % polygon.size]
-            val currSide = (curr.first - lineX) * nx + (curr.second - lineY) * ny
-            val prevSide = (prev.first - lineX) * nx + (prev.second - lineY) * ny
-            val currInside = currSide >= 0f
-            val prevInside = prevSide >= 0f
-
-            if (currInside != prevInside) {
-                val denom = prevSide - currSide
-                val t = if (abs(denom) > 1e-6f) (prevSide / denom).coerceIn(0f, 1f) else 0.5f
-                output.add(
-                    (prev.first + (curr.first - prev.first) * t) to
-                        (prev.second + (curr.second - prev.second) * t)
-                )
-            }
-            if (currInside) {
-                output.add(curr)
-            }
+    fun quickSplitPanel(
+        panel: VectorPanelFrame,
+        preset: String,
+        gutterPx: Float = 24f
+    ): Pair<VectorPanelFrame, VectorPanelFrame>? {
+        if (panel.isLocked) return null
+        val minX = panel.minX
+        val maxX = panel.maxX
+        val minY = panel.minY
+        val maxY = panel.maxY
+        val midX = (minX + maxX) * 0.5f
+        val midY = (minY + maxY) * 0.5f
+        val w = (maxX - minX).coerceAtLeast(16f)
+        val h = (maxY - minY).coerceAtLeast(16f)
+        val (x1, y1, x2, y2) = when (preset.uppercase()) {
+            "VERTICAL" -> listOf(midX, minY - 20f, midX, maxY + 20f)
+            "DIAGONAL_TL_BR" -> listOf(minX - w * 0.05f, midY - h * 0.28f, maxX + w * 0.05f, midY + h * 0.28f)
+            "DIAGONAL_BL_TR" -> listOf(minX - w * 0.05f, midY + h * 0.28f, maxX + w * 0.05f, midY - h * 0.28f)
+            else -> listOf(minX - 20f, midY, maxX + 20f, midY) // HORIZONTAL
         }
-        return output
+        return knifeCutPanel(panel, x1, y1, x2, y2, gutterOverride = gutterPx.coerceIn(0f, 96f))
     }
 
     fun polygonArea(polygon: List<Pair<Float, Float>>): Float {

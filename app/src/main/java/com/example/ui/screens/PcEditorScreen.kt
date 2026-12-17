@@ -1480,6 +1480,8 @@ fun PcEditorScreen(
             onToggleBucketReference = { viewModel.toggleFrameLocalLayerBucketReference(it) },
             onSelectBucketTargetLayer = { viewModel.setActiveBucketTargetLayer(it) },
             onSetLocalLayerPlacement = { idx, below -> viewModel.setFrameLocalLayerPlacement(idx, below) },
+            onDuplicateLocalLayer = { viewModel.duplicateFrameLocalLayer(it) },
+            onInvertLocalLayersOrder = { viewModel.invertFrameLocalLayersOrder() },
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .padding(end = 16.dp)
@@ -1582,6 +1584,13 @@ fun PcEditorScreen(
             }
 
             if (uiState.isStudio3DOutlinerOpen && !uiState.isStudio3DSplitNodesOpen && !uiState.isStudio3DUvPaintScreenOpen && !uiState.isStudio3DUvEditorOpen) {
+                val curLayers2D = uiState.project.frames.getOrNull(uiState.currentFrameIndex)?.layers ?: emptyList()
+                val evalFov = remember(uiState.project.camera3D, uiState.currentTimelineTick) {
+                    com.example.engine.Camera3DEngine.evaluateCameraAtFrame(
+                        uiState.project.camera3D,
+                        uiState.currentTimelineTick
+                    ).fovDegrees
+                }
                 Studio3DOutlinerPanel(
                     sceneObjects = studio3DObjs,
                     stageSelection = uiState.stageSelection,
@@ -1599,6 +1608,16 @@ fun PcEditorScreen(
                     onSelectGizmoMode = { viewModel.setStudio3DTransformGizmoMode(it) },
                     onSelectAxisLock = { viewModel.setStudio3DAxisLock(it) },
                     onClose = { viewModel.closeStudio3DOutliner() },
+                    layers2D = curLayers2D,
+                    cameraSettings = uiState.project.camera3D,
+                    activeCameraFov = evalFov,
+                    onChangeCameraFov = { viewModel.updateActiveCameraFov(it) },
+                    onToggleOrbitInertia = { viewModel.toggleStageOrbitInertia() },
+                    onToggleFloorGrid = { viewModel.toggleStageFloorGrid() },
+                    onUpdateStageLighting = { amb, dir, az, el -> viewModel.updateStageLighting(amb, dir, az, el) },
+                    onToggleObjectLock = { viewModel.toggleSceneObjectLock(it) },
+                    onSetObjectParent = { id, pId -> viewModel.setSceneObjectParent(id, pId) },
+                    onAddCameraKeyframe = { viewModel.addOrUpdateCameraKeyframeAtCurrentFrame(null) },
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .statusBarsPadding()
@@ -2795,6 +2814,28 @@ private fun PcEditorTimelineToolbarRow(
                 .clickable { onShowDurationDialog() }
                 .padding(horizontal = 4.dp)
                 .testTag("timeline_frame_dur_btn")
+        )
+        Text(
+            text = "-1q",
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = themeText.copy(alpha = 0.85f),
+            modifier = Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .clickable { viewModel.stepCurrentFrameHoldFrames(-1) }
+                .padding(horizontal = 4.dp, vertical = 2.dp)
+                .testTag("timeline_hold_minus_btn")
+        )
+        Text(
+            text = "+1q",
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color(currentTheme.accent),
+            modifier = Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .clickable { viewModel.stepCurrentFrameHoldFrames(1) }
+                .padding(horizontal = 4.dp, vertical = 2.dp)
+                .testTag("timeline_hold_plus_btn")
         )
 
         Text(
@@ -4149,6 +4190,10 @@ private fun PcEditorDialogsAndModals(
                 onAddBucketLayer = { viewModel.addBucketLayer(insertBelowActive = true) },
                 onSelectBucketTargetLayer = { viewModel.setActiveBucketTargetLayer(it) },
                 onToggleBucketReference = { viewModel.toggleTimelineLayerBucketReference(it) },
+                onDuplicateLayer = { viewModel.duplicateLayer(it) },
+                onInvertLayersOrder = { viewModel.invertLayersOrder() },
+                onToggleClippingMask = { viewModel.toggleLayerClippingMask(it) },
+                onSetLayerGroup = { idx, name -> viewModel.setLayerGroup(idx, name) },
                 onOpenPaperBackground = onOpenPaperBackground,
                 onDismiss = { viewModel.closeDialog() }
             )

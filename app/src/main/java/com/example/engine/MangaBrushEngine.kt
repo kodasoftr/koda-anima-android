@@ -1,12 +1,16 @@
 package com.example.engine
 
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Shader
+import android.util.LruCache
 import com.example.model.MangaBrushType
+import com.example.model.MangaScreentoneType
 import com.example.model.StrokePoint
-import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -23,6 +27,18 @@ import kotlin.math.sin
  * - True 1-bit crisp monochrome ink mode (`oneBitInk = true`).
  */
 object MangaBrushEngine {
+
+    private val screentoneTileCache = object : LruCache<String, Bitmap>(24) {
+        override fun entryRemoved(evicted: Boolean, key: String?, oldValue: Bitmap?, newValue: Bitmap?) {
+            if (evicted && oldValue != null && !oldValue.isRecycled) {
+                oldValue.recycle()
+            }
+        }
+    }
+
+    fun clearScreentoneCache() {
+        screentoneTileCache.evictAll()
+    }
 
     fun halftoneCellSpacingPx(lpi: Float, pageDpi: Int = 300): Float {
         val safeLpi = lpi.coerceIn(15f, 120f)
@@ -76,7 +92,14 @@ object MangaBrushEngine {
         oneBitInk: Boolean = false,
         halftoneLpi: Float = 60f,
         pageDpi: Int = 300,
-        stabilizerLevel: Int = 4
+        stabilizerLevel: Int = 4,
+        screentoneType: MangaScreentoneType = MangaScreentoneType.DOTS,
+        screentoneDensity: Float = 0.45f,
+        screentoneAngleDeg: Float = 45f,
+        screentoneIntensity: Float = 0.85f,
+        speedLineCount: Int = 36,
+        speedLineThickness: Float = 3.2f,
+        speedLineIntensity: Float = 0.85f
     ) {
         if (points.isEmpty()) return
         val inkColor = resolveEffectiveInkColor(brush, baseColorArgb, oneBitInk)
@@ -95,10 +118,7 @@ object MangaBrushEngine {
             isFilterBitmap = !oneBitInk
             color = inkColor
             alpha = if (oneBitInk) 255 else (opacity.coerceIn(0.02f, 1f) * 255f).roundToInt()
-            strokeCap = when (brush) {
-                MangaBrushType.KABURA -> Paint.Cap.ROUND
-                else -> Paint.Cap.ROUND
-            }
+            strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
             style = Paint.Style.STROKE
         }
@@ -112,7 +132,20 @@ object MangaBrushEngine {
                 drawSubPixelTaperedInkRibbon(canvas, smoothPts, brush, brushSizePx, paint, oneBitInk)
             }
             MangaBrushType.HACHURA_PARALELA -> {
-                drawParallelHatching(canvas, smoothPts, brushSizePx, paint)
+                drawWorldLockedHalftone(
+                    canvas = canvas,
+                    points = smoothPts,
+                    brushSizePx = brushSizePx,
+                    inkColor = inkColor,
+                    opacity = if (oneBitInk) 1f else opacity,
+                    lpi = halftoneLpi,
+                    pageDpi = pageDpi,
+                    oneBitInk = oneBitInk,
+                    screentoneType = MangaScreentoneType.CROSS_HATCH,
+                    density = screentoneDensity,
+                    angleDeg = screentoneAngleDeg,
+                    intensity = screentoneIntensity
+                )
             }
             MangaBrushType.RETICULA_LPI -> {
                 drawWorldLockedHalftone(
@@ -123,14 +156,34 @@ object MangaBrushEngine {
                     opacity = if (oneBitInk) 1f else opacity,
                     lpi = halftoneLpi,
                     pageDpi = pageDpi,
-                    oneBitInk = oneBitInk
+                    oneBitInk = oneBitInk,
+                    screentoneType = screentoneType,
+                    density = screentoneDensity,
+                    angleDeg = screentoneAngleDeg,
+                    intensity = screentoneIntensity
                 )
             }
             MangaBrushType.LINHAS_VELOCIDADE_PARALELA -> {
-                drawParallelSpeedLines(canvas, smoothPts, brushSizePx, paint)
+                drawParallelSpeedLines(
+                    canvas = canvas,
+                    points = smoothPts,
+                    brushSizePx = brushSizePx,
+                    basePaint = paint,
+                    count = speedLineCount,
+                    thickness = speedLineThickness,
+                    intensity = speedLineIntensity
+                )
             }
             MangaBrushType.LINHAS_VELOCIDADE_RADIAL -> {
-                drawRadialSpeedLines(canvas, smoothPts, brushSizePx, paint)
+                drawRadialSpeedLines(
+                    canvas = canvas,
+                    points = smoothPts,
+                    brushSizePx = brushSizePx,
+                    basePaint = paint,
+                    count = speedLineCount,
+                    thickness = speedLineThickness,
+                    intensity = speedLineIntensity
+                )
             }
         }
     }
@@ -245,44 +298,37 @@ object MangaBrushEngine {
         }
     }
 
-    private fun drawParallelHatching(
-        canvas: Canvas,
-        points: List<StrokePoint>,
-        brushSizePx: Float,
-        basePaint: Paint
-    ) {
-        val hatchPaint = Paint(basePaint).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = (brushSizePx * 0.14f).coerceIn(1f, 3.5f)
-        }
-        val halfLen = (brushSizePx * 0.75f).coerceAtLeast(8f)
-        val stepSpacing = (brushSizePx * 0.32f).coerceIn(4f, 18f)
-        var acc = stepSpacing
-        for (i in 1 until points.size) {
-            val a = points[i - 1]
-            val b = points[i]
-            val segLen = hypot(b.x - a.x, b.y - a.y)
-            if (segLen < 0.5f) continue
-            val angle = atan2(b.y - a.y, b.x - a.x)
-            val hatchAngle = angle + Math.PI.toFloat() * 0.38f
-            val hx = cos(hatchAngle) * halfLen
-            val hy = sin(hatchAngle) * halfLen
-            var traveled = 0f
-            while (traveled <= segLen) {
-                val rem = stepSpacing - acc
-                if (traveled + rem <= segLen) {
-                    traveled += rem
-                    val t = traveled / segLen
-                    val cx = a.x + (b.x - a.x) * t
-                    val cy = a.y + (b.y - a.y) * t
-                    canvas.drawLine(cx - hx, cy - hy, cx + hx, cy + hy, hatchPaint)
-                    acc = 0f
-                } else {
-                    acc += segLen - traveled
-                    break
-                }
-            }
-        }
+    private fun getOrCreateScreentoneTile(
+        screentoneType: MangaScreentoneType,
+        spacingPx: Float,
+        density: Float,
+        angleDeg: Float,
+        intensity: Float,
+        inkColor: Int,
+        oneBitInk: Boolean
+    ): Bitmap {
+        val tileSize = if (screentoneType == MangaScreentoneType.HALFTONE_GRADIENT) 128 else 64
+        val key = "${screentoneType.id}:${(spacingPx * 10f).roundToInt()}:${(density * 100f).roundToInt()}:" +
+            "${angleDeg.roundToInt()}:${(intensity * 100f).roundToInt()}:$inkColor:$oneBitInk"
+        screentoneTileCache.get(key)?.takeIf { !it.isRecycled }?.let { return it }
+
+        val pixels = IntArray(tileSize * tileSize)
+        NativeRustBridge.generateScreentonePatternArgb(
+            outArgb = pixels,
+            width = tileSize,
+            height = tileSize,
+            patternKind = screentoneType.rustKind,
+            density = density,
+            angleDeg = angleDeg,
+            spacingPx = spacingPx,
+            intensity = intensity,
+            inkArgb = inkColor,
+            oneBit = oneBitInk
+        )
+        val bmp = Bitmap.createBitmap(tileSize, tileSize, Bitmap.Config.ARGB_8888)
+        bmp.setPixels(pixels, 0, tileSize, 0, 0, tileSize, tileSize)
+        screentoneTileCache.put(key, bmp)
+        return bmp
     }
 
     private fun drawWorldLockedHalftone(
@@ -293,21 +339,30 @@ object MangaBrushEngine {
         opacity: Float,
         lpi: Float,
         pageDpi: Int,
-        oneBitInk: Boolean
+        oneBitInk: Boolean,
+        screentoneType: MangaScreentoneType = MangaScreentoneType.DOTS,
+        density: Float = 0.45f,
+        angleDeg: Float = 45f,
+        intensity: Float = 0.85f
     ) {
         val spacing = halftoneCellSpacingPx(lpi, pageDpi)
-        val dotRadius = (spacing * 0.28f * opacity.coerceIn(0.25f, 1f)).coerceAtLeast(1f)
         val radius = (brushSizePx * 0.75f).coerceAtLeast(6f)
-        val minX = points.minOf { it.x } - radius
-        val maxX = points.maxOf { it.x } + radius
-        val minY = points.minOf { it.y } - radius
-        val maxY = points.maxOf { it.y } + radius
+        val tile = getOrCreateScreentoneTile(
+            screentoneType = screentoneType,
+            spacingPx = spacing,
+            density = density,
+            angleDeg = angleDeg,
+            intensity = intensity,
+            inkColor = inkColor,
+            oneBitInk = oneBitInk
+        )
 
-        val dotPaint = Paint().apply {
+        val tonePaint = Paint().apply {
             isAntiAlias = !oneBitInk
+            isFilterBitmap = !oneBitInk
             style = Paint.Style.FILL
-            color = inkColor
-            alpha = if (oneBitInk) 255 else (opacity.coerceIn(0.15f, 1f) * 255f).roundToInt()
+            shader = BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+            alpha = if (oneBitInk) 255 else (opacity.coerceIn(0.10f, 1f) * 255f).roundToInt()
         }
 
         val brushPath = Path()
@@ -326,106 +381,87 @@ object MangaBrushEngine {
             ribbon.getFillPath(spine, brushPath)
         }
 
-        canvas.save()
-        canvas.clipPath(brushPath)
+        canvas.drawPath(brushPath, tonePaint)
+    }
 
-        // Compute rotated UV bounding box directly so each screen-tone dot is visited exactly once
-        val invSqrt2 = 0.70710677f
-        val cornersX = floatArrayOf(minX, maxX, minX, maxX)
-        val cornersY = floatArrayOf(minY, minY, maxY, maxY)
-        var minU = Float.MAX_VALUE
-        var maxU = -Float.MAX_VALUE
-        var minV = Float.MAX_VALUE
-        var maxV = -Float.MAX_VALUE
-        for (c in 0..3) {
-            val u = (cornersX[c] + cornersY[c]) * invSqrt2
-            val v = (-cornersX[c] + cornersY[c]) * invSqrt2
-            if (u < minU) minU = u
-            if (u > maxU) maxU = u
-            if (v < minV) minV = v
-            if (v > maxV) maxV = v
+    private fun drawQuadsFromRustSpeedLines(canvas: Canvas, quads: FloatArray, fillPaint: Paint) {
+        val p = Path()
+        var i = 0
+        while (i + 7 < quads.size) {
+            p.reset()
+            p.moveTo(quads[i], quads[i + 1])
+            p.lineTo(quads[i + 2], quads[i + 3])
+            p.lineTo(quads[i + 4], quads[i + 5])
+            p.lineTo(quads[i + 6], quads[i + 7])
+            p.close()
+            canvas.drawPath(p, fillPaint)
+            i += 8
         }
-        val uStart = kotlin.math.floor(minU / spacing).toInt()
-        val uEnd = kotlin.math.ceil(maxU / spacing).toInt()
-        val vStart = kotlin.math.floor(minV / spacing).toInt()
-        val vEnd = kotlin.math.ceil(maxV / spacing).toInt()
-        val maxDots = 8000
-        var drawn = 0
-        for (iu in uStart..uEnd) {
-            val cu = iu * spacing
-            for (iv in vStart..vEnd) {
-                val cv = iv * spacing
-                val cx = (cu - cv) * invSqrt2
-                val cy = (cu + cv) * invSqrt2
-                if (cx in minX..maxX && cy in minY..maxY) {
-                    canvas.drawCircle(cx, cy, dotRadius, dotPaint)
-                    if (++drawn >= maxDots) break
-                }
-            }
-            if (drawn >= maxDots) break
-        }
-        canvas.restore()
     }
 
     private fun drawParallelSpeedLines(
         canvas: Canvas,
         points: List<StrokePoint>,
         brushSizePx: Float,
-        basePaint: Paint
+        basePaint: Paint,
+        count: Int = 36,
+        thickness: Float = 3.2f,
+        intensity: Float = 0.85f
     ) {
         if (points.size < 2) return
-        val linePaint = Paint(basePaint).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = (brushSizePx * 0.12f).coerceIn(1f, 3f)
-        }
-        val spread = (brushSizePx * 1.1f).coerceAtLeast(14f)
-        val angle = atan2(points.last().y - points.first().y, points.last().x - points.first().x)
-        val nx = -sin(angle)
-        val ny = cos(angle)
-        val offsets = floatArrayOf(-spread, -spread * 0.5f, 0f, spread * 0.5f, spread)
-        for ((idx, off) in offsets.withIndex()) {
-            val path = Path()
-            val inset = (idx % 2) * (points.size / 6).coerceAtLeast(0)
-            val start = inset.coerceIn(0, points.lastIndex)
-            val end = (points.lastIndex - inset).coerceIn(start, points.lastIndex)
-            path.moveTo(points[start].x + nx * off, points[start].y + ny * off)
-            for (i in (start + 1)..end) {
-                path.lineTo(points[i].x + nx * off, points[i].y + ny * off)
-            }
-            canvas.drawPath(path, linePaint)
-        }
+        val first = points.first()
+        val last = points.last()
+        val fillPaint = Paint(basePaint).apply { style = Paint.Style.FILL }
+        val seed = (first.x * 31f + first.y * 17f).roundToInt()
+        val quads = NativeRustBridge.generateSpeedOrFocusLines(
+            isRadial = false,
+            cx = (first.x + last.x) * 0.5f,
+            cy = (first.y + last.y) * 0.5f,
+            x0 = first.x,
+            y0 = first.y,
+            x1 = last.x,
+            y1 = last.y,
+            innerR = 0f,
+            outerR = 0f,
+            count = count.coerceIn(6, 120),
+            thickness = maxOf(thickness, brushSizePx * 0.12f).coerceIn(0.8f, 18f),
+            intensity = intensity,
+            seed = seed
+        )
+        drawQuadsFromRustSpeedLines(canvas, quads, fillPaint)
     }
 
     private fun drawRadialSpeedLines(
         canvas: Canvas,
         points: List<StrokePoint>,
         brushSizePx: Float,
-        basePaint: Paint
+        basePaint: Paint,
+        count: Int = 36,
+        thickness: Float = 3.2f,
+        intensity: Float = 0.85f
     ) {
         val cx = points.sumOf { it.x.toDouble() }.toFloat() / points.size
         val cy = points.sumOf { it.y.toDouble() }.toFloat() / points.size
         val fillPaint = Paint(basePaint).apply { style = Paint.Style.FILL }
         val innerBase = (brushSizePx * 0.85f).coerceAtLeast(18f)
         val outerBase = innerBase + (brushSizePx * 5.2f).coerceAtLeast(96f)
-        val rays = 24
-        val p = Path()
-        for (i in 0 until rays) {
-            val jitter = ((i * 37) % 5) * 0.08f
-            val ang = (2.0 * Math.PI * i) / rays
-            val cosA = cos(ang).toFloat()
-            val sinA = sin(ang).toFloat()
-            val nx = -sinA
-            val ny = cosA
-            val innerR = innerBase * (0.9f + jitter)
-            val outerR = outerBase * (1.0f + ((i * 19) % 4) * 0.14f)
-            val outerHalfW = (brushSizePx * (0.10f + (i % 3) * 0.04f)).coerceIn(1.2f, 4.5f)
-            p.reset()
-            p.moveTo(cx + cosA * innerR, cy + sinA * innerR)
-            p.lineTo(cx + cosA * outerR + nx * outerHalfW, cy + sinA * outerR + ny * outerHalfW)
-            p.lineTo(cx + cosA * outerR - nx * outerHalfW, cy + sinA * outerR - ny * outerHalfW)
-            p.close()
-            canvas.drawPath(p, fillPaint)
-        }
+        val seed = (cx * 19f + cy * 37f).roundToInt()
+        val quads = NativeRustBridge.generateSpeedOrFocusLines(
+            isRadial = true,
+            cx = cx,
+            cy = cy,
+            x0 = cx,
+            y0 = cy,
+            x1 = cx + outerBase,
+            y1 = cy,
+            innerR = innerBase,
+            outerR = outerBase,
+            count = count.coerceIn(8, 240),
+            thickness = maxOf(thickness, brushSizePx * 0.14f).coerceIn(0.8f, 20f),
+            intensity = intensity,
+            seed = seed
+        )
+        drawQuadsFromRustSpeedLines(canvas, quads, fillPaint)
     }
 
     fun applyOneBitMonochromeFilter(argbPixels: IntArray) {

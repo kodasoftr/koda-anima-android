@@ -168,6 +168,7 @@ import com.example.engine.MangaLayerCompositor
 import com.example.engine.MangaPreferencesStore
 import com.example.model.MangaBlendMode
 import com.example.model.MangaBrushType
+import com.example.model.MangaScreentoneType
 import com.example.model.MangaFontAsset
 import com.example.model.MangaKvmMode
 import com.example.model.MangaLayerExtras
@@ -3543,6 +3544,28 @@ class KodanimaViewModel : ViewModel() {
         }
     }
 
+    fun stepCurrentFrameHoldFrames(delta: Int) {
+        if (delta == 0) return
+        val state = _uiState.value
+        val frameIndex = state.currentFrameIndex
+        val currFrame = state.project.frames.getOrNull(frameIndex) ?: return
+        val activeCel = TimelineTrackEngine.resolveCelAtTick(
+            state.project,
+            state.activeLayerIndex,
+            state.currentTimelineTick
+        )
+        val baseHold = activeCel?.durationTicks ?: currFrame.holdFrames
+        val targetHold = (baseHold + delta).coerceIn(1, 120)
+        if (targetHold == baseHold) return
+        pushCurrentFrameToUndo()
+        if (activeCel != null) {
+            setLayerCelDuration(state.activeLayerIndex, activeCel.frameIndex, targetHold)
+        } else {
+            setFrameHoldDuration(frameIndex, targetHold)
+        }
+        updateUndoRedoAvailability()
+    }
+
     fun performBucketFill(x: Float, y: Float) {
         val initial = _uiState.value
         val useLocalInit = initial.activeTargetIsFrameLocalLayer &&
@@ -6007,6 +6030,114 @@ class KodanimaViewModel : ViewModel() {
         }
     }
 
+    fun duplicateLayer(layerIndex: Int) {
+        val firstLayers = _uiState.value.project.frames.firstOrNull()?.layers ?: return
+        if (layerIndex !in firstLayers.indices) return
+        pushCurrentFrameToUndo()
+        _uiState.update { state ->
+            val updatedFrames = state.project.frames.map { frame ->
+                if (layerIndex in frame.layers.indices) {
+                    val orig = frame.layers[layerIndex]
+                    val clonedStrokes = orig.strokes.map { s ->
+                        s.copy(
+                            id = java.util.UUID.randomUUID().toString(),
+                            points = s.points.toList()
+                        )
+                    }
+                    val cloned = orig.copy(
+                        id = java.util.UUID.randomUUID().toString(),
+                        name = "${orig.name} (Cópia)",
+                        strokes = clonedStrokes
+                    )
+                    val list = frame.layers.toMutableList()
+                    list.add((layerIndex + 1).coerceIn(0, list.size), cloned)
+                    frame.copy(layers = list)
+                } else frame
+            }
+            val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
+            multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
+            syncActiveSymbolSnapshot(
+                state.copy(
+                    project = updatedProj,
+                    activeLayerIndex = (layerIndex + 1).coerceAtMost((updatedFrames.firstOrNull()?.layers?.lastIndex ?: 0)),
+                    statusMessage = "Camada duplicada."
+                )
+            )
+        }
+        updateUndoRedoAvailability()
+    }
+
+    fun invertLayersOrder() {
+        val currLayers = _uiState.value.project.frames.firstOrNull()?.layers ?: return
+        if (currLayers.size < 2) return
+        pushCurrentFrameToUndo()
+        _uiState.update { state ->
+            val total = state.project.frames.firstOrNull()?.layers?.size ?: currLayers.size
+            val updatedFrames = state.project.frames.map { frame ->
+                frame.copy(layers = frame.layers.reversed())
+            }
+            val nextActive = (total - 1 - state.activeLayerIndex).coerceIn(0, (total - 1).coerceAtLeast(0))
+            val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
+            multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
+            syncActiveSymbolSnapshot(
+                state.copy(
+                    project = updatedProj,
+                    activeLayerIndex = nextActive,
+                    statusMessage = "Ordem das camadas invertida."
+                )
+            )
+        }
+        updateUndoRedoAvailability()
+    }
+
+    fun toggleLayerClippingMask(layerIndex: Int) {
+        val currLayer = _uiState.value.project.frames.firstOrNull()?.layers?.getOrNull(layerIndex) ?: return
+        pushCurrentFrameToUndo()
+        val nextClip = !currLayer.isClippingMask
+        _uiState.update { state ->
+            val updatedFrames = state.project.frames.map { frame ->
+                if (layerIndex in frame.layers.indices) {
+                    val updatedLayers = frame.layers.mapIndexed { idx, layer ->
+                        if (idx == layerIndex) layer.copy(isClippingMask = nextClip) else layer
+                    }
+                    frame.copy(layers = updatedLayers)
+                } else frame
+            }
+            val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
+            multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
+            state.copy(
+                project = updatedProj,
+                statusMessage = if (nextClip) "Máscara de recorte ativada em ${currLayer.name}." else "Máscara de recorte desativada."
+            )
+        }
+        updateUndoRedoAvailability()
+    }
+
+    fun setLayerGroup(layerIndex: Int, groupName: String?) {
+        val currLayers = _uiState.value.project.frames.firstOrNull()?.layers ?: return
+        if (layerIndex !in currLayers.indices) return
+        val cleanName = groupName?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanId = cleanName?.lowercase()?.replace(Regex("[^a-z0-9]+"), "_")?.trim('_')?.takeIf { it.isNotEmpty() }
+        pushCurrentFrameToUndo()
+        _uiState.update { state ->
+            val updatedFrames = state.project.frames.map { frame ->
+                if (layerIndex in frame.layers.indices) {
+                    val updatedLayers = frame.layers.mapIndexed { idx, layer ->
+                        if (idx == layerIndex) layer.copy(groupId = cleanId, groupName = cleanName) else layer
+                    }
+                    frame.copy(layers = updatedLayers)
+                } else frame
+            }
+            val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
+            multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
+            state.copy(
+                project = updatedProj,
+                statusMessage = if (cleanName != null) "Camada adicionada ao grupo '$cleanName'." else "Camada removida do grupo."
+            )
+        }
+        updateUndoRedoAvailability()
+    }
+
     fun addBucketLayer(insertBelowActive: Boolean = true) {
         pushCurrentFrameToUndo()
         _uiState.update { state ->
@@ -6273,6 +6404,46 @@ class KodanimaViewModel : ViewModel() {
             val nextActive = if (activeIdx == localIndex) localIndex - 1 else if (activeIdx == localIndex - 1) localIndex else activeIdx
             mutable to nextActive
         }
+    }
+
+    fun duplicateFrameLocalLayer(localIndex: Int) {
+        val currFrame = _uiState.value.project.frames.getOrNull(_uiState.value.currentFrameIndex) ?: return
+        if (localIndex !in currFrame.localLayers.indices) return
+        pushCurrentFrameToUndo()
+        updateCurrentFrameLocalLayers { locals, _ ->
+            if (localIndex !in locals.indices) return@updateCurrentFrameLocalLayers locals to null
+            val orig = locals[localIndex]
+            val cloned = orig.copy(
+                id = java.util.UUID.randomUUID().toString(),
+                name = "${orig.name} (Cópia)",
+                strokes = orig.strokes.map { s ->
+                    s.copy(
+                        id = java.util.UUID.randomUUID().toString(),
+                        points = s.points.toList()
+                    )
+                }
+            )
+            val mutable = locals.toMutableList()
+            val insertAt = (localIndex + 1).coerceIn(0, mutable.size)
+            mutable.add(insertAt, cloned)
+            mutable to insertAt
+        }
+        updateUndoRedoAvailability()
+    }
+
+    fun invertFrameLocalLayersOrder() {
+        val currFrame = _uiState.value.project.frames.getOrNull(_uiState.value.currentFrameIndex) ?: return
+        if (currFrame.localLayers.size < 2) return
+        pushCurrentFrameToUndo()
+        updateCurrentFrameLocalLayers { locals, activeIdx ->
+            val below = locals.filter { it.placeBelowFrame }.reversed()
+            val above = locals.filter { !it.placeBelowFrame }.reversed()
+            val reordered = below + above
+            val activeId = locals.getOrNull(activeIdx)?.id
+            val nextActive = if (activeId != null) reordered.indexOfFirst { it.id == activeId }.coerceAtLeast(0) else 0
+            reordered to nextActive
+        }
+        updateUndoRedoAvailability()
     }
 
     fun toggleFrameLocalLayerVisibility(localIndex: Int) {
@@ -9549,6 +9720,13 @@ class KodanimaViewModel : ViewModel() {
     fun updateSelectedObjectTransform(transform: (ObjectTransformKeyframe) -> ObjectTransformKeyframe) {
         val sel = _uiState.value.stageSelection
         if (sel.type == StageTargetType.CAMERA) return
+        if (sel.type == StageTargetType.OBJECT_3D) {
+            val lockedObj = _uiState.value.project.camera3D.scene3DObjects.firstOrNull { it.id == sel.id }
+            if (lockedObj?.isLocked == true) {
+                _uiState.update { it.copy(statusMessage = "Objeto '${lockedObj.name}' está travado na Hierarquia.") }
+                return
+            }
+        }
         pushCamera3DUndoSnapshot(coalesceMs = 650L)
         _uiState.update { state ->
             val tickIdx = state.currentTimelineTick.coerceAtLeast(0)
@@ -9556,7 +9734,7 @@ class KodanimaViewModel : ViewModel() {
             val nextCam = when (sel.type) {
                 StageTargetType.OBJECT_3D -> {
                     val updatedObjs = cam.scene3DObjects.map { obj ->
-                        if (obj.id != sel.id) obj
+                        if (obj.id != sel.id || obj.isLocked) obj
                         else {
                             val base = Camera3DEngine.evaluateObjectTransformAtFrame(obj.keyframes, tickIdx, cam.autoInterpolate)
                                 .copy(frameIndex = tickIdx)
@@ -9621,6 +9799,13 @@ class KodanimaViewModel : ViewModel() {
     ) {
         val sel = _uiState.value.stageSelection
         if (sel.type == StageTargetType.CAMERA) return
+        if (sel.type == StageTargetType.OBJECT_3D) {
+            val targetObj = _uiState.value.project.camera3D.scene3DObjects.firstOrNull { it.id == sel.id }
+            if (targetObj?.isLocked == true) {
+                _uiState.update { it.copy(statusMessage = "Objeto '${targetObj.name}' travado — desbloqueie para mover.") }
+                return
+            }
+        }
         val useLocalAxis = _uiState.value.project.camera3D.transformSpace == TransformSpaceMode.LOCAL
         updateSelectedObjectTransform { cur ->
             val nextS = if (kotlin.math.abs(scaleFactor - 1f) > 0.0005f) {
@@ -9646,6 +9831,45 @@ class KodanimaViewModel : ViewModel() {
                 scaleY = (cur.scaleY * sRatio).coerceIn(0.1f, 12f),
                 scaleZ = (cur.scaleZ * sRatio).coerceIn(0.1f, 12f)
             )
+        }
+        // Propagate translation to unlocked descendant objects parented to sel.id
+        if (sel.type == StageTargetType.OBJECT_3D && (dx != 0f || dy != 0f || dz != 0f)) {
+            _uiState.update { state ->
+                val cam = state.project.camera3D
+                val allObjs = cam.scene3DObjects
+                val descendantIds = mutableSetOf<String>()
+                var frontier = setOf(sel.id)
+                var guard = 0
+                while (frontier.isNotEmpty() && guard < 12) {
+                    guard++
+                    val children = allObjs.filter { it.parentId in frontier && it.id !in descendantIds && it.id != sel.id }.map { it.id }
+                    if (children.isEmpty()) break
+                    descendantIds.addAll(children)
+                    frontier = children.toSet()
+                }
+                if (descendantIds.isEmpty()) return@update state
+                val tickIdx = state.currentTimelineTick.coerceAtLeast(0)
+                val updatedObjs = allObjs.map { obj ->
+                    if (obj.id !in descendantIds || obj.isLocked) obj
+                    else {
+                        val base = Camera3DEngine.evaluateObjectTransformAtFrame(obj.keyframes, tickIdx, cam.autoInterpolate)
+                            .copy(frameIndex = tickIdx)
+                        val moved = base.copy(
+                            x = (base.x + dx).coerceIn(-2400f, 2400f),
+                            y = (base.y + dy).coerceIn(-2400f, 2400f),
+                            z = (base.z + dz).coerceIn(-2400f, 2400f)
+                        )
+                        val kfs = (obj.keyframes.filterNot { it.frameIndex == tickIdx } + moved).sortedBy { it.frameIndex }
+                        obj.copy(keyframes = kfs)
+                    }
+                }
+                state.copy(
+                    project = state.project.copy(
+                        camera3D = cam.copy(scene3DObjects = updatedObjs),
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+            }
         }
     }
 
@@ -9948,9 +10172,127 @@ class KodanimaViewModel : ViewModel() {
             it.copy(
                 stageCameraPreset = preset,
                 stageCameraPresetNonce = it.stageCameraPresetNonce + 1,
-                statusMessage = "Câmera 3D: ${preset.labelPt}"
+                statusMessage = if (preset == StageCameraPreset.SCENE_CAMERA) {
+                    "Câmera 3D: Alinhada à Câmera da Cena"
+                } else {
+                    "Câmera 3D: ${preset.labelPt}"
+                }
             )
         }
+    }
+
+    fun toggleSceneObjectLock(objectId: String) {
+        pushCamera3DUndoSnapshot(coalesceMs = 0L)
+        _uiState.update { state ->
+            val cam = state.project.camera3D
+            var lockedNow = false
+            var objName = "Objeto 3D"
+            val objs = cam.scene3DObjects.map { obj ->
+                if (obj.id != objectId) obj
+                else {
+                    lockedNow = !obj.isLocked
+                    objName = obj.name
+                    obj.copy(isLocked = lockedNow)
+                }
+            }
+            state.copy(
+                project = state.project.copy(
+                    camera3D = cam.copy(scene3DObjects = objs),
+                    updatedAt = System.currentTimeMillis()
+                ),
+                statusMessage = if (lockedNow) "Objeto '$objName' travado." else "Objeto '$objName' destravado."
+            )
+        }
+        scheduleCamera3DSyncIfCoop()
+    }
+
+    fun setSceneObjectParent(objectId: String, parentId: String?) {
+        val cleanParent = parentId?.takeIf { it.isNotBlank() && it != objectId }
+        pushCamera3DUndoSnapshot(coalesceMs = 0L)
+        _uiState.update { state ->
+            val cam = state.project.camera3D
+            val objs = cam.scene3DObjects
+            // Prevent circular parenting cycles
+            if (cleanParent != null) {
+                var walker: String? = cleanParent
+                var depth = 0
+                while (walker != null && depth < 16) {
+                    if (walker == objectId) {
+                        return@update state.copy(statusMessage = "Hierarquia circular ignorada.")
+                    }
+                    walker = objs.firstOrNull { it.id == walker }?.parentId
+                    depth++
+                }
+            }
+            val nextObjs = objs.map { obj ->
+                if (obj.id == objectId) obj.copy(parentId = cleanParent) else obj
+            }
+            val parentName = nextObjs.firstOrNull { it.id == cleanParent }?.name
+            state.copy(
+                project = state.project.copy(
+                    camera3D = cam.copy(scene3DObjects = nextObjs),
+                    updatedAt = System.currentTimeMillis()
+                ),
+                statusMessage = if (parentName != null) "Parenteado a '$parentName'" else "Parenting removido."
+            )
+        }
+        scheduleCamera3DSyncIfCoop()
+    }
+
+    fun toggleStageOrbitInertia() {
+        _uiState.update { state ->
+            val cam = state.project.camera3D
+            val next = !cam.orbitInertiaEnabled
+            state.copy(
+                project = state.project.copy(
+                    camera3D = cam.copy(orbitInertiaEnabled = next),
+                    updatedAt = System.currentTimeMillis()
+                ),
+                statusMessage = if (next) "Inércia orbital ativada" else "Inércia orbital desativada"
+            )
+        }
+    }
+
+    fun updateStageLighting(
+        ambientIntensity: Float? = null,
+        directionalIntensity: Float? = null,
+        azimuthDeg: Float? = null,
+        elevationDeg: Float? = null
+    ) {
+        _uiState.update { state ->
+            val cam = state.project.camera3D
+            val nextCam = cam.copy(
+                ambientLightIntensity = (ambientIntensity ?: cam.ambientLightIntensity).coerceIn(0f, 1.5f),
+                directionalLightIntensity = (directionalIntensity ?: cam.directionalLightIntensity).coerceIn(0f, 3.0f),
+                directionalLightAzimuthDeg = azimuthDeg ?: cam.directionalLightAzimuthDeg,
+                directionalLightElevationDeg = (elevationDeg ?: cam.directionalLightElevationDeg).coerceIn(-89f, 89f)
+            )
+            state.copy(
+                project = state.project.copy(
+                    camera3D = nextCam,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    fun updateActiveCameraFov(fovDeg: Float) {
+        val clamped = fovDeg.coerceIn(18f, 120f)
+        pushCamera3DUndoSnapshot(coalesceMs = 450L)
+        _uiState.update { state ->
+            val tickIdx = state.currentTimelineTick.coerceAtLeast(0)
+            val cam = state.project.camera3D
+            val base = Camera3DEngine.evaluateCameraAtFrame(cam, tickIdx)
+                .copy(frameIndex = tickIdx, fovDegrees = clamped)
+            val nextKfs = (cam.keyframes.filterNot { it.frameIndex == tickIdx } + base).sortedBy { it.frameIndex }
+            state.copy(
+                project = state.project.copy(
+                    camera3D = cam.copy(isEnabled = true, keyframes = nextKfs),
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+        scheduleCamera3DSyncIfCoop()
     }
 
     fun setStudio3DTransformGizmoMode(mode: Int) {
@@ -11672,6 +12014,7 @@ class KodanimaViewModel : ViewModel() {
         Studio3DPaintEngine.trimMemory(level)
         Mesh3DImporter.trimMemory(level)
         NativeGL3DEngine.trimMemory(level)
+        Camera3DEngine.trimMemory(level)
         _uiState.update {
             it.copy(
                 nativeRustExportState = NativeModuleManager.rustExportState.value,
@@ -11986,6 +12329,48 @@ class KodanimaViewModel : ViewModel() {
         }
     }
 
+    fun setMangaScreentoneType(type: MangaScreentoneType) {
+        updateMangaWithHistory(recordUndo = false) { project ->
+            project.copy(screentoneType = type)
+        }
+    }
+
+    fun setMangaScreentoneDensity(density: Float) {
+        updateMangaWithHistory(recordUndo = false) { project ->
+            project.copy(screentoneDensity = density.coerceIn(0.05f, 0.95f))
+        }
+    }
+
+    fun setMangaScreentoneAngle(angleDeg: Float) {
+        updateMangaWithHistory(recordUndo = false) { project ->
+            project.copy(screentoneAngleDeg = angleDeg.coerceIn(0f, 180f))
+        }
+    }
+
+    fun setMangaScreentoneIntensity(intensity: Float) {
+        updateMangaWithHistory(recordUndo = false) { project ->
+            project.copy(screentoneIntensity = intensity.coerceIn(0.05f, 1f))
+        }
+    }
+
+    fun setMangaSpeedLineCount(count: Int) {
+        updateMangaWithHistory(recordUndo = false) { project ->
+            project.copy(speedLineCount = count.coerceIn(8, 180))
+        }
+    }
+
+    fun setMangaSpeedLineThickness(thicknessPx: Float) {
+        updateMangaWithHistory(recordUndo = false) { project ->
+            project.copy(speedLineThicknessPx = thicknessPx.coerceIn(0.8f, 16f))
+        }
+    }
+
+    fun setMangaSpeedLineIntensity(intensity: Float) {
+        updateMangaWithHistory(recordUndo = false) { project ->
+            project.copy(speedLineIntensity = intensity.coerceIn(0.1f, 1f))
+        }
+    }
+
     fun setMangaGuidesVisible(visible: Boolean) {
         updateMangaWithHistory(recordUndo = false) { project ->
             project.copy(guides = project.guides.copy(showGuides = visible))
@@ -12143,6 +12528,33 @@ class KodanimaViewModel : ViewModel() {
             updateActiveMangaPage { p, _ -> p.copy(panels = nextPanels) }
             broadcastPanelsKhqDelta(page.id, nextPanels)
         }
+    }
+
+    fun quickSplitActiveMangaPanel(preset: String, gutterPx: Float = 24f): Boolean {
+        val state = _uiState.value
+        val page = state.activeMangaProject?.activePage ?: return false
+        val target = state.mangaSelectedPanelId?.let { id ->
+            page.panels.firstOrNull { it.id == id && !it.isLocked }
+        } ?: page.panels.firstOrNull { !it.isLocked } ?: return false
+        val split = MangaPanelEngine.quickSplitPanel(target, preset, gutterPx) ?: return false
+        val nextPanels = ArrayList<VectorPanelFrame>(page.panels.size + 1)
+        for (p in page.panels) {
+            if (p.id == target.id) {
+                nextPanels.add(split.first)
+                nextPanels.add(split.second)
+            } else {
+                nextPanels.add(p)
+            }
+        }
+        updateActiveMangaPage { p, _ -> p.copy(panels = nextPanels) }
+        _uiState.update { st ->
+            st.copy(
+                mangaSelectedPanelId = split.first.id,
+                mangaActiveMaskedPanelId = if (st.mangaActiveMaskedPanelId == target.id) null else st.mangaActiveMaskedPanelId
+            )
+        }
+        broadcastPanelsKhqDelta(page.id, nextPanels)
+        return true
     }
 
     fun enterMangaPanelMaskMode(panelId: String) {
