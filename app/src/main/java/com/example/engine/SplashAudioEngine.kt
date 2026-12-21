@@ -198,8 +198,8 @@ object SplashAudioEngine {
                 }
                 if (audioManager != null) {
                     runCatching {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) {
-                            audioManager?.abandonAudioFocusRequest(focusRequest!!)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            focusRequest?.let { req -> audioManager?.abandonAudioFocusRequest(req) }
                         } else {
                             @Suppress("DEPRECATION")
                             audioManager?.abandonAudioFocus(null)
@@ -476,8 +476,20 @@ object SplashAudioEngine {
         startSampleIndex: Int = 0
     ): ShortArray {
         val count = sampleCount.coerceAtLeast(1)
-        val sr = sampleRate.coerceAtLeast(8000)
         val out = ShortArray(count)
+        fillPs2AboutAmbientSamples(out, count, sampleRate, startSampleIndex)
+        return out
+    }
+
+    /** Zero-allocation chunk filler for the PS2 ambient audio loop. */
+    fun fillPs2AboutAmbientSamples(
+        out: ShortArray,
+        sampleCount: Int,
+        sampleRate: Int = 22050,
+        startSampleIndex: Int = 0
+    ) {
+        val count = sampleCount.coerceIn(1, out.size)
+        val sr = sampleRate.coerceAtLeast(8000)
         val loopPeriodSec = 12.0
         val chordRoots = doubleArrayOf(110.0, 87.31, 98.0, 82.41) // Am9 -> Fmaj7 -> G6 -> Em7
         val chordSparkles = doubleArrayOf(
@@ -525,12 +537,15 @@ object SplashAudioEngine {
             val shaped = tanh(sum * globalFade * 1.45).coerceIn(-0.96, 0.96) * 0.78
             out[i] = (shaped * Short.MAX_VALUE).toInt().toShort()
         }
-        return out
     }
 
     fun playPs2AboutAmbientLoop(context: Context? = null) {
         val mySession = aboutLoopCounter.incrementAndGet()
+        val oldAbout = aboutTrack
         aboutTrack = null
+        if (oldAbout != null) {
+            runCatching { oldAbout.pause() }
+        }
 
         val t = Thread({
             var track: AudioTrack? = null
@@ -601,7 +616,9 @@ object SplashAudioEngine {
 
                 var sampleCursor = 0
                 val loopWrapSamples = sr * 12 // exact 12-second harmonic wrap
-                var pending = generatePs2AboutAmbientSamples(
+                val pending = ShortArray(chunkLen)
+                fillPs2AboutAmbientSamples(
+                    out = pending,
                     sampleCount = chunkLen,
                     sampleRate = sr,
                     startSampleIndex = sampleCursor
@@ -616,7 +633,8 @@ object SplashAudioEngine {
 
                 while (aboutLoopCounter.get() == mySession) {
                     if (pendingPos >= pending.size) {
-                        pending = generatePs2AboutAmbientSamples(
+                        fillPs2AboutAmbientSamples(
+                            out = pending,
                             sampleCount = chunkLen,
                             sampleRate = sr,
                             startSampleIndex = sampleCursor
@@ -649,8 +667,8 @@ object SplashAudioEngine {
                 }
                 if (audioManager != null) {
                     runCatching {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) {
-                            audioManager?.abandonAudioFocusRequest(focusRequest!!)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            focusRequest?.let { req -> audioManager?.abandonAudioFocusRequest(req) }
                         } else {
                             @Suppress("DEPRECATION")
                             audioManager?.abandonAudioFocus(null)

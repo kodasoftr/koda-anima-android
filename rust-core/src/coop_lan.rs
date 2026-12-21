@@ -265,6 +265,20 @@ impl CoopReconnectTracker {
     }
 
     pub fn push_jitter_sample(&mut self, peer_id: &str, seq_id: u32, stroke_id: &str, points_xyp: &[f32], flush: bool) -> Option<Vec<f32>> {
+        const MAX_TRACKED_PEERS: usize = 64;
+        if !self.peer_jitters.contains_key(peer_id) && self.peer_jitters.len() >= MAX_TRACKED_PEERS {
+            self.peer_jitters.retain(|_, buf| !buf.queue.is_empty());
+            if self.peer_jitters.len() >= MAX_TRACKED_PEERS {
+                if let Some(evict_key) = self
+                    .peer_jitters
+                    .iter()
+                    .min_by_key(|(_, buf)| buf.last_emitted_seq)
+                    .map(|(k, _)| k.clone())
+                {
+                    self.peer_jitters.remove(&evict_key);
+                }
+            }
+        }
         let jb = self
             .peer_jitters
             .entry(peer_id.to_string())

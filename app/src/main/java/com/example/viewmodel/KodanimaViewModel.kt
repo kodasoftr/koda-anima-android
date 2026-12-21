@@ -476,6 +476,7 @@ class KodanimaViewModel : ViewModel() {
     private val mangaPageManager = MangaPageManager(maxCachedPages = 3)
     private val mangaUndoStack = ArrayList<MangaProject>()
     private val mangaRedoStack = ArrayList<MangaProject>()
+    private var mangaClipboardStrokes: List<DrawingStroke> = emptyList()
 
     private data class MangaFontTransferBuffer(
         val sha256: String,
@@ -1357,6 +1358,10 @@ class KodanimaViewModel : ViewModel() {
 
     fun setUiMode(mode: AppUiMode) {
         updatePreferences { it.copy(uiMode = mode) }
+    }
+
+    fun setWorkspaceUiTheme(workspaceTheme: com.example.model.WorkspaceUiTheme) {
+        updatePreferences { it.copy(workspaceUiTheme = workspaceTheme) }
     }
 
     fun setTheme(theme: com.example.model.KodanimaTheme) {
@@ -2693,6 +2698,33 @@ class KodanimaViewModel : ViewModel() {
         gridN: Int,
         pts: List<StrokePoint>
     ): EditorUiState {
+        // Manga Studio support for live Texture Mesh Warp
+        val mangaProj = state.activeMangaProject
+        if (state.currentScreen == AppScreen.MANGA_EDITOR && mangaProj != null) {
+            val pageIdx = mangaProj.activePageIndex.coerceIn(0, (mangaProj.pages.size - 1).coerceAtLeast(0))
+            val page = mangaProj.pages.getOrNull(pageIdx) ?: return state
+            val texIdx = page.layers.indexOfLast { l ->
+                l.strokes.any { it.tool == ToolType.BUCKET && it.bucketFillModeName == BucketFillMode.TEXTURE.name }
+            }
+            if (texIdx < 0) return state
+            val layer = page.layers[texIdx]
+            val sIdx = layer.strokes.indexOfLast {
+                it.tool == ToolType.BUCKET && it.bucketFillModeName == BucketFillMode.TEXTURE.name
+            }
+            if (sIdx < 0) return state
+            val updatedStrokes = layer.strokes.toMutableList()
+            updatedStrokes[sIdx] = updatedStrokes[sIdx].copy(
+                bucketMeshGridDensity = gridN,
+                bucketMeshControlPoints = pts
+            )
+            val updatedLayers = page.layers.toMutableList()
+            updatedLayers[texIdx] = layer.copy(strokes = updatedStrokes)
+            val updatedPages = mangaProj.pages.toMutableList()
+            updatedPages[pageIdx] = page.copy(layers = updatedLayers)
+            return state.copy(
+                activeMangaProject = mangaProj.copy(pages = updatedPages, updatedAt = System.currentTimeMillis())
+            )
+        }
         val fIdx = resolveActiveTargetFrameIndex(state)
         val frame = state.project.frames.getOrNull(fIdx) ?: return state
         val texIdx = frame.layers.indexOfLast { l ->
@@ -2710,7 +2742,7 @@ class KodanimaViewModel : ViewModel() {
             bucketMeshControlPoints = pts
         )
         val updatedLayers = frame.layers.toMutableList()
-        updatedLayers[texIdx] = layer.copy(strokes = updatedLayers.let { updatedStrokes })
+        updatedLayers[texIdx] = layer.copy(strokes = updatedStrokes)
         val updatedFrames = state.project.frames.toMutableList()
         updatedFrames[fIdx] = frame.copy(layers = updatedLayers)
         return state.copy(project = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis()))
@@ -4932,6 +4964,93 @@ class KodanimaViewModel : ViewModel() {
         val validLayerIndex = (if (useLocal) stateBefore.activeLocalLayerIndex else stateBefore.activeLayerIndex)
             .coerceIn(0, targetList.lastIndex)
         addStrokeToSpecificLayer(stroke, frameIndex, validLayerIndex, useLocal)
+    }
+
+    fun getActiveLayerStrokesForPro(): List<DrawingStroke> {
+        val state = _uiState.value
+        val frameIdx = resolveActiveTargetFrameIndex(state)
+        val frame = state.project.frames.getOrNull(frameIdx) ?: return emptyList()
+        val useLocal = isUsingLocalLayer(state, frame)
+        val list = if (useLocal) frame.localLayers else frame.layers
+        if (list.isEmpty()) return emptyList()
+        val validIdx = (if (useLocal) state.activeLocalLayerIndex else state.activeLayerIndex)
+            .coerceIn(0, list.lastIndex)
+        return list[validIdx].strokes
+    }
+
+    fun replaceActiveLayerStrokesForPro(newStrokes: List<DrawingStroke>) {
+        val stateBefore = _uiState.value
+        val frameIndex = resolveActiveTargetFrameIndex(stateBefore)
+        val currFrame = stateBefore.project.frames.getOrNull(frameIndex) ?: return
+        val useLocal = isUsingLocalLayer(stateBefore, currFrame)
+        val targetList = if (useLocal) currFrame.localLayers else currFrame.layers
+        if (targetList.isEmpty()) return
+        val validLayerIndex = (if (useLocal) stateBefore.activeLocalLayerIndex else stateBefore.activeLayerIndex)
+            .coerceIn(0, targetList.lastIndex)
+        val targetLayer = targetList[validLayerIndex]
+        if (targetLayer.isLocked) return
+
+        val oldStrokes = targetLayer.strokes
+        val stampedNew = newStrokes.map { SelectionGeometryHelper.withRecomputedBounds(it) }
+        val myId = stateBefore.userAccount.id
+        pushUndoOp(
+            CanvasOp.ReplaceStrokes(
+                authorId = myId,
+                frameId = currFrame.id,
+                layerIndex = validLayerIndex,
+                oldStrokes = oldStrokes,
+                newStrokes = stampedNew,
+                isLocalLayer = useLocal
+            )
+        )
+
+        _uiState.update { state ->
+            val f = state.project.frames.getOrNull(frameIndex) ?: return@update state
+            val updatedFrame = if (useLocal && f.localLayers.isNotEmpty()) {
+                val safeIdx = validLayerIndex.coerceIn(0, f.localLayers.lastIndex)
+                val updatedLayers = f.localLayers.toMutableList()
+                updatedLayers[safeIdx] = f.localLayers[safeIdx].copy(strokes = stampedNew)
+                f.copy(localLayers = updatedLayers)
+            } else {
+                val safeIdx = validLayerIndex.coerceIn(0, f.layers.lastIndex)
+                val updatedLayers = f.layers.toMutableList()
+                updatedLayers[safeIdx] = f.layers[safeIdx].copy(strokes = stampedNew)
+                f.copy(layers = updatedLayers)
+            }
+            val updatedFrames = state.project.frames.toMutableList()
+            updatedFrames[frameIndex] = updatedFrame
+            val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
+            multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
+            syncActiveSymbolSnapshot(state.copy(project = updatedProj))
+        }
+        updateUndoRedoAvailability()
+    }
+
+    fun addMultipleStrokesToCurrentLayer(strokes: List<DrawingStroke>) {
+        if (strokes.isEmpty()) return
+        strokes.forEach { addStrokeToCurrentLayer(it) }
+    }
+
+    fun renderFrameForProExport(frameIndex: Int, maxDim: Int = 1024): Bitmap? {
+        val state = _uiState.value
+        val proj = canonicalProject(state)
+        val frame = proj.frames.getOrNull(frameIndex) ?: return null
+        val baseW = proj.resolution.width.coerceAtLeast(16)
+        val baseH = proj.resolution.height.coerceAtLeast(16)
+        val scale = minOf(1f, maxDim.toFloat() / maxOf(baseW, baseH).toFloat())
+        val outW = (baseW * scale).toInt().coerceAtLeast(16)
+        val outH = (baseH * scale).toInt().coerceAtLeast(16)
+        return runCatching {
+            renderExportFrameBitmap(
+                proj = proj,
+                frame = frame,
+                frameIndex = frameIndex,
+                outW = outW,
+                outH = outH,
+                cropToCamera = state.exportCameraCropOnly,
+                tickFloat = frameIndex.toFloat()
+            )
+        }.getOrNull()
     }
 
     private fun addStrokeToSpecificLayer(
@@ -7200,7 +7319,7 @@ class KodanimaViewModel : ViewModel() {
 
     fun updateTransform(zoomChange: Float, panChangeX: Float, panChangeY: Float, rotationChange: Float = 0f) {
         _uiState.update {
-            val newZoom = (it.zoom * zoomChange).coerceIn(0.15f, 48.0f)
+            val newZoom = (it.zoom * zoomChange).coerceIn(0.05f, 50.0f)
             it.copy(
                 zoom = newZoom,
                 panX = it.panX + panChangeX,
@@ -12388,12 +12507,23 @@ class KodanimaViewModel : ViewModel() {
         }
     }
 
-    fun commitMangaStroke(stroke: DrawingStroke) {
-        val activePageId = _uiState.value.activeMangaProject?.activePage?.id ?: return
+    fun commitMangaStroke(stroke: DrawingStroke, targetLayerIndexOverride: Int? = null) {
+        val currentPage = _uiState.value.activeMangaProject?.activePage ?: return
+        val activePageId = currentPage.id
         val maskedPanelId = _uiState.value.mangaActiveMaskedPanelId
-        var committedLayerIdx = _uiState.value.activeMangaProject?.activePage?.activeLayerIndex ?: 0
+        val sortedPanels = MangaLayerCompositor.orderedPanels(currentPage.panels)
+        val enclosingPanel = maskedPanelId?.let { pid -> sortedPanels.firstOrNull { it.id == pid } }
+            ?: stroke.points.firstOrNull()?.let { pt ->
+                sortedPanels.lastOrNull { it.clipStrokesInside && it.containsPoint(pt.x, pt.y) }
+            }
+        if (enclosingPanel?.isLocked == true) {
+            _uiState.update { it.copy(statusMessage = "Quadro \"${enclosingPanel.name}\" está travado!") }
+            return
+        }
+        var committedLayerIdx = targetLayerIndexOverride ?: currentPage.activeLayerIndex
+        var didCommit = false
         updateActiveMangaPage { page, _ ->
-            var idx = page.activeLayerIndex.coerceIn(0, (page.layers.size - 1).coerceAtLeast(0))
+            var idx = (targetLayerIndexOverride ?: page.activeLayerIndex).coerceIn(0, (page.layers.size - 1).coerceAtLeast(0))
             val layers = page.layers.toMutableList()
             val currentTarget = layers.getOrNull(idx)
             if (currentTarget == null || page.extrasFor(currentTarget.id).isFolder) {
@@ -12402,12 +12532,15 @@ class KodanimaViewModel : ViewModel() {
             val target = layers.getOrNull(idx) ?: return@updateActiveMangaPage page
             if (target.isLocked) return@updateActiveMangaPage page
             committedLayerIdx = idx
+            didCommit = true
             layers[idx] = target.copy(strokes = target.strokes + stroke)
             val nextExtras = if (maskedPanelId != null && page.extrasFor(target.id).ownerPanelId == null) {
                 page.layerExtras + (target.id to page.extrasFor(target.id).copy(ownerPanelId = maskedPanelId))
             } else page.layerExtras
-            page.copy(layers = layers, activeLayerIndex = idx, layerExtras = nextExtras)
+            val nextActive = if (targetLayerIndexOverride != null) page.activeLayerIndex else idx
+            page.copy(layers = layers, activeLayerIndex = nextActive, layerExtras = nextExtras)
         }
+        if (!didCommit) return
         if (_uiState.value.connectionStatus == com.example.model.ConnectionStatus.CONNECTED) {
             val payload = org.json.JSONObject().apply {
                 put("layerIndex", committedLayerIdx)
@@ -12448,10 +12581,14 @@ class KodanimaViewModel : ViewModel() {
 
     fun addFreeformMangaPanel(panel: VectorPanelFrame) {
         val pageId = _uiState.value.activeMangaProject?.activePage?.id ?: return
+        var addedId = panel.id
         updateActiveMangaPage { page, _ ->
-            page.copy(panels = page.panels + panel)
+            val nextZ = (page.panels.maxOfOrNull { it.zIndex } ?: -1) + 1
+            val withZ = panel.copy(zIndex = nextZ)
+            addedId = withZ.id
+            page.copy(panels = page.panels + withZ)
         }
-        _uiState.update { it.copy(mangaSelectedPanelId = panel.id) }
+        _uiState.update { it.copy(mangaSelectedPanelId = addedId) }
         val updatedPanels = _uiState.value.activeMangaProject?.activePage?.panels ?: return
         broadcastPanelsKhqDelta(pageId, updatedPanels)
     }
@@ -12473,6 +12610,64 @@ class KodanimaViewModel : ViewModel() {
         broadcastPanelsKhqDelta(pageId, updatedPanels)
     }
 
+    fun applyBorderStyleToAllMangaPanels(borderWidth: Float, borderColor: Long? = null) {
+        val pageId = _uiState.value.activeMangaProject?.activePage?.id ?: return
+        val safeW = borderWidth.coerceIn(1f, 32f)
+        updateActiveMangaPage(recordUndo = true) { page, _ ->
+            page.copy(
+                panels = page.panels.map { p ->
+                    if (p.isLocked) p else p.copy(
+                        borderWidth = safeW,
+                        borderColor = borderColor ?: p.borderColor
+                    )
+                }
+            )
+        }
+        val updatedPanels = _uiState.value.activeMangaProject?.activePage?.panels ?: return
+        broadcastPanelsKhqDelta(pageId, updatedPanels)
+        _uiState.update { it.copy(statusMessage = "Espessura ${safeW.toInt()}px aplicada aos quadros destravados!") }
+    }
+
+    fun toggleMangaPanelOpaqueBackground(panelId: String) {
+        val page = _uiState.value.activeMangaProject?.activePage ?: return
+        val target = page.panels.firstOrNull { it.id == panelId } ?: return
+        if (target.isLocked) {
+            _uiState.update { it.copy(statusMessage = "Quadro \"${target.name}\" está travado!") }
+            return
+        }
+        updateMangaPanel(target.copy(opaqueBackground = !target.opaqueBackground), recordUndo = true)
+    }
+
+    private fun reorderMangaPanelZ(panelId: String, mode: String) {
+        val page = _uiState.value.activeMangaProject?.activePage ?: return
+        val target = page.panels.firstOrNull { it.id == panelId } ?: return
+        if (target.isLocked) {
+            _uiState.update { it.copy(statusMessage = "Quadro \"${target.name}\" está travado!") }
+            return
+        }
+        val sorted = MangaLayerCompositor.orderedPanels(page.panels).toMutableList()
+        val idx = sorted.indexOfFirst { it.id == panelId }
+        if (idx < 0 || sorted.size <= 1) return
+        val dst = when (mode) {
+            "FRONT" -> sorted.lastIndex
+            "FORWARD" -> (idx + 1).coerceAtMost(sorted.lastIndex)
+            "BACKWARD" -> (idx - 1).coerceAtLeast(0)
+            "BACK" -> 0
+            else -> idx
+        }
+        if (dst == idx) return
+        val item = sorted.removeAt(idx)
+        sorted.add(dst, item)
+        val normalized = sorted.mapIndexed { i, p -> p.copy(zIndex = i) }
+        updateActiveMangaPage(recordUndo = true) { p, _ -> p.copy(panels = normalized) }
+        broadcastPanelsKhqDelta(page.id, normalized)
+    }
+
+    fun bringMangaPanelToFront(panelId: String) = reorderMangaPanelZ(panelId, "FRONT")
+    fun bringMangaPanelForward(panelId: String) = reorderMangaPanelZ(panelId, "FORWARD")
+    fun sendMangaPanelBackward(panelId: String) = reorderMangaPanelZ(panelId, "BACKWARD")
+    fun sendMangaPanelToBack(panelId: String) = reorderMangaPanelZ(panelId, "BACK")
+
     fun toggleMangaPanelLock(panelId: String) {
         val pageId = _uiState.value.activeMangaProject?.activePage?.id ?: return
         updateActiveMangaPage(recordUndo = false) { page, _ ->
@@ -12482,22 +12677,102 @@ class KodanimaViewModel : ViewModel() {
         broadcastPanelsKhqDelta(pageId, updatedPanels)
     }
 
-    fun deleteMangaPanel(panelId: String) {
+    /**
+     * Clears interior & owned strokes, balloons, and loose texts of [panelId]
+     * while preserving the VectorPanelFrame border intact. Blocked if locked.
+     */
+    fun clearMangaPanelContent(panelId: String) {
         val page = _uiState.value.activeMangaProject?.activePage ?: return
         val target = page.panels.firstOrNull { it.id == panelId } ?: return
-        if (target.isLocked) return
-        updateActiveMangaPage { p, _ ->
-            p.copy(panels = p.panels.filterNot { it.id == panelId })
+        if (target.isLocked) {
+            _uiState.update { it.copy(statusMessage = "Quadro \"${target.name}\" está travado!") }
+            return
+        }
+        val sortedPanels = MangaLayerCompositor.orderedPanels(page.panels)
+        updateActiveMangaPage(recordUndo = true) { p, _ ->
+            val nextLayers = p.layers.map { layer ->
+                if (layer.isLocked) layer else {
+                    val extras = p.extrasFor(layer.id)
+                    if (extras.ownerPanelId == panelId) {
+                        layer.copy(strokes = emptyList())
+                    } else {
+                        layer.copy(strokes = layer.strokes.filterNot { st ->
+                            MangaLayerCompositor.resolveStrokePanelId(st, extras, sortedPanels) == panelId
+                        })
+                    }
+                }
+            }
+            val nextBalloons = p.balloons.filterNot { b ->
+                !b.isLocked && target.containsPoint(b.centerX, b.centerY)
+            }
+            val nextLoose = p.looseTexts.filterNot { lt ->
+                !lt.isLocked && target.containsPoint(lt.x, lt.y)
+            }
+            p.copy(layers = nextLayers, balloons = nextBalloons, looseTexts = nextLoose)
+        }
+        _uiState.update { it.copy(statusMessage = "Conteúdo do ${target.name} limpo!") }
+        val updatedPage = _uiState.value.activeMangaProject?.activePage ?: return
+        broadcastPanelsKhqDelta(updatedPage.id, updatedPage.panels)
+        broadcastLayerExtrasKhqDelta(updatedPage)
+    }
+
+    /**
+     * Deletes the Koma frame [panelId] AND all exclusive owned layers and interior strokes,
+     * balloons, and loose texts. Blocked if locked. Fully undoable.
+     */
+    fun deleteMangaPanelFull(panelId: String) {
+        val page = _uiState.value.activeMangaProject?.activePage ?: return
+        val target = page.panels.firstOrNull { it.id == panelId } ?: return
+        if (target.isLocked) {
+            _uiState.update { it.copy(statusMessage = "Quadro \"${target.name}\" está travado!") }
+            return
+        }
+        val sortedPanels = MangaLayerCompositor.orderedPanels(page.panels)
+        updateActiveMangaPage(recordUndo = true) { p, _ ->
+            val keptLayers = ArrayList<Layer>(p.layers.size)
+            val removedLayerIds = HashSet<String>()
+            for (layer in p.layers) {
+                val extras = p.extrasFor(layer.id)
+                if (extras.ownerPanelId == panelId && !extras.isFolder && p.layers.size - removedLayerIds.size > 1) {
+                    removedLayerIds.add(layer.id)
+                } else {
+                    val cleanedStrokes = if (layer.isLocked) layer.strokes else {
+                        layer.strokes.filterNot { st ->
+                            MangaLayerCompositor.resolveStrokePanelId(st, extras, sortedPanels) == panelId
+                        }
+                    }
+                    keptLayers.add(layer.copy(strokes = cleanedStrokes))
+                }
+            }
+            val safeLayers = if (keptLayers.isEmpty()) listOf(Layer(name = "Arte-Final")) else keptLayers
+            val cleanedExtras = p.layerExtras.filterKeys { it !in removedLayerIds }
+                .mapValues { (_, ex) -> if (ex.ownerPanelId == panelId) ex.copy(ownerPanelId = null) else ex }
+            val nextPanels = MangaLayerCompositor.orderedPanels(p.panels.filterNot { it.id == panelId })
+                .mapIndexed { idx, frame -> frame.copy(zIndex = idx) }
+            val nextBalloons = p.balloons.filterNot { b -> !b.isLocked && target.containsPoint(b.centerX, b.centerY) }
+            val nextLoose = p.looseTexts.filterNot { lt -> !lt.isLocked && target.containsPoint(lt.x, lt.y) }
+            p.copy(
+                panels = nextPanels,
+                layers = safeLayers,
+                activeLayerIndex = p.activeLayerIndex.coerceIn(0, safeLayers.lastIndex),
+                layerExtras = cleanedExtras,
+                balloons = nextBalloons,
+                looseTexts = nextLoose
+            )
         }
         _uiState.update { st ->
             st.copy(
                 mangaSelectedPanelId = if (st.mangaSelectedPanelId == panelId) null else st.mangaSelectedPanelId,
-                mangaActiveMaskedPanelId = if (st.mangaActiveMaskedPanelId == panelId) null else st.mangaActiveMaskedPanelId
+                mangaActiveMaskedPanelId = if (st.mangaActiveMaskedPanelId == panelId) null else st.mangaActiveMaskedPanelId,
+                statusMessage = "Quadro ${target.name} excluído completamente!"
             )
         }
-        val updatedPanels = _uiState.value.activeMangaProject?.activePage?.panels ?: return
-        broadcastPanelsKhqDelta(page.id, updatedPanels)
+        val updatedPage = _uiState.value.activeMangaProject?.activePage ?: return
+        broadcastPanelsKhqDelta(updatedPage.id, updatedPage.panels)
+        broadcastLayerExtrasKhqDelta(updatedPage)
     }
+
+    fun deleteMangaPanel(panelId: String) = deleteMangaPanelFull(panelId)
 
     fun clearMangaPanels() {
         val pageId = _uiState.value.activeMangaProject?.activePage?.id ?: return
@@ -12611,26 +12886,36 @@ class KodanimaViewModel : ViewModel() {
         }
     }
 
-    // --- Unified Manga Bucket Engine (Routes to Rust/Kotlin 2D Animation Bucket + Undo + Koma Mask) ---
+    // --- Unified Manga Bucket Engine (100% Parity with Animation 2D BucketFillConfig + Mesh + Koma Mask) ---
 
     fun performMangaBucketFill(
         worldX: Float,
         worldY: Float,
         colorArgb: Long,
-        tolerance: Int = 36,
-        closeGapsPixels: Int = 2,
-        expandPixels: Int = 1
+        tolerance: Int? = null,
+        closeGapsPixels: Int? = null,
+        expandPixels: Int? = null
     ) {
         val state = _uiState.value
         val proj = state.activeMangaProject ?: return
         val page = proj.activePage
         val pageW = page.widthPx.coerceAtLeast(1)
         val pageH = page.heightPx.coerceAtLeast(1)
+        val cfg = state.bucketConfig
+        val effTolerance = (tolerance ?: cfg.tolerance).coerceIn(0, 140)
+        val effCloseGaps = (closeGapsPixels ?: cfg.closeGapsPixels).coerceIn(0, 6)
+        val effExpand = (expandPixels ?: cfg.expandPixels).coerceIn(-8, 24)
+        val fillOpacity = (state.brushOpacity * cfg.fillOpacity).coerceIn(0.05f, 1.0f)
 
+        val sortedPanels = MangaLayerCompositor.orderedPanels(page.panels)
         val maskedPanel = state.mangaActiveMaskedPanelId?.let { id ->
-            page.panels.firstOrNull { it.id == id }
-        } ?: page.panels.lastOrNull { MangaPanelEngine.isPointInsidePanel(it, worldX, worldY) }
+            sortedPanels.firstOrNull { it.id == id }
+        } ?: sortedPanels.lastOrNull { MangaPanelEngine.isPointInsidePanel(it, worldX, worldY) }
 
+        if (maskedPanel?.isLocked == true) {
+            _uiState.update { it.copy(statusMessage = "Quadro \"${maskedPanel.name}\" está travado!") }
+            return
+        }
         if (state.mangaActiveMaskedPanelId != null && maskedPanel != null &&
             !MangaPanelEngine.isPointInsidePanel(maskedPanel, worldX, worldY)
         ) {
@@ -12653,8 +12938,17 @@ class KodanimaViewModel : ViewModel() {
             }
         }?.takeIf { it.size >= 3 }
 
+        val refLayerIds: Set<String>? = if (cfg.referenceMode == BucketReferenceMode.SELECTED_LAYERS) {
+            val chosen = page.layers.filter {
+                it.isVisible && !page.extrasFor(it.id).isFolder &&
+                    (it.isBucketReference || it.id in cfg.selectedReferenceLayerIds)
+            }.map { it.id }.toSet()
+            if (chosen.isNotEmpty()) chosen else null
+        } else null
+
         val targetLayers = page.layers.filter { layer ->
             if (!layer.isVisible || page.extrasFor(layer.id).isFolder) return@filter false
+            if (refLayerIds != null && layer.id !in refLayerIds) return@filter false
             val ownerId = page.extrasFor(layer.id).ownerPanelId
             maskedPanel == null || ownerId == null || ownerId == maskedPanel.id
         }
@@ -12691,7 +12985,6 @@ class KodanimaViewModel : ViewModel() {
         val winTop = bMinY - 8f
         val winW = (bMaxX + 8f - winLeft).coerceAtLeast(1f)
         val winH = (bMaxY + 8f - winTop).coerceAtLeast(1f)
-        val cfg = state.bucketConfig
         val mangaStopsJson = if (cfg.fillMode == BucketFillMode.GRADIENT && cfg.gradientStops.size >= 2) {
             org.json.JSONArray().apply {
                 cfg.gradientStops.forEach { st ->
@@ -12701,6 +12994,9 @@ class KodanimaViewModel : ViewModel() {
                     })
                 }
             }.toString()
+        } else null
+        val activeMeshPts = if (cfg.fillMode == BucketFillMode.TEXTURE && cfg.meshControlPoints.size >= 4) {
+            cfg.meshControlPoints
         } else null
 
         bucketFillJob?.cancel()
@@ -12735,15 +13031,14 @@ class KodanimaViewModel : ViewModel() {
                         viewportWidth = bmpW,
                         viewportHeight = bmpH
                     )
-                    // Rasterize Koma borders as barriers so fills respect panel boundaries
-                    if (page.panels.isNotEmpty()) {
+                    if (sortedPanels.isNotEmpty()) {
                         canvas.save()
                         canvas.concat(vpMat)
                         val pPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                             style = android.graphics.Paint.Style.STROKE
                             color = android.graphics.Color.BLACK
                         }
-                        for (panel in page.panels) {
+                        for (panel in sortedPanels) {
                             pPaint.strokeWidth = panel.borderWidth.coerceAtLeast(3f)
                             canvas.drawPath(MangaPanelEngine.buildPanelPath(panel), pPaint)
                         }
@@ -12758,11 +13053,11 @@ class KodanimaViewModel : ViewModel() {
                         offsetX = winLeft,
                         offsetY = winTop,
                         worldScale = fillScale,
-                        tolerance = tolerance.coerceIn(0, 140),
+                        tolerance = effTolerance,
                         selectionPoly = clipPoly,
                         isSelectionInverted = false,
-                        expandPixels = expandPixels,
-                        closeGapsPixels = closeGapsPixels.coerceIn(0, 6),
+                        expandPixels = effExpand,
+                        closeGapsPixels = effCloseGaps,
                         abortOnOuterPerimeter = isOutsideSheet || maskedPanel == null,
                         aaFeather = 0.75f
                     )
@@ -12795,7 +13090,7 @@ class KodanimaViewModel : ViewModel() {
                     tool = ToolType.BUCKET,
                     color = colorArgb,
                     brushSize = step,
-                    opacity = if (mangaStopsJson != null) cfg.fillOpacity.coerceIn(0.05f, 1.0f) else 1.0f,
+                    opacity = fillOpacity,
                     points = spans,
                     isFilled = true,
                     clipPolygon = clipPoly,
@@ -12806,13 +13101,142 @@ class KodanimaViewModel : ViewModel() {
                     minY = sMinY,
                     maxX = sMaxX,
                     maxY = sMaxY,
-                    bucketFillModeName = if (mangaStopsJson != null) BucketFillMode.GRADIENT.name else BucketFillMode.SOLID.name,
+                    bucketFillModeName = cfg.fillMode.name,
                     bucketGradientTypeName = cfg.gradientType.name,
                     bucketGradientAngleDeg = cfg.gradientAngleDeg,
-                    bucketGradientStopsJson = mangaStopsJson
+                    bucketGradientStopsJson = mangaStopsJson,
+                    bucketTextureUri = if (cfg.fillMode == BucketFillMode.TEXTURE) cfg.texturePatternUri else null,
+                    bucketTextureScale = cfg.textureScale,
+                    bucketTextureRotationDeg = cfg.textureRotationDeg,
+                    bucketMeshGridDensity = if (activeMeshPts != null) cfg.meshGridDensity else 0,
+                    bucketMeshControlPoints = activeMeshPts
                 )
-                commitMangaStroke(bucketStroke)
+                commitMangaBucketStrokeToDestination(bucketStroke, enclosingPanelId = maskedPanel?.id)
             }
+        }
+    }
+
+    private fun commitMangaBucketStrokeToDestination(stroke: DrawingStroke, enclosingPanelId: String?) {
+        val stateNow = _uiState.value
+        val cfg = stateNow.bucketConfig
+        val page = stateNow.activeMangaProject?.activePage ?: return
+        if (!cfg.paintUnderneathLineArt) {
+            commitMangaStroke(stroke)
+            return
+        }
+        val layers = page.layers
+        val activeIdx = page.activeLayerIndex.coerceIn(0, (layers.size - 1).coerceAtLeast(0))
+        val explicitIdx = cfg.activeBucketTargetLayerId?.let { targetId ->
+            layers.indexOfFirst { it.id == targetId && it.isVisible && !it.isLocked && !page.extrasFor(it.id).isFolder }
+        }?.takeIf { it >= 0 }
+        // Manga layers are top-to-bottom (index 0 = top), so underneath line art = index > activeIdx
+        val existingBelowIdx = ((activeIdx + 1)..layers.lastIndex).firstOrNull { idx ->
+            val l = layers[idx]
+            l.isBucketLayer && l.isVisible && !l.isLocked && !page.extrasFor(l.id).isFolder
+        } ?: layers.indexOfFirst { l ->
+            l.isBucketLayer && l.isVisible && !l.isLocked && !page.extrasFor(l.id).isFolder
+        }.takeIf { it >= 0 }
+
+        val targetIdx = explicitIdx ?: existingBelowIdx ?: run {
+            val newLayer = Layer(
+                name = "Balde ${layers.count { it.isBucketLayer } + 1}",
+                isBucketLayer = true
+            )
+            val insertAt = (activeIdx + 1).coerceIn(0, layers.size)
+            updateActiveMangaPage(recordUndo = false) { p, _ ->
+                val list = p.layers.toMutableList()
+                list.add(insertAt.coerceIn(0, list.size), newLayer)
+                val nextExtras = if (enclosingPanelId != null) {
+                    p.layerExtras + (newLayer.id to MangaLayerExtras(layerId = newLayer.id, ownerPanelId = enclosingPanelId))
+                } else p.layerExtras
+                p.copy(layers = list, layerExtras = nextExtras)
+            }
+            _uiState.update { st ->
+                st.copy(bucketConfig = st.bucketConfig.copy(activeBucketTargetLayerId = newLayer.id))
+            }
+            insertAt
+        }
+        commitMangaStroke(stroke, targetLayerIndexOverride = targetIdx)
+    }
+
+    fun toggleMangaLayerBucketReference(index: Int) {
+        val page = _uiState.value.activeMangaProject?.activePage ?: return
+        val target = page.layers.getOrNull(index) ?: return
+        val nextRef = !target.isBucketReference
+        updateActiveMangaPage(recordUndo = false) { p, _ ->
+            p.copy(layers = p.layers.mapIndexed { i, l -> if (i == index) l.copy(isBucketReference = nextRef) else l })
+        }
+        _uiState.update { st ->
+            val nextIds = if (nextRef) st.bucketConfig.selectedReferenceLayerIds + target.id
+            else st.bucketConfig.selectedReferenceLayerIds - target.id
+            st.copy(bucketConfig = st.bucketConfig.copy(selectedReferenceLayerIds = nextIds))
+        }
+    }
+
+    fun addMangaBucketLayer() {
+        val page = _uiState.value.activeMangaProject?.activePage ?: return
+        val activeIdx = page.activeLayerIndex.coerceIn(0, (page.layers.size - 1).coerceAtLeast(0))
+        val newLayer = Layer(name = "Balde ${page.layers.count { it.isBucketLayer } + 1}", isBucketLayer = true)
+        val insertAt = (activeIdx + 1).coerceIn(0, page.layers.size)
+        updateActiveMangaPage(recordUndo = true) { p, _ ->
+            val list = p.layers.toMutableList()
+            list.add(insertAt.coerceIn(0, list.size), newLayer)
+            val panelId = _uiState.value.mangaActiveMaskedPanelId
+            val nextExtras = if (panelId != null) {
+                p.layerExtras + (newLayer.id to MangaLayerExtras(layerId = newLayer.id, ownerPanelId = panelId))
+            } else p.layerExtras
+            p.copy(layers = list, layerExtras = nextExtras)
+        }
+        _uiState.update { st ->
+            st.copy(
+                bucketConfig = st.bucketConfig.copy(
+                    paintUnderneathLineArt = true,
+                    activeBucketTargetLayerId = newLayer.id
+                ),
+                statusMessage = "Camada de Balde criada abaixo da Line Art!"
+            )
+        }
+    }
+
+    fun copySelectedMangaElements() {
+        val state = _uiState.value
+        val page = state.activeMangaProject?.activePage ?: return
+        val selIds = state.mangaSelectedStrokeIds
+        if (selIds.isEmpty()) return
+        mangaClipboardStrokes = page.layers.flatMap { it.strokes }.filter { it.id in selIds }
+        if (mangaClipboardStrokes.isNotEmpty()) {
+            _uiState.update { it.copy(statusMessage = "${mangaClipboardStrokes.size} traço(s) copiado(s)!") }
+        }
+    }
+
+    fun cutSelectedMangaElements() {
+        copySelectedMangaElements()
+        if (_uiState.value.mangaSelectedStrokeIds.isNotEmpty()) {
+            deleteSelectedMangaElements()
+        }
+    }
+
+    fun pasteMangaClipboardElements() {
+        if (mangaClipboardStrokes.isEmpty()) return
+        val pastedIds = HashSet<String>()
+        val offset = 28f
+        updateActiveMangaPage(recordUndo = true) { page, _ ->
+            val idx = page.activeLayerIndex.coerceIn(0, (page.layers.size - 1).coerceAtLeast(0))
+            val target = page.layers.getOrNull(idx) ?: return@updateActiveMangaPage page
+            if (target.isLocked || page.extrasFor(target.id).isFolder) return@updateActiveMangaPage page
+            val clones = mangaClipboardStrokes.map { st ->
+                val newId = UUID.randomUUID().toString()
+                pastedIds.add(newId)
+                SelectionGeometryHelper.withRecomputedBounds(
+                    st.copy(id = newId, points = st.points.map { it.copy(x = it.x + offset, y = it.y + offset) })
+                )
+            }
+            val list = page.layers.toMutableList()
+            list[idx] = target.copy(strokes = target.strokes + clones)
+            page.copy(layers = list)
+        }
+        if (pastedIds.isNotEmpty()) {
+            _uiState.update { it.copy(mangaSelectedStrokeIds = pastedIds, statusMessage = "Colado!") }
         }
     }
 

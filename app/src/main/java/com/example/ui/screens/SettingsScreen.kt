@@ -338,6 +338,86 @@ fun SettingsScreen(
                     }
                 }
 
+                // Graphic Interface Workspace Theme (Kodanima Mod / Tony Mode / Clip Mode / Clip Nex / Flax Neo)
+                SectionHeader(
+                    title = "Tema de Interface Gráfica",
+                    subtitle = "Redistribui todo o editor para o estilo do seu programa favorito (PC e Mobile)."
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    com.example.model.WorkspaceUiTheme.entries.forEach { wsMode ->
+                        val isSelected = prefs.workspaceUiTheme == wsMode
+                        val wsAccent = androidx.compose.ui.graphics.Color(wsMode.accentArgb)
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .border(
+                                    width = if (isSelected) 2.dp else 1.dp,
+                                    color = if (isSelected) wsAccent else MaterialTheme.colorScheme.outlineVariant,
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                                .clickable { viewModel.setWorkspaceUiTheme(wsMode) }
+                                .testTag("settings_ws_theme_${wsMode.id}"),
+                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(androidx.compose.ui.graphics.Color(wsMode.panelArgb))
+                                        .border(2.dp, wsAccent, RoundedCornerShape(9.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(12.dp)
+                                            .clip(androidx.compose.foundation.shape.CircleShape)
+                                            .background(wsAccent)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = wsMode.labelPt,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = wsMode.referencePt,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = wsAccent
+                                        )
+                                    }
+                                    Text(
+                                        text = wsMode.descriptionPt,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        lineHeight = 14.sp
+                                    )
+                                }
+                                if (isSelected) {
+                                    Icon(
+                                        Icons.Default.CheckCircle,
+                                        contentDescription = "Selecionado",
+                                        tint = wsAccent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Timeline Mode: Heritage Junior vs Heritage Profissional
                 Row(
                     modifier = Modifier.fillMaxWidth(),

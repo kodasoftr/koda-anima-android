@@ -261,6 +261,41 @@ object NativeRustBridge {
     external fun nativeNotifyPenUp()
 
     @JvmStatic
+    external fun nativeConfigureContinuousCanvasJson(
+        minZoom: Float,
+        maxZoom: Float,
+        anisotropy: Float,
+        requestedZoom: Float,
+        maxMipLevels: Int
+    ): String?
+
+    @JvmStatic
+    external fun nativeCommitStrokeDirtyRectArgb(
+        layerDstArgb: IntArray,
+        dstW: Int,
+        dstH: Int,
+        patchArgb: IntArray,
+        patchX: Int,
+        patchY: Int,
+        patchW: Int,
+        patchH: Int,
+        opacity: Float
+    ): IntArray?
+
+    @JvmStatic
+    external fun nativeGenerateMipLevelArgb(
+        srcArgb: IntArray,
+        srcW: Int,
+        srcH: Int
+    ): IntArray?
+
+    @JvmStatic
+    external fun nativeSelectContinuousMipLevel(
+        screenPxPerProjPx: Float,
+        maxLevels: Int
+    ): Int
+
+    @JvmStatic
     external fun nativeSetActiveColor(argbColor: Int): Int
 
     @JvmStatic
@@ -725,6 +760,105 @@ object NativeRustBridge {
         y2: Float,
         gutterPx: Float
     ): FloatArray?
+
+    @JvmStatic
+    external fun nativeComputeCspStrokeWaveform(
+        brushSize: Float,
+        hardness: Float,
+        stabilization: Int,
+        antiAliasLevel: Int,
+        taperStrength: Float,
+        aspectRatio: Float,
+        samples: Int
+    ): FloatArray?
+
+    @JvmStatic
+    external fun nativeStabilizeAndCorrectStrokeXYP(
+        rawXyp: FloatArray,
+        stabilization: Int,
+        postCorrection: Int,
+        antiAliasLevel: Int
+    ): FloatArray?
+
+    @JvmStatic
+    external fun nativeHsvToArgb(hueDeg: Float, sat: Float, value: Float, alpha: Int): Int
+
+    @JvmStatic
+    external fun nativeArgbToHsv(argb: Int): FloatArray?
+
+    @JvmStatic
+    external fun nativeComputeNavigatorViewportRect(
+        zoom: Float,
+        panX: Float,
+        panY: Float,
+        projectW: Float,
+        projectH: Float
+    ): FloatArray?
+
+    @JvmStatic
+    external fun nativeEvalBlendModeArgb(dstArgb: Int, srcArgb: Int, modeId: Int, opacity: Float): Int
+
+    @JvmStatic
+    external fun nativeDefaultDockLayoutJson(profileId: String, viewportWDp: Float, viewportHDp: Float): String?
+
+    @JvmStatic
+    external fun nativeDispatchDockActionJson(
+        profileId: String,
+        currentJson: String,
+        action: String,
+        panelId: String,
+        regionId: String,
+        deltaA: Float,
+        deltaB: Float,
+        viewportWDp: Float,
+        viewportHDp: Float
+    ): String?
+
+    @JvmStatic
+    external fun nativeResolveThemeTokens(bg: Int, panel: Int, accent: Int, text: Int, isLight: Boolean): IntArray?
+
+    @JvmStatic
+    external fun nativePropagateLinkedSwatchArgb(strokeColors: IntArray, oldArgb: Int, newArgb: Int): IntArray?
+
+    @JvmStatic
+    external fun nativeEvalScreentoneDotMask(
+        x: Float,
+        y: Float,
+        frequencyLpi: Float,
+        angleDeg: Float,
+        density01: Float
+    ): Boolean
+
+    @JvmStatic
+    external fun nativeCloseGapLevelToPx(level: Int): Int
+
+    @JvmStatic
+    external fun nativeApplyFlaxColorEffectArgb(
+        srcArgb: Int,
+        effectMode: Int,
+        amount01: Float,
+        tintArgb: Int
+    ): Int
+
+    @JvmStatic
+    external fun nativeEvalFlaxTweenProgress(t01: Float, tweenMode: Int, easeNeg1To1: Float): Float
+
+    @JvmStatic
+    external fun nativeSwitchWorkspaceProfileJson(
+        profileId: String,
+        savedJson: String,
+        viewportWDp: Float,
+        viewportHDp: Float
+    ): String?
+
+    @JvmStatic
+    external fun nativeSetActiveToolJson(profileId: String, rawToolId: String): String?
+
+    @JvmStatic
+    external fun nativeGetActiveToolId(profileId: String): String?
+
+    @JvmStatic
+    external fun nativeGetToolCatalogJson(profileId: String): String?
 
     /**
      * Task 1: Sutherland-Hodgman 3D near-plane clipper (`camZ >= nearZ`) across Rust JNI or pure-Kotlin math.
@@ -1382,14 +1516,16 @@ object NativeRustBridge {
         if (width <= 0 || height <= 0 || seedX !in 0 until width || seedY !in 0 until height) {
             return null
         }
-        if (refArgb.size < width * height) return null
+        val totalLong = width.toLong() * height.toLong()
+        if (totalLong <= 0L || totalLong > 33_554_432L || refArgb.size.toLong() < totalLong) return null
+        val total = totalLong.toInt()
         if (isNativeAvailable()) {
             try {
                 val res = nativeFloodFillBounded(
                     refArgb, width, height, seedX, seedY,
                     tolerance, expandPx, closeGapsPx, outBounds
                 )
-                if (res != null && res.size == width * height) return res
+                if (res != null && res.size == total) return res
             } catch (_: Throwable) {}
         }
         return floodFillBoundedKotlin(refArgb, width, height, seedX, seedY, tolerance, expandPx, closeGapsPx, outBounds)
@@ -1424,10 +1560,11 @@ object NativeRustBridge {
         val total = width * height
         val tol = tolerance.coerceIn(0, 255)
         val seedColor = refArgb[seedY * width + seedX]
-        val gapR = closeGapsPx.coerceIn(0, 8)
+        val gapR = if (total > 4_194_304) closeGapsPx.coerceIn(0, 2) else closeGapsPx.coerceIn(0, 8)
         val barrier = if (gapR > 0) ByteArray(total) else null
         if (barrier != null) {
             for (y in 0 until height) {
+                if ((y and 31) == 0 && fallbackFloodFillCancelled.get()) return null
                 val row = y * width
                 for (x in 0 until width) {
                     if (!channelDiffOk(refArgb[row + x], seedColor, tol)) {
@@ -1445,8 +1582,10 @@ object NativeRustBridge {
             barrier[seedY * width + seedX] = 0
         }
         val mask = ByteArray(total)
-        val stackX = IntArray(total.coerceAtLeast(256))
-        val stackY = IntArray(total.coerceAtLeast(256))
+        val maxStack = (total / 4).coerceIn(1024, 262_144)
+        val maxOps = (total.toLong() * 2L).coerceIn(65_536L, 67_108_864L).toInt()
+        val stackX = IntArray(maxStack)
+        val stackY = IntArray(maxStack)
         var sp = 0
         stackX[sp] = seedX
         stackY[sp] = seedY
@@ -1456,7 +1595,7 @@ object NativeRustBridge {
         var maxX = 0
         var maxY = 0
         var ops = 0
-        while (sp > 0) {
+        while (sp > 0 && ops < maxOps) {
             sp--
             ops++
             if ((ops and 255) == 0 && fallbackFloodFillCancelled.get()) return null
@@ -1514,11 +1653,19 @@ object NativeRustBridge {
 
         val exp = expandPx.coerceIn(-8, 24)
         if (exp > 0) {
-            val orig = mask.copyOf()
-            for (y in minY..maxY) {
-                val r = y * width
-                for (x in minX..maxX) {
-                    if (orig[r + x].toInt() == 1) {
+            val bw = maxX - minX + 1
+            val bh = maxY - minY + 1
+            val origBbox = ByteArray(bw * bh)
+            for (ry in 0 until bh) {
+                System.arraycopy(mask, (minY + ry) * width + minX, origBbox, ry * bw, bw)
+            }
+            for (ry in 0 until bh) {
+                if ((ry and 63) == 0 && fallbackFloodFillCancelled.get()) return null
+                val y = minY + ry
+                val bRow = ry * bw
+                for (rx in 0 until bw) {
+                    if (origBbox[bRow + rx].toInt() == 1) {
+                        val x = minX + rx
                         val x0 = (x - exp).coerceAtLeast(0)
                         val x1 = (x + exp).coerceAtMost(width - 1)
                         val y0 = (y - exp).coerceAtLeast(0)
@@ -3828,5 +3975,981 @@ object NativeRustBridge {
             out[k++] = p[1]
         }
         return out
+    }
+
+    fun configureContinuousCanvasJson(
+        requestedZoom: Float,
+        minZoom: Float = 0.05f,
+        maxZoom: Float = 50.0f,
+        anisotropy: Float = 8.0f,
+        maxMipLevels: Int = 6
+    ): String {
+        if (isNativeAvailable()) {
+            try {
+                val res = nativeConfigureContinuousCanvasJson(
+                    minZoom, maxZoom, anisotropy, requestedZoom, maxMipLevels
+                )
+                if (!res.isNullOrBlank()) return res
+            } catch (_: Throwable) {
+            }
+        }
+        val clamped = requestedZoom.coerceIn(minZoom, maxZoom)
+        val mip = selectContinuousMipLevel(clamped, maxMipLevels)
+        return """{"zoom_clamped":$clamped,"min_zoom":$minZoom,"max_zoom":$maxZoom,"mip_level":$mip,"gl_min_filter":9987,"gl_mag_filter":9729,"anisotropy":$anisotropy,"uses_chunks":false,"live_stroke_gpu_overlay":true,"atomic_dirty_rect_commit":true}"""
+    }
+
+    fun selectContinuousMipLevel(screenPxPerProjPx: Float, maxLevels: Int = 6): Int {
+        if (isNativeAvailable()) {
+            try {
+                return nativeSelectContinuousMipLevel(screenPxPerProjPx, maxLevels)
+            } catch (_: Throwable) {
+            }
+        }
+        val levels = maxLevels.coerceIn(1, 12)
+        if (!screenPxPerProjPx.isFinite() || screenPxPerProjPx >= 1.0f) return 0
+        val lod = kotlin.math.floor(-kotlin.math.ln(screenPxPerProjPx.coerceAtLeast(0.01f).toDouble()) / kotlin.math.ln(2.0)).toInt()
+        return lod.coerceIn(0, levels - 1)
+    }
+
+    fun commitStrokeDirtyRectArgb(
+        layerDstArgb: IntArray,
+        dstW: Int,
+        dstH: Int,
+        patchArgb: IntArray,
+        patchX: Int,
+        patchY: Int,
+        patchW: Int,
+        patchH: Int,
+        opacity: Float = 1.0f
+    ): IntArray {
+        if (isNativeAvailable()) {
+            try {
+                val res = nativeCommitStrokeDirtyRectArgb(
+                    layerDstArgb, dstW, dstH, patchArgb, patchX, patchY, patchW, patchH, opacity
+                )
+                if (res != null && res.size >= 5) return res
+            } catch (_: Throwable) {
+            }
+        }
+        val x0 = patchX.coerceAtLeast(0)
+        val y0 = patchY.coerceAtLeast(0)
+        val x1 = (patchX + patchW).coerceAtMost(dstW)
+        val y1 = (patchY + patchH).coerceAtMost(dstH)
+        if (x1 <= x0 || y1 <= y0) return intArrayOf(0, 0, -1, -1, 0)
+        val op = opacity.coerceIn(0f, 1f)
+        var minX = Int.MAX_VALUE
+        var minY = Int.MAX_VALUE
+        var maxX = -1
+        var maxY = -1
+        for (dy in y0 until y1) {
+            val sy = dy - patchY
+            for (dx in x0 until x1) {
+                val sx = dx - patchX
+                val spx = patchArgb[sy * patchW + sx]
+                val saRaw = (spx ushr 24) and 0xFF
+                if (saRaw == 0) continue
+                val sa = (saRaw / 255f) * op
+                if (sa <= 0.001f) continue
+                val dIdx = dy * dstW + dx
+                val dpx = layerDstArgb[dIdx]
+                val da = ((dpx ushr 24) and 0xFF) / 255f
+                val outA = (sa + da * (1f - sa)).coerceIn(0f, 1f)
+                if (outA <= 0.0005f) {
+                    layerDstArgb[dIdx] = 0
+                } else {
+                    val invOut = 1f / outA
+                    val sr = ((spx ushr 16) and 0xFF).toFloat()
+                    val sg = ((spx ushr 8) and 0xFF).toFloat()
+                    val sb = (spx and 0xFF).toFloat()
+                    val dr = ((dpx ushr 16) and 0xFF).toFloat()
+                    val dg = ((dpx ushr 8) and 0xFF).toFloat()
+                    val db = (dpx and 0xFF).toFloat()
+                    val oneMinus = 1f - sa
+                    val or = ((sr * sa + dr * da * oneMinus) * invOut).toInt().coerceIn(0, 255)
+                    val og = ((sg * sa + dg * da * oneMinus) * invOut).toInt().coerceIn(0, 255)
+                    val ob = ((sb * sa + db * da * oneMinus) * invOut).toInt().coerceIn(0, 255)
+                    val oa = (outA * 255f).toInt().coerceIn(0, 255)
+                    layerDstArgb[dIdx] = (oa shl 24) or (or shl 16) or (og shl 8) or ob
+                }
+                if (dx < minX) minX = dx
+                if (dy < minY) minY = dy
+                if (dx > maxX) maxX = dx
+                if (dy > maxY) maxY = dy
+            }
+        }
+        return if (maxX < minX || maxY < minY) intArrayOf(0, 0, -1, -1, 0)
+        else intArrayOf(minX, minY, maxX, maxY, 1)
+    }
+
+    // ------------------------------------------------------------------------
+    // DESKTOP WORKSPACE STUDIO ENGINE (Rust JNI + identical Kotlin fallback)
+    // ------------------------------------------------------------------------
+
+    fun computeCspStrokeWaveform(
+        brushSize: Float,
+        hardness: Float,
+        stabilization: Int,
+        antiAliasLevel: Int,
+        taperStrength: Float = 0.75f,
+        aspectRatio: Float = 1.0f,
+        samples: Int = 36
+    ): FloatArray {
+        val n = samples.coerceIn(8, 96)
+        if (isNativeAvailable()) {
+            try {
+                val res = nativeComputeCspStrokeWaveform(
+                    brushSize, hardness, stabilization, antiAliasLevel, taperStrength, aspectRatio, n
+                )
+                if (res != null && res.size >= n * 3) return res
+            } catch (_: Throwable) {
+            }
+        }
+        val safeSize = if (brushSize.isFinite()) brushSize.coerceIn(1f, 200f) else 7f
+        val safeHard = if (hardness.isFinite()) hardness.coerceIn(0.05f, 1f) else 0.9f
+        val safeTaper = if (taperStrength.isFinite()) taperStrength.coerceIn(0f, 1f) else 0.75f
+        val safeAspect = if (aspectRatio.isFinite()) aspectRatio.coerceIn(0.25f, 1f) else 1f
+        val stab = stabilization.coerceIn(0, 100) / 100f
+        val aaSoft = antiAliasLevel.coerceIn(0, 3) * 0.03f
+        val baseAmp = 0.24f * (1f - 0.12f * stab)
+        val baseHalfW = ((kotlin.math.sqrt(safeSize) / 14f) * 0.30f * safeAspect).coerceIn(0.04f, 0.34f)
+        val out = FloatArray(n * 3)
+        for (i in 0 until n) {
+            val t = i.toFloat() / (n - 1).coerceAtLeast(1)
+            val x = 0.06f + t * 0.88f
+            val sCurve = sin((t * Math.PI * 2.0)).toFloat() * baseAmp
+            val jitter = if (stab < 0.35f) sin((t * 37.0)).toFloat() * 0.035f * (1f - stab / 0.35f) else 0f
+            val y = (0.50f - sCurve + jitter).coerceIn(0.12f, 0.88f)
+            val env = sin((t * Math.PI)).toFloat().coerceAtLeast(0f).let {
+                Math.pow(it.toDouble(), (0.45f + safeTaper * 1.15f).toDouble()).toFloat()
+            }
+            val softBoost = 1f + (1f - safeHard) * 0.15f + aaSoft
+            val hw = (baseHalfW * env * softBoost).coerceIn(0.01f, 0.40f)
+            out[i * 3] = x
+            out[i * 3 + 1] = y
+            out[i * 3 + 2] = hw
+        }
+        return out
+    }
+
+    fun stabilizeAndCorrectStrokeXYP(
+        rawXyp: FloatArray,
+        stabilization: Int,
+        postCorrection: Int,
+        antiAliasLevel: Int
+    ): FloatArray {
+        if (rawXyp.size < 6) return rawXyp
+        if (isNativeAvailable()) {
+            try {
+                val res = nativeStabilizeAndCorrectStrokeXYP(rawXyp, stabilization, postCorrection, antiAliasLevel)
+                if (res != null && res.size >= 6) return res
+            } catch (_: Throwable) {
+            }
+        }
+        val stab = stabilization.coerceIn(0, 100) / 100f
+        val corr = postCorrection.coerceIn(0, 10) / 10f
+        val aa = antiAliasLevel.coerceIn(0, 3)
+        val count = rawXyp.size / 3
+        val pts = ArrayList<FloatArray>(count)
+        for (i in 0 until count) {
+            val x = rawXyp[i * 3]
+            val y = rawXyp[i * 3 + 1]
+            val p = rawXyp[i * 3 + 2]
+            if (x.isFinite() && y.isFinite() && p.isFinite()) {
+                pts.add(floatArrayOf(x, y, p.coerceIn(0.02f, 1f)))
+            }
+        }
+        if (pts.size < 2) return rawXyp
+        if (stab > 0.01f) {
+            val passes = 1 + kotlin.math.round(stab * 3f).toInt()
+            val weight = (0.18f + stab * 0.56f).coerceIn(0f, 0.78f)
+            repeat(passes) {
+                val prev = pts.map { it.copyOf() }
+                for (i in 1 until prev.size - 1) {
+                    val a = prev[i - 1]; val b = prev[i]; val c = prev[i + 1]
+                    pts[i][0] = b[0] + ((a[0] + 2f * b[0] + c[0]) * 0.25f - b[0]) * weight
+                    pts[i][1] = b[1] + ((a[1] + 2f * b[1] + c[1]) * 0.25f - b[1]) * weight
+                    pts[i][2] = (b[2] + ((a[2] + 2f * b[2] + c[2]) * 0.25f - b[2]) * (weight * 0.7f)).coerceIn(0.02f, 1f)
+                }
+            }
+        }
+        if (corr > 0.01f && pts.size >= 4) {
+            val blend = (corr * 0.55f).coerceIn(0f, 0.6f)
+            val prev = pts.map { it.copyOf() }
+            for (i in 1 until prev.size - 1) {
+                val dx = prev[i + 1][0] - prev[i - 1][0]
+                val dy = prev[i + 1][1] - prev[i - 1][1]
+                val segLen = kotlin.math.sqrt(dx * dx + dy * dy).coerceAtLeast(1e-4f)
+                val mx = (prev[i - 1][0] + prev[i + 1][0]) * 0.5f
+                val my = (prev[i - 1][1] + prev[i + 1][1]) * 0.5f
+                val dev = kotlin.math.sqrt((prev[i][0] - mx) * (prev[i][0] - mx) + (prev[i][1] - my) * (prev[i][1] - my))
+                val lf = if (dev / segLen < 0.35f) blend else blend * 0.35f
+                pts[i][0] = prev[i][0] + (mx - prev[i][0]) * lf
+                pts[i][1] = prev[i][1] + (my - prev[i][1]) * lf
+            }
+        }
+        if (aa == 0) {
+            for (p in pts) {
+                p[2] = (kotlin.math.round(p[2] * 4f).coerceAtLeast(1f)) / 4f
+            }
+        }
+        val out = FloatArray(pts.size * 3)
+        for (i in pts.indices) {
+            out[i * 3] = pts[i][0]
+            out[i * 3 + 1] = pts[i][1]
+            out[i * 3 + 2] = pts[i][2]
+        }
+        return out
+    }
+
+    fun hsvToArgb(hueDeg: Float, sat: Float, value: Float, alpha: Int = 255): Int {
+        if (isNativeAvailable()) {
+            try {
+                return nativeHsvToArgb(hueDeg, sat, value, alpha)
+            } catch (_: Throwable) {
+            }
+        }
+        val h = if (hueDeg.isFinite()) ((hueDeg % 360f) + 360f) % 360f else 0f
+        val s = if (sat.isFinite()) sat.coerceIn(0f, 1f) else 0f
+        val v = if (value.isFinite()) value.coerceIn(0f, 1f) else 0f
+        val c = v * s
+        val x = c * (1f - kotlin.math.abs((h / 60f) % 2f - 1f))
+        val m = v - c
+        val (r1, g1, b1) = when ((h / 60f).toInt()) {
+            0 -> Triple(c, x, 0f)
+            1 -> Triple(x, c, 0f)
+            2 -> Triple(0f, c, x)
+            3 -> Triple(0f, x, c)
+            4 -> Triple(x, 0f, c)
+            else -> Triple(c, 0f, x)
+        }
+        val a = alpha.coerceIn(0, 255)
+        val r = kotlin.math.round((r1 + m) * 255f).toInt().coerceIn(0, 255)
+        val g = kotlin.math.round((g1 + m) * 255f).toInt().coerceIn(0, 255)
+        val b = kotlin.math.round((b1 + m) * 255f).toInt().coerceIn(0, 255)
+        return (a shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
+    fun argbToHsv(argb: Int): FloatArray {
+        if (isNativeAvailable()) {
+            try {
+                val res = nativeArgbToHsv(argb)
+                if (res != null && res.size >= 3) return res
+            } catch (_: Throwable) {
+            }
+        }
+        val r = ((argb ushr 16) and 0xFF) / 255f
+        val g = ((argb ushr 8) and 0xFF) / 255f
+        val b = (argb and 0xFF) / 255f
+        val maxC = maxOf(r, g, b)
+        val minC = minOf(r, g, b)
+        val delta = maxC - minC
+        val h = when {
+            delta <= 1e-5f -> 0f
+            kotlin.math.abs(maxC - r) <= 1e-5f -> 60f * ((((g - b) / delta) % 6f + 6f) % 6f)
+            kotlin.math.abs(maxC - g) <= 1e-5f -> 60f * (((b - r) / delta) + 2f)
+            else -> 60f * (((r - g) / delta) + 4f)
+        }
+        val s = if (maxC <= 1e-5f) 0f else (delta / maxC).coerceIn(0f, 1f)
+        return floatArrayOf(((h % 360f) + 360f) % 360f, s, maxC.coerceIn(0f, 1f))
+    }
+
+    fun computeNavigatorViewportRect(
+        zoom: Float,
+        panX: Float,
+        panY: Float,
+        projectW: Float,
+        projectH: Float
+    ): FloatArray {
+        if (isNativeAvailable()) {
+            try {
+                val res = nativeComputeNavigatorViewportRect(zoom, panX, panY, projectW, projectH)
+                if (res != null && res.size >= 4) return res
+            } catch (_: Throwable) {
+            }
+        }
+        val z = if (zoom.isFinite()) zoom.coerceIn(0.1f, 32f) else 1f
+        val pw = projectW.coerceAtLeast(1f)
+        val ph = projectH.coerceAtLeast(1f)
+        val hw = (0.5f / z).coerceIn(0.03f, 0.5f)
+        val hh = (0.5f / z).coerceIn(0.03f, 0.5f)
+        val px = if (panX.isFinite()) panX else 0f
+        val py = if (panY.isFinite()) panY else 0f
+        val cx = (0.5f - px / (pw * z)).coerceIn(hw, 1f - hw)
+        val cy = (0.5f - py / (ph * z)).coerceIn(hh, 1f - hh)
+        return floatArrayOf(
+            (cx - hw).coerceIn(0f, 1f),
+            (cy - hh).coerceIn(0f, 1f),
+            (cx + hw).coerceIn(0f, 1f),
+            (cy + hh).coerceIn(0f, 1f)
+        )
+    }
+
+    fun evalBlendModeArgb(dstArgb: Int, srcArgb: Int, modeId: Int, opacity: Float = 1f): Int {
+        if (isNativeAvailable()) {
+            try {
+                return nativeEvalBlendModeArgb(dstArgb, srcArgb, modeId, opacity)
+            } catch (_: Throwable) {
+            }
+        }
+        val op = if (opacity.isFinite()) opacity.coerceIn(0f, 1f) else 1f
+        val sa = (((srcArgb ushr 24) and 0xFF) / 255f) * op
+        if (sa <= 1e-4f) return dstArgb
+        val da = ((dstArgb ushr 24) and 0xFF) / 255f
+        val sr = ((srcArgb ushr 16) and 0xFF) / 255f
+        val sg = ((srcArgb ushr 8) and 0xFF) / 255f
+        val sb = (srcArgb and 0xFF) / 255f
+        val dr = ((dstArgb ushr 16) and 0xFF) / 255f
+        val dg = ((dstArgb ushr 8) and 0xFF) / 255f
+        val db = (dstArgb and 0xFF) / 255f
+        fun ch(d: Float, s: Float): Float = when (modeId) {
+            1 -> d * s
+            2 -> 1f - (1f - d) * (1f - s)
+            3 -> if (d < 0.5f) 2f * d * s else 1f - 2f * (1f - d) * (1f - s)
+            4 -> (d + s).coerceAtMost(1f)
+            5 -> minOf(d, s)
+            6 -> maxOf(d, s)
+            else -> s
+        }
+        val outA = (sa + da * (1f - sa)).coerceIn(0f, 1f)
+        if (outA <= 1e-4f) return 0
+        val inv = 1f / outA
+        fun mix(d: Float, b: Float): Int = kotlin.math.round((b * sa + d * da * (1f - sa)) * inv * 255f).toInt().coerceIn(0, 255)
+        val oa = kotlin.math.round(outA * 255f).toInt().coerceIn(0, 255)
+        return (oa shl 24) or (mix(dr, ch(dr, sr)) shl 16) or (mix(dg, ch(dg, sg)) shl 8) or mix(db, ch(db, sb))
+    }
+
+    // --- Rust DockManager & Per-Mode Engines (with identical Kotlin fallback mirrors) ---
+
+    fun defaultDockLayoutJson(profileId: String, viewportWDp: Float, viewportHDp: Float): String {
+        if (isNativeAvailable()) {
+            try {
+                nativeDefaultDockLayoutJson(profileId, viewportWDp, viewportHDp)
+                    ?.takeIf { it.isNotBlank() && it != "{}" }
+                    ?.let { return it }
+            } catch (_: Throwable) {}
+        }
+        return clampDockLayoutFallbackJson(buildFactoryDockJson(profileId), profileId, viewportWDp, viewportHDp)
+    }
+
+    fun dispatchDockActionJson(
+        profileId: String,
+        currentJson: String,
+        action: String,
+        panelId: String,
+        regionId: String,
+        deltaA: Float,
+        deltaB: Float,
+        viewportWDp: Float,
+        viewportHDp: Float
+    ): String {
+        if (isNativeAvailable()) {
+            try {
+                nativeDispatchDockActionJson(
+                    profileId, currentJson, action, panelId, regionId,
+                    deltaA, deltaB, viewportWDp, viewportHDp
+                )?.takeIf { it.isNotBlank() && it != "{}" }?.let { return it }
+            } catch (_: Throwable) {}
+        }
+        return dispatchDockActionFallbackJson(
+            profileId, currentJson, action, panelId, regionId,
+            deltaA, deltaB, viewportWDp, viewportHDp
+        )
+    }
+
+    private val workspaceSessionLock = Any()
+    private val activeToolsFallback = HashMap<String, String>(8)
+
+    data class CanonicalToolEntry(
+        val id: String,
+        val label: String,
+        val baseTool: String,
+        val category: String
+    )
+
+    private fun normProfileKey(profileRaw: String): String = when (profileRaw.trim().uppercase()) {
+        "TONY_MODE", "TONY" -> "TONY_MODE"
+        "CLIP_MODE", "CLIP" -> "CLIP_MODE"
+        "CLIP_NEO", "CLIP_NEX", "NEO" -> "CLIP_NEO"
+        "FLAX_NEO", "FLAX" -> "FLAX_NEO"
+        else -> "KODANIMA_MOD"
+    }
+
+    fun getToolCatalog(profileId: String): List<CanonicalToolEntry> = when (normProfileKey(profileId)) {
+        "TONY_MODE" -> listOf(
+            CanonicalToolEntry("select", "Select", "SELECTION_ARROW", "select"),
+            CanonicalToolEntry("transform", "Transform", "SELECTION_ARROW", "rig"),
+            CanonicalToolEntry("contour", "Contour Editor", "BEZIER_PEN", "vector"),
+            CanonicalToolEntry("text", "Text", "TEXT", "text"),
+            CanonicalToolEntry("brush", "Brush", "BRUSH", "draw"),
+            CanonicalToolEntry("pencil", "Pencil", "PENCIL", "draw"),
+            CanonicalToolEntry("paint", "Paint", "BUCKET", "fill"),
+            CanonicalToolEntry("eraser", "Eraser", "ERASER", "erase"),
+            CanonicalToolEntry("cutter", "Cutter", "LASSO", "select"),
+            CanonicalToolEntry("dropper", "Dropper", "EYEDROPPER", "color"),
+            CanonicalToolEntry("deform", "Deform", "RIG_BONES", "rig")
+        )
+        "CLIP_MODE" -> listOf(
+            CanonicalToolEntry("operation", "Operation", "SELECTION_ARROW", "select"),
+            CanonicalToolEntry("lasso", "Selection Area", "LASSO", "select"),
+            CanonicalToolEntry("wand", "Auto Select", "MAGIC_WAND", "select"),
+            CanonicalToolEntry("eyedropper", "Eyedropper", "EYEDROPPER", "color"),
+            CanonicalToolEntry("pen", "Pen", "PEN", "draw"),
+            CanonicalToolEntry("pencil", "Pencil", "PENCIL", "draw"),
+            CanonicalToolEntry("brush", "Brush", "BRUSH", "draw"),
+            CanonicalToolEntry("eraser", "Eraser", "ERASER", "erase"),
+            CanonicalToolEntry("fill", "Fill", "BUCKET", "fill"),
+            CanonicalToolEntry("figure", "Figure", "LINE", "vector"),
+            CanonicalToolEntry("bezier", "Curve", "BEZIER_PEN", "vector"),
+            CanonicalToolEntry("mesh", "Mesh / Rig", "RIG_BONES", "rig"),
+            CanonicalToolEntry("text", "Text", "TEXT", "text")
+        )
+        "CLIP_NEO" -> listOf(
+            CanonicalToolEntry("brush", "Pincel", "BRUSH", "draw"),
+            CanonicalToolEntry("eraser", "Borracha", "ERASER", "erase"),
+            CanonicalToolEntry("lasso", "Laço", "LASSO", "select"),
+            CanonicalToolEntry("bucket", "Balde", "BUCKET", "fill"),
+            CanonicalToolEntry("text", "Texto", "TEXT", "text")
+        )
+        "FLAX_NEO" -> listOf(
+            CanonicalToolEntry("selection", "Selection (V)", "SELECTION_ARROW", "select"),
+            CanonicalToolEntry("subselection", "Subselection (A)", "BEZIER_PEN", "vector"),
+            CanonicalToolEntry("lasso", "Lasso (L)", "LASSO", "select"),
+            CanonicalToolEntry("free_transform", "Free Transform (Q)", "SELECTION_ARROW", "transform"),
+            CanonicalToolEntry("pen", "Pen (P)", "PEN", "vector"),
+            CanonicalToolEntry("brush", "Brush (B)", "BRUSH", "draw"),
+            CanonicalToolEntry("rectangle", "Rectangle (R)", "RECTANGLE", "shape"),
+            CanonicalToolEntry("oval", "Oval (O)", "CIRCLE", "shape"),
+            CanonicalToolEntry("paint_bucket", "Paint Bucket (K)", "BUCKET", "fill"),
+            CanonicalToolEntry("eyedropper", "Eyedropper (I)", "EYEDROPPER", "color"),
+            CanonicalToolEntry("eraser", "Eraser (E)", "ERASER", "erase"),
+            CanonicalToolEntry("text", "Text (T)", "TEXT", "text"),
+            CanonicalToolEntry("bone", "Bone (M)", "RIG_BONES", "rig"),
+            CanonicalToolEntry("line", "Line (N)", "LINE", "shape")
+        )
+        else -> listOf(
+            CanonicalToolEntry("pen", "Caneta", "PEN", "draw"),
+            CanonicalToolEntry("brush", "Pincel", "BRUSH", "draw"),
+            CanonicalToolEntry("pencil", "Lápis", "PENCIL", "draw"),
+            CanonicalToolEntry("eraser", "Borracha", "ERASER", "erase"),
+            CanonicalToolEntry("bucket", "Balde", "BUCKET", "fill"),
+            CanonicalToolEntry("lasso", "Laço", "LASSO", "select"),
+            CanonicalToolEntry("select", "Seleção", "SELECTION_ARROW", "select"),
+            CanonicalToolEntry("text", "Texto", "TEXT", "text"),
+            CanonicalToolEntry("eyedropper", "Conta-gotas", "EYEDROPPER", "color"),
+            CanonicalToolEntry("rig", "Bones", "RIG_BONES", "rig")
+        )
+    }
+
+    private fun defaultToolIdForProfile(profileId: String): String = when (normProfileKey(profileId)) {
+        "TONY_MODE" -> "brush"
+        "CLIP_MODE" -> "pen"
+        "CLIP_NEO" -> "brush"
+        "FLAX_NEO" -> "selection"
+        else -> "pen"
+    }
+
+    fun resolveCanonicalTool(profileId: String, rawToolId: String): CanonicalToolEntry {
+        val catalog = getToolCatalog(profileId)
+        val needle = rawToolId.trim()
+        if (needle.isNotEmpty()) {
+            catalog.firstOrNull { it.id.equals(needle, ignoreCase = true) }?.let { return it }
+            catalog.firstOrNull { it.baseTool.equals(needle, ignoreCase = true) }?.let { return it }
+        }
+        val defId = defaultToolIdForProfile(profileId)
+        return catalog.firstOrNull { it.id == defId } ?: catalog.first()
+    }
+
+    fun switchWorkspaceProfileJson(
+        profileId: String,
+        savedJson: String,
+        viewportWDp: Float,
+        viewportHDp: Float
+    ): String {
+        if (isNativeAvailable()) {
+            try {
+                nativeSwitchWorkspaceProfileJson(profileId, savedJson, viewportWDp, viewportHDp)
+                    ?.takeIf { it.isNotBlank() && it.contains("\"layout\"") }
+                    ?.let { return it }
+            } catch (_: Throwable) {}
+        }
+        val norm = normProfileKey(profileId)
+        val (layoutJson, usedFallback) = validateOrFactoryDockJson(norm, savedJson, viewportWDp, viewportHDp)
+        val canonical = synchronized(workspaceSessionLock) {
+            val existing = activeToolsFallback[norm] ?: defaultToolIdForProfile(norm)
+            resolveCanonicalTool(norm, existing).also { activeToolsFallback[norm] = it.id }
+        }
+        return org.json.JSONObject().apply {
+            put("ok", true)
+            put("profile", norm)
+            put("active_tool_id", canonical.id)
+            put("active_tool_base", canonical.baseTool)
+            put("active_tool_label", canonical.label)
+            put("used_fallback", usedFallback)
+            put("layout", org.json.JSONObject(layoutJson))
+            put("error", "")
+        }.toString()
+    }
+
+    fun setActiveToolJson(profileId: String, rawToolId: String): String {
+        if (isNativeAvailable()) {
+            try {
+                nativeSetActiveToolJson(profileId, rawToolId)
+                    ?.takeIf { it.isNotBlank() && it.contains("\"id\"") }
+                    ?.let { return it }
+            } catch (_: Throwable) {}
+        }
+        val norm = normProfileKey(profileId)
+        val canonical = synchronized(workspaceSessionLock) {
+            resolveCanonicalTool(norm, rawToolId).also { activeToolsFallback[norm] = it.id }
+        }
+        return org.json.JSONObject().apply {
+            put("ok", true)
+            put("profile", norm)
+            put("id", canonical.id)
+            put("base_tool", canonical.baseTool)
+            put("label", canonical.label)
+            put("category", canonical.category)
+        }.toString()
+    }
+
+    fun getActiveToolId(profileId: String): String {
+        if (isNativeAvailable()) {
+            try {
+                nativeGetActiveToolId(profileId)
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { return it }
+            } catch (_: Throwable) {}
+        }
+        val norm = normProfileKey(profileId)
+        val raw = synchronized(workspaceSessionLock) {
+            activeToolsFallback[norm] ?: defaultToolIdForProfile(norm)
+        }
+        return resolveCanonicalTool(norm, raw).id
+    }
+
+    fun getToolCatalogJson(profileId: String): String {
+        if (isNativeAvailable()) {
+            try {
+                nativeGetToolCatalogJson(profileId)
+                    ?.takeIf { it.isNotBlank() && it != "[]" }
+                    ?.let { return it }
+            } catch (_: Throwable) {}
+        }
+        val arr = org.json.JSONArray()
+        getToolCatalog(profileId).forEach { t ->
+            arr.put(org.json.JSONObject().apply {
+                put("id", t.id); put("label", t.label); put("base_tool", t.baseTool); put("category", t.category)
+            })
+        }
+        return arr.toString()
+    }
+
+    fun resolveThemeTokens(
+        bg: Long,
+        panel: Long,
+        accent: Long,
+        text: Long,
+        isLight: Boolean
+    ): com.example.model.RustThemeTokens {
+        if (isNativeAvailable()) {
+            try {
+                val res = nativeResolveThemeTokens(bg.toInt(), panel.toInt(), accent.toInt(), text.toInt(), isLight)
+                if (res != null && res.size >= 16) {
+                    return com.example.model.RustThemeTokens.fromIntArray(res)
+                }
+            } catch (_: Throwable) {}
+        }
+        return com.example.model.RustThemeTokens.fromIntArray(
+            resolveThemeTokensFallback(bg.toInt(), panel.toInt(), accent.toInt(), text.toInt(), isLight)
+        )
+    }
+
+    fun propagateLinkedSwatchArgb(strokeColors: IntArray, oldArgb: Int, newArgb: Int): IntArray {
+        if (strokeColors.isEmpty()) return strokeColors
+        if (isNativeAvailable()) {
+            try {
+                val res = nativePropagateLinkedSwatchArgb(strokeColors, oldArgb, newArgb)
+                if (res != null && res.size == strokeColors.size) return res
+            } catch (_: Throwable) {}
+        }
+        val oldRgb = oldArgb and 0x00FFFFFF
+        val newRgb = newArgb and 0x00FFFFFF
+        return IntArray(strokeColors.size) { i ->
+            val c = strokeColors[i]
+            if ((c and 0x00FFFFFF) == oldRgb) (c and -0x1000000) or newRgb else c
+        }
+    }
+
+    fun evalScreentoneDotMask(x: Float, y: Float, frequencyLpi: Float, angleDeg: Float, density01: Float): Boolean {
+        if (isNativeAvailable()) {
+            try {
+                return nativeEvalScreentoneDotMask(x, y, frequencyLpi, angleDeg, density01)
+            } catch (_: Throwable) {}
+        }
+        if (!x.isFinite() || !y.isFinite()) return false
+        val freq = if (frequencyLpi.isFinite()) frequencyLpi.coerceIn(10f, 120f) else 60f
+        val rad = Math.toRadians((if (angleDeg.isFinite()) angleDeg else 45f).toDouble())
+        val dens = if (density01.isFinite()) density01.coerceIn(0f, 1f) else 0.3f
+        if (dens <= 0.001f) return false
+        if (dens >= 0.999f) return true
+        val cellPx = (300f / freq).coerceAtLeast(2.5f)
+        val ca = cos(rad).toFloat(); val sa = sin(rad).toFloat()
+        val rx = x * ca - y * sa
+        val ry = x * sa + y * ca
+        val lx = ((((rx / cellPx) % 1f) + 1f) % 1f) - 0.5f
+        val ly = ((((ry / cellPx) % 1f) + 1f) % 1f) - 0.5f
+        val dist = kotlin.math.sqrt(lx * lx + ly * ly)
+        val radius = kotlin.math.sqrt((dens / Math.PI.toFloat())) * 0.72f
+        return dist <= radius
+    }
+
+    fun closeGapLevelToPx(level: Int): Int {
+        if (isNativeAvailable()) {
+            try {
+                return nativeCloseGapLevelToPx(level)
+            } catch (_: Throwable) {}
+        }
+        return when (level.coerceIn(0, 5)) {
+            0 -> 0; 1 -> 1; 2 -> 2; 3 -> 4; 4 -> 6; else -> 8
+        }
+    }
+
+    fun applyFlaxColorEffectArgb(srcArgb: Int, effectMode: Int, amount01: Float, tintArgb: Int): Int {
+        if (isNativeAvailable()) {
+            try {
+                return nativeApplyFlaxColorEffectArgb(srcArgb, effectMode, amount01, tintArgb)
+            } catch (_: Throwable) {}
+        }
+        val amt = if (amount01.isFinite()) amount01.coerceIn(-1f, 1f) else 0f
+        val sa = ((srcArgb ushr 24) and 0xFF) / 255f
+        val sr = ((srcArgb ushr 16) and 0xFF) / 255f
+        val sg = ((srcArgb ushr 8) and 0xFF) / 255f
+        val sb = (srcArgb and 0xFF) / 255f
+        val tr = ((tintArgb ushr 16) and 0xFF) / 255f
+        val tg = ((tintArgb ushr 8) and 0xFF) / 255f
+        val tb = (tintArgb and 0xFF) / 255f
+        fun pack(a: Float, r: Float, g: Float, b: Float): Int =
+            ((kotlin.math.round(a.coerceIn(0f, 1f) * 255f).toInt()) shl 24) or
+                ((kotlin.math.round(r.coerceIn(0f, 1f) * 255f).toInt()) shl 16) or
+                ((kotlin.math.round(g.coerceIn(0f, 1f) * 255f).toInt()) shl 8) or
+                kotlin.math.round(b.coerceIn(0f, 1f) * 255f).toInt()
+        return when (effectMode) {
+            1 -> pack(sa * amt.coerceIn(0f, 1f), sr, sg, sb)
+            2 -> { val k = amt.coerceIn(0f, 1f); pack(sa, sr + (tr - sr) * k, sg + (tg - sg) * k, sb + (tb - sb) * k) }
+            3 -> if (amt >= 0f) pack(sa, sr + (1f - sr) * amt, sg + (1f - sg) * amt, sb + (1f - sb) * amt)
+            else { val s = 1f + amt; pack(sa, sr * s, sg * s, sb * s) }
+            4 -> { val k = (amt * 0.5f + 0.5f).coerceIn(0f, 1f); pack(sa * k, sr * 0.85f + tr * 0.15f, sg * 0.85f + tg * 0.15f, sb * 0.85f + tb * 0.15f) }
+            else -> srcArgb
+        }
+    }
+
+    fun evalFlaxTweenProgress(t01: Float, tweenMode: Int, easeNeg1To1: Float): Float {
+        if (isNativeAvailable()) {
+            try {
+                return nativeEvalFlaxTweenProgress(t01, tweenMode, easeNeg1To1)
+            } catch (_: Throwable) {}
+        }
+        val t = if (t01.isFinite()) t01.coerceIn(0f, 1f) else 0f
+        val ease = if (easeNeg1To1.isFinite()) easeNeg1To1.coerceIn(-1f, 1f) else 0f
+        return when (tweenMode) {
+            0 -> if (t >= 0.999f) 1f else 0f
+            1 -> if (kotlin.math.abs(ease) <= 1e-3f) t
+            else if (ease > 0f) 1f - Math.pow((1f - t).toDouble(), (1f + ease * 1.5f).toDouble()).toFloat()
+            else Math.pow(t.toDouble(), (1f + kotlin.math.abs(ease) * 1.5f).toDouble()).toFloat()
+            2 -> t * t * (3f - 2f * t)
+            3 -> if (t < 0.5f) 4f * t * t * t else 1f - Math.pow((-2f * t + 2f).toDouble(), 3.0).toFloat() * 0.5f
+            else -> t
+        }
+    }
+
+    private fun resolveThemeTokensFallback(bg: Int, panel: Int, accent: Int, text: Int, isLight: Boolean): IntArray {
+        fun unpack(c: Int): FloatArray = floatArrayOf(
+            ((c ushr 16) and 0xFF) / 255f,
+            ((c ushr 8) and 0xFF) / 255f,
+            (c and 0xFF) / 255f
+        )
+        fun pack(a: Int, r: Float, g: Float, b: Float): Int =
+            ((a and 0xFF) shl 24) or
+                (kotlin.math.round(r.coerceIn(0f, 1f) * 255f).toInt() shl 16) or
+                (kotlin.math.round(g.coerceIn(0f, 1f) * 255f).toInt() shl 8) or
+                kotlin.math.round(b.coerceIn(0f, 1f) * 255f).toInt()
+        fun lerpC(a: Int, b: Int, t: Float): Int {
+            val k = t.coerceIn(0f, 1f)
+            val au = unpack(a); val bu = unpack(b)
+            return pack(255, au[0] + (bu[0] - au[0]) * k, au[1] + (bu[1] - au[1]) * k, au[2] + (bu[2] - au[2]) * k)
+        }
+        fun lum(c: Int): Float { val u = unpack(c); return 0.2126f * u[0] + 0.7152f * u[1] + 0.0722f * u[2] }
+        return if (isLight) {
+            intArrayOf(
+                bg, panel, lerpC(panel, 0xFF000000.toInt(), 0.06f), lerpC(panel, 0xFF000000.toInt(), 0.12f),
+                lerpC(panel, text, 0.22f), accent, if (lum(accent) > 0.56f) 0xFF121418.toInt() else 0xFFFFFFFF.toInt(),
+                (accent and 0x00FFFFFF) or (0x4D shl 24), lerpC(bg, 0xFF000000.toInt(), 0.16f),
+                lerpC(text, panel, 0.14f), text, (text and 0x00FFFFFF) or (0xAD shl 24),
+                lerpC(bg, 0xFF000000.toInt(), 0.14f), 0xFFD93838.toInt(), 0xFFE08A00.toInt(), 0xFFD32F2F.toInt()
+            )
+        } else {
+            intArrayOf(
+                bg, panel, lerpC(panel, 0xFFFFFFFF.toInt(), 0.07f), lerpC(panel, 0xFF000000.toInt(), 0.26f),
+                lerpC(panel, text, 0.18f), accent, if (lum(accent) > 0.58f) 0xFF101216.toInt() else 0xFFFFFFFF.toInt(),
+                (accent and 0x00FFFFFF) or (0x55 shl 24), lerpC(bg, 0xFF000000.toInt(), 0.22f),
+                lerpC(text, panel, 0.10f), text, (text and 0x00FFFFFF) or (0xA8 shl 24),
+                lerpC(bg, 0xFF000000.toInt(), 0.36f), 0xFFE5484D.toInt(), 0xFFFFD166.toInt(), 0xFFFF6B6B.toInt()
+            )
+        }
+    }
+
+    private fun buildFactoryDockJson(profileRaw: String): String {
+        val norm = when (profileRaw.trim().uppercase()) {
+            "TONY_MODE", "TONY" -> "TONY_MODE"
+            "CLIP_MODE", "CLIP" -> "CLIP_MODE"
+            "CLIP_NEO", "CLIP_NEX", "NEO" -> "CLIP_NEO"
+            "FLAX_NEO", "FLAX" -> "FLAX_NEO"
+            else -> "KODANIMA_MOD"
+        }
+        fun panelObj(id: String, title: String, region: String, sizeDp: Double, minDp: Double, maxDp: Double, group: String, order: Int, collapsed: Boolean = false) =
+            org.json.JSONObject().apply {
+                put("id", id); put("title", title); put("region", region)
+                put("restore_region", if (region == "COLLAPSED_EDGE") "RIGHT" else region)
+                put("size_dp", sizeDp); put("min_size_dp", minDp); put("max_size_dp", maxDp)
+                put("collapsed", collapsed); put("visible", true); put("tab_group", group); put("tab_order", order)
+                put("float_x", 48.0); put("float_y", 72.0); put("float_w", 220.0); put("float_h", 260.0)
+            }
+        val arr = org.json.JSONArray()
+        val leftDp: Double; val rightDp: Double; val topDp: Double; val bottomDp: Double
+        when (norm) {
+            "TONY_MODE" -> {
+                arr.put(panelObj("tony_tools", "Tools", "LEFT", 34.0, 28.0, 48.0, "rail", 0))
+                arr.put(panelObj("tony_node_view", "Node View", "RIGHT", 196.0, 120.0, 340.0, "right_top", 0))
+                arr.put(panelObj("tony_colour", "Colour", "RIGHT", 196.0, 120.0, 340.0, "right_bottom", 0))
+                arr.put(panelObj("tony_tool_props", "Tool Properties", "RIGHT", 196.0, 120.0, 340.0, "right_bottom", 1))
+                arr.put(panelObj("tony_pegs", "Pegs / Deform", "RIGHT", 196.0, 120.0, 340.0, "right_bottom", 2))
+                arr.put(panelObj("tony_timeline", "Timeline / Xsheet", "BOTTOM", 134.0, 88.0, 280.0, "bottom", 0))
+                leftDp = 34.0; rightDp = 196.0; topDp = 0.0; bottomDp = 134.0
+            }
+            "CLIP_MODE" -> {
+                arr.put(panelObj("clip_tool_rail", "Tool", "LEFT", 28.0, 24.0, 44.0, "rail", 0))
+                arr.put(panelObj("clip_sub_tool", "Sub Tool", "LEFT", 152.0, 96.0, 280.0, "left_stack", 0))
+                arr.put(panelObj("clip_tool_prop", "Tool Property", "LEFT", 152.0, 96.0, 280.0, "left_stack", 1))
+                arr.put(panelObj("clip_color_wheel", "Color Wheel", "LEFT", 152.0, 96.0, 280.0, "left_stack", 2))
+                arr.put(panelObj("clip_navigator", "Navigator", "RIGHT", 168.0, 108.0, 300.0, "right_stack", 0))
+                arr.put(panelObj("clip_layer_prop", "Layer Property", "RIGHT", 168.0, 108.0, 300.0, "right_stack", 1))
+                arr.put(panelObj("clip_layers", "Layer", "RIGHT", 168.0, 108.0, 300.0, "right_stack", 2))
+                arr.put(panelObj("clip_timeline", "Timeline", "BOTTOM", 128.0, 88.0, 260.0, "bottom", 0))
+                leftDp = 152.0; rightDp = 168.0; topDp = 0.0; bottomDp = 128.0
+            }
+            "CLIP_NEO" -> {
+                arr.put(panelObj("neo_tool_pill", "Tools", "LEFT", 48.0, 44.0, 64.0, "pill", 0))
+                arr.put(panelObj("neo_layers_drawer", "Layers", "COLLAPSED_EDGE", 188.0, 140.0, 280.0, "drawer", 0, collapsed = true))
+                arr.put(panelObj("neo_frames_viewer", "Frames Viewer", "BOTTOM", 68.0, 56.0, 130.0, "bottom", 0))
+                leftDp = 48.0; rightDp = 188.0; topDp = 0.0; bottomDp = 68.0
+            }
+            "FLAX_NEO" -> {
+                arr.put(panelObj("flax_timeline", "Timeline", "BOTTOM", 126.0, 86.0, 260.0, "timeline", 0))
+                arr.put(panelObj("flax_properties", "Properties", "RIGHT", 186.0, 124.0, 320.0, "right_inspector", 0))
+                arr.put(panelObj("flax_library", "Library", "RIGHT", 186.0, 124.0, 320.0, "right_inspector", 1))
+                arr.put(panelObj("flax_tools", "Tools", "RIGHT", 52.0, 42.0, 72.0, "far_right_tools", 0))
+                leftDp = 0.0; rightDp = 186.0; topDp = 118.0; bottomDp = 126.0
+            }
+            else -> {
+                arr.put(panelObj("koda_tools", "Tools", "LEFT", 48.0, 40.0, 72.0, "left", 0))
+                arr.put(panelObj("koda_layers", "Layers", "RIGHT", 180.0, 120.0, 320.0, "right", 0))
+                arr.put(panelObj("koda_timeline", "Timeline", "BOTTOM", 120.0, 84.0, 240.0, "bottom", 0))
+                leftDp = 48.0; rightDp = 180.0; topDp = 0.0; bottomDp = 120.0
+            }
+        }
+        return org.json.JSONObject().apply {
+            put("profile", norm); put("panels", arr)
+            put("left_dock_dp", leftDp); put("right_dock_dp", rightDp)
+            put("top_dock_dp", topDp); put("bottom_dock_dp", bottomDp)
+            put("chrome_hidden", false); put("last_viewport_w_dp", 800.0); put("last_viewport_h_dp", 420.0)
+        }.toString()
+    }
+
+    private fun validateOrFactoryDockJson(
+        normProfile: String,
+        rawJson: String,
+        viewportWDp: Float,
+        viewportHDp: Float
+    ): Pair<String, Boolean> {
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty()) {
+            return clampDockLayoutFallbackJson(buildFactoryDockJson(normProfile), normProfile, viewportWDp, viewportHDp) to false
+        }
+        return try {
+            val obj = org.json.JSONObject(trimmed)
+            val savedProfile = normProfileKey(obj.optString("profile", ""))
+            val panels = obj.optJSONArray("panels")
+            val validProfile = obj.has("profile") && savedProfile == normProfile
+            var validPanels = panels != null && panels.length() > 0
+            if (validPanels && panels != null) {
+                for (i in 0 until panels.length()) {
+                    val p = panels.optJSONObject(i)
+                    if (p == null || p.optString("id").isBlank()) {
+                        validPanels = false; break
+                    }
+                    val size = p.optDouble("size_dp", Double.NaN)
+                    val minS = p.optDouble("min_size_dp", Double.NaN)
+                    val maxS = p.optDouble("max_size_dp", Double.NaN)
+                    if (!size.isFinite() || !minS.isFinite() || !maxS.isFinite() || minS <= 0.0 || maxS < minS) {
+                        validPanels = false; break
+                    }
+                }
+            }
+            if (validProfile && validPanels) {
+                obj.put("profile", normProfile)
+                clampDockLayoutFallbackJson(obj.toString(), normProfile, viewportWDp, viewportHDp) to false
+            } else {
+                clampDockLayoutFallbackJson(buildFactoryDockJson(normProfile), normProfile, viewportWDp, viewportHDp) to true
+            }
+        } catch (_: Throwable) {
+            clampDockLayoutFallbackJson(buildFactoryDockJson(normProfile), normProfile, viewportWDp, viewportHDp) to true
+        }
+    }
+
+    private fun clampDockLayoutFallbackJson(rawJson: String, profileId: String, viewportWDp: Float, viewportHDp: Float): String {
+        val norm = normProfileKey(profileId)
+        val obj = try { org.json.JSONObject(rawJson) } catch (_: Throwable) { org.json.JSONObject(buildFactoryDockJson(norm)) }
+        obj.put("profile", norm)
+        val vw = if (viewportWDp.isFinite() && viewportWDp > 0f) viewportWDp.coerceAtLeast(280f) else 800f
+        val vh = if (viewportHDp.isFinite() && viewportHDp > 0f) viewportHDp.coerceAtLeast(320f) else 420f
+        val isCompact = vw < 600f
+        val minCanvasW = if (isCompact) 84f else 180f
+        val isDual = norm == "CLIP_MODE"
+        val sideCap = if (isDual) ((vw - minCanvasW - 40f) * 0.48f).coerceAtLeast(84f)
+            else (vw * if (isCompact) 0.42f else 0.34f).coerceAtLeast(96f)
+        val maxVert = (vh * 0.44f).coerceAtLeast(76f)
+
+        val rawLeft = obj.optDouble("left_dock_dp", if (isDual) 120.0 else 0.0).toFloat()
+        val rawRight = obj.optDouble("right_dock_dp", 160.0).toFloat()
+        var leftDp = (if (rawLeft.isFinite()) rawLeft else if (isDual) 120f else 0f).coerceIn(if (isDual) 84f else 0f, sideCap)
+        var rightDp = (if (rawRight.isFinite()) rawRight else 160f).coerceIn(minOf(96f, sideCap), sideCap)
+
+        val railReserve = when (norm) {
+            "TONY_MODE" -> 34f
+            "CLIP_MODE" -> 30f
+            "FLAX_NEO" -> 54f
+            else -> 0f
+        }
+        val maxCombined = (vw - minCanvasW - railReserve).coerceAtLeast(96f)
+        val combined = leftDp + rightDp
+        if (combined > maxCombined && combined > 0.001f) {
+            val ratio = (maxCombined / combined).coerceIn(0f, 1f)
+            leftDp = (leftDp * ratio).coerceAtLeast(if (isDual) 68f else 0f)
+            rightDp = (maxCombined - leftDp).coerceAtLeast(72f)
+        }
+
+        val rawTop = obj.optDouble("top_dock_dp", 0.0).toFloat()
+        val rawBottom = obj.optDouble("bottom_dock_dp", 120.0).toFloat()
+        obj.put("left_dock_dp", leftDp.toDouble())
+        obj.put("right_dock_dp", rightDp.toDouble())
+        obj.put("top_dock_dp", (if (rawTop.isFinite()) rawTop else 0f).coerceIn(0f, maxVert).toDouble())
+        obj.put("bottom_dock_dp", (if (rawBottom.isFinite()) rawBottom else 120f).coerceIn(56f, maxVert).toDouble())
+        obj.put("last_viewport_w_dp", vw.toDouble())
+        obj.put("last_viewport_h_dp", vh.toDouble())
+        val panels = obj.optJSONArray("panels")
+        if (panels != null) {
+            for (i in 0 until panels.length()) {
+                val p = panels.optJSONObject(i) ?: continue
+                val minRaw = p.optDouble("min_size_dp", 64.0).toFloat()
+                val maxRaw = p.optDouble("max_size_dp", 280.0).toFloat()
+                val safeMin = (if (minRaw.isFinite()) minRaw else 64f).coerceIn(20f, 420f)
+                val safeMax = (if (maxRaw.isFinite()) maxRaw else 280f).coerceIn(safeMin, 640f)
+                val reg = p.optString("region", "RIGHT").uppercase()
+                val cap = when (reg) {
+                    "LEFT", "RIGHT" -> minOf(safeMax, sideCap).coerceAtLeast(safeMin)
+                    "TOP", "BOTTOM" -> minOf(safeMax, maxVert).coerceAtLeast(safeMin)
+                    else -> safeMax
+                }
+                val sRaw = p.optDouble("size_dp", safeMin.toDouble()).toFloat()
+                p.put("min_size_dp", safeMin.toDouble())
+                p.put("max_size_dp", safeMax.toDouble())
+                p.put("size_dp", (if (sRaw.isFinite()) sRaw else safeMin).coerceIn(safeMin, cap).toDouble())
+                val fwRaw = p.optDouble("float_w", 220.0).toFloat()
+                val fhRaw = p.optDouble("float_h", 240.0).toFloat()
+                val fw = (if (fwRaw.isFinite()) fwRaw else 220f).coerceIn(140f, (vw - 24f).coerceAtLeast(160f))
+                val fh = (if (fhRaw.isFinite()) fhRaw else 240f).coerceIn(120f, (vh - 64f).coerceAtLeast(140f))
+                val fxRaw = p.optDouble("float_x", 32.0).toFloat()
+                val fyRaw = p.optDouble("float_y", 64.0).toFloat()
+                val fx = (if (fxRaw.isFinite()) fxRaw else 32f).coerceIn(4f, (vw - fw - 4f).coerceAtLeast(4f))
+                val fy = (if (fyRaw.isFinite()) fyRaw else 64f).coerceIn(4f, (vh - fh - 4f).coerceAtLeast(4f))
+                p.put("float_w", fw.toDouble()); p.put("float_h", fh.toDouble())
+                p.put("float_x", fx.toDouble()); p.put("float_y", fy.toDouble())
+            }
+        }
+        return obj.toString()
+    }
+
+    private fun dispatchDockActionFallbackJson(
+        profileId: String,
+        currentJson: String,
+        action: String,
+        panelId: String,
+        regionId: String,
+        deltaA: Float,
+        deltaB: Float,
+        viewportWDp: Float,
+        viewportHDp: Float
+    ): String {
+        val norm = normProfileKey(profileId)
+        val (validatedJson, _) = validateOrFactoryDockJson(norm, currentJson, viewportWDp, viewportHDp)
+        val obj = org.json.JSONObject(validatedJson)
+        val da = if (deltaA.isFinite()) deltaA else 0f
+        val db = if (deltaB.isFinite()) deltaB else 0f
+        val panels = obj.optJSONArray("panels")
+        fun findPanel(): org.json.JSONObject? {
+            if (panels == null) return null
+            for (i in 0 until panels.length()) {
+                val p = panels.optJSONObject(i) ?: continue
+                if (p.optString("id") == panelId) return p
+            }
+            return null
+        }
+        when (action.trim().uppercase()) {
+            "TOGGLE_COLLAPSE" -> findPanel()?.let { p ->
+                if (p.optBoolean("collapsed", false)) {
+                    p.put("collapsed", false)
+                    p.put("region", p.optString("restore_region", "RIGHT"))
+                } else {
+                    val curR = p.optString("region", "RIGHT")
+                    if (curR != "COLLAPSED_EDGE") p.put("restore_region", curR)
+                    p.put("collapsed", true); p.put("region", "COLLAPSED_EDGE")
+                }
+            }
+            "SET_VISIBLE" -> findPanel()?.let { p ->
+                val vis = da >= 0.5f
+                p.put("visible", vis)
+                if (vis && p.optBoolean("collapsed", false)) {
+                    p.put("collapsed", false); p.put("region", p.optString("restore_region", "RIGHT"))
+                }
+            }
+            "MOVE_REGION" -> findPanel()?.let { p ->
+                val target = regionId.trim().uppercase().ifBlank { "RIGHT" }
+                if (target == "COLLAPSED_EDGE") {
+                    val curR = p.optString("region", "RIGHT")
+                    if (curR != "COLLAPSED_EDGE") p.put("restore_region", curR)
+                    p.put("collapsed", true)
+                } else {
+                    p.put("collapsed", false); p.put("restore_region", target)
+                }
+                p.put("region", target); p.put("visible", true)
+            }
+            "RESIZE_LEFT_DOCK" -> obj.put("left_dock_dp", obj.optDouble("left_dock_dp", 140.0) + da)
+            "RESIZE_RIGHT_DOCK" -> obj.put("right_dock_dp", obj.optDouble("right_dock_dp", 170.0) + da)
+            "RESIZE_TOP_DOCK" -> obj.put("top_dock_dp", obj.optDouble("top_dock_dp", 110.0) + da)
+            "RESIZE_BOTTOM_DOCK" -> obj.put("bottom_dock_dp", obj.optDouble("bottom_dock_dp", 120.0) + da)
+            "RESIZE_PANEL" -> findPanel()?.let { p -> p.put("size_dp", p.optDouble("size_dp", 160.0) + da) }
+            "MOVE_FLOATING" -> findPanel()?.let { p ->
+                p.put("region", "FLOATING"); p.put("collapsed", false)
+                p.put("float_x", p.optDouble("float_x", 48.0) + da)
+                p.put("float_y", p.optDouble("float_y", 72.0) + db)
+            }
+            "RESIZE_FLOATING" -> findPanel()?.let { p ->
+                p.put("float_w", p.optDouble("float_w", 220.0) + da)
+                p.put("float_h", p.optDouble("float_h", 260.0) + db)
+            }
+            "TOGGLE_CHROME_HIDDEN" -> obj.put("chrome_hidden", !obj.optBoolean("chrome_hidden", false))
+            "RESET_FACTORY" -> return clampDockLayoutFallbackJson(buildFactoryDockJson(profileId), profileId, viewportWDp, viewportHDp)
+        }
+        return clampDockLayoutFallbackJson(obj.toString(), profileId, viewportWDp, viewportHDp)
     }
 }

@@ -167,6 +167,12 @@ pub fn start_mdns_advertisement(
     daemon.register(svc_info).map_err(|e| LanEngineError::MdnsInitFailed(e.to_string()))?;
 
     if let Ok(mut guard) = mdns_mutex().lock() {
+        if let Some(old) = guard.take() {
+            if let Some(name) = old.fullname {
+                let _ = old.daemon.unregister(&name);
+            }
+            let _ = old.daemon.shutdown();
+        }
         *guard = Some(MdnsHandle {
             daemon,
             fullname: Some(fullname),
@@ -216,6 +222,9 @@ pub fn create_quic_server_endpoint(bind_addr: SocketAddr) -> Result<quinn::Endpo
     let endpoint = quinn::Endpoint::server(server_cfg, bind_addr)
         .map_err(|e| LanEngineError::QuicTransportError(e.to_string()))?;
     if let Ok(mut guard) = quic_mutex().lock() {
+        if let Some(old_ep) = guard.take() {
+            old_ep.close(0u32.into(), b"endpoint_replaced");
+        }
         *guard = Some(endpoint.clone());
     }
     Ok(endpoint)

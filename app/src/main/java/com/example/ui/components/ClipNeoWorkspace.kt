@@ -1,0 +1,529 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.DashboardCustomize
+import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.FormatColorFill
+import androidx.compose.material.icons.filled.Gesture
+import androidx.compose.material.icons.filled.IosShare
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Straighten
+import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import com.example.model.AnimationProject
+import com.example.model.ClipNeoBgMode
+import com.example.model.ClipNeoRulerMode
+import com.example.model.ClipNeoState
+import com.example.model.RustThemeTokens
+import com.example.model.ToolType
+
+/**
+ * Dedicated **Clip Neo** workspace (reference: minimalist paper studio, image #3).
+ * Clean canvas first: NO Windows menu bar, NO Clip Mode docks.
+ *
+ * Layout:
+ *  - Minimal top bar (`×`, project badge, `HIDE`/focus toggle, Export, `⋮` menu)
+ *  - Floating compact left vertical pill dock (`Brush`, `Eraser`, `Lasso`, `Bucket`, `Text`, `⋯`/Ruler)
+ *  - Right-edge collapsible `Layers` drawer tab (`<`) opening the sleek Layers Drawer
+ *  - Bottom horizontal strip (`AUDIO`, `UNDO`, `REDO`, `COPY`, `PASTE` | `Frames Viewer` + `+` | prev/play/next | `LAYER` count badge)
+ */
+@Composable
+fun ClipNeoWorkspace(
+    project: AnimationProject,
+    currentFrameIndex: Int,
+    activeLayerIndex: Int,
+    selectedTool: ToolType,
+    activeToolId: String = "brush",
+    canUndo: Boolean,
+    canRedo: Boolean,
+    isPlaying: Boolean,
+    onionSkinEnabled: Boolean,
+    neoState: ClipNeoState,
+    tokens: RustThemeTokens,
+    canvasStage: @Composable (Modifier) -> Unit,
+    onUpdateNeo: (ClipNeoState) -> Unit,
+    onBack: () -> Unit,
+    onSelectTool: (ToolType) -> Unit,
+    onSelectCanonicalTool: (rawId: String, mappedTool: ToolType) -> Unit = { _, t -> onSelectTool(t) },
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onCopyFrame: () -> Unit,
+    onPasteFrame: () -> Unit,
+    onSelectFrame: (Int) -> Unit,
+    onAddFrame: () -> Unit,
+    onPrevFrame: () -> Unit,
+    onNextFrame: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onToggleOnion: () -> Unit,
+    onToggleRuler: (ClipNeoRulerMode) -> Unit,
+    onSelectLayer: (Int) -> Unit,
+    onAddLayer: () -> Unit,
+    onToggleLayerVis: (Int) -> Unit,
+    onToggleLayerLock: (Int) -> Unit,
+    onChangeLayerOpacity: (Int, Float) -> Unit,
+    onDuplicateLayer: (Int) -> Unit,
+    onOpenAudio: () -> Unit,
+    onOpenExport: () -> Unit,
+    onOpenColorTheme: () -> Unit,
+    onOpenLayoutSwitcher: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var topOverflowOpen by remember { mutableStateOf(false) }
+    var rulerPopupOpen by remember { mutableStateOf(false) }
+    val activeFrame = project.frames.getOrNull(currentFrameIndex)
+    val layers = activeFrame?.layers ?: emptyList()
+
+    Box(modifier = modifier.fillMaxSize().background(Color(tokens.bg))) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Minimal top bar (hidden when user activates HIDE focus mode)
+            if (!neoState.chromeHidden) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .zIndex(3f)
+                        .background(Color(tokens.header))
+                        .statusBarsPadding()
+                        .height(40.dp)
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .clickable(onClick = onBack)
+                                .testTag("clip_neo_back_btn"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Sair", tint = Color(tokens.text), modifier = Modifier.size(18.dp))
+                        }
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(tokens.accent).copy(alpha = 0.16f))
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Text("CLIP NEO", color = Color(tokens.accent), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    // Center HIDE toggle pill (matches reference image!)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { onUpdateNeo(neoState.copy(chromeHidden = true)) }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                            .testTag("clip_neo_hide_btn"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("HIDE", color = Color(tokens.text), fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Box(
+                            Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .clickable(onClick = onOpenExport),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.IosShare, contentDescription = "Exportar", tint = Color(tokens.accent), modifier = Modifier.size(17.dp))
+                        }
+                        Box {
+                            Box(
+                                Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable { topOverflowOpen = true },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "Menu", tint = Color(tokens.text), modifier = Modifier.size(18.dp))
+                            }
+                            DropdownMenu(
+                                expanded = topOverflowOpen,
+                                onDismissRequest = { topOverflowOpen = false },
+                                modifier = Modifier.background(Color(tokens.panel)).border(0.8.dp, Color(tokens.border))
+                            ) {
+                                DropdownMenuItem(
+                                    onClick = { topOverflowOpen = false; onToggleOnion() },
+                                    text = { Text(if (onionSkinEnabled) "✓ Onion Skin" else "Onion Skin", color = Color(tokens.text), fontSize = 11.sp) }
+                                )
+                                ClipNeoBgMode.entries.forEach { bgm ->
+                                    DropdownMenuItem(
+                                        onClick = { topOverflowOpen = false; onUpdateNeo(neoState.copy(bgMode = bgm)) },
+                                        text = { Text("Fundo: ${bgm.labelPt}", color = if (neoState.bgMode == bgm) Color(tokens.accent) else Color(tokens.text), fontSize = 11.sp) }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    onClick = { topOverflowOpen = false; onOpenColorTheme() },
+                                    text = { Text("Tema de Cores…", color = Color(tokens.accent), fontSize = 11.sp) }
+                                )
+                                DropdownMenuItem(
+                                    onClick = { topOverflowOpen = false; onOpenLayoutSwitcher() },
+                                    text = { Text("Trocar Modo de Interface…", color = Color(tokens.text), fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Full-bleed paper canvas with floating left pill dock & right-edge Layers drawer
+            Box(modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+                canvasStage(Modifier.fillMaxSize().clipToBounds())
+
+                if (neoState.chromeHidden) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .statusBarsPadding()
+                            .padding(top = 6.dp)
+                            .clickable { onUpdateNeo(neoState.copy(chromeHidden = false)) },
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(tokens.panel).copy(alpha = 0.85f)
+                    ) {
+                        Text("SHOW UI", color = Color(tokens.accent), fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp))
+                    }
+                }
+
+                // Floating compact vertical pill dock on the left (matches reference image #3!)
+                if (!neoState.chromeHidden) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(start = 10.dp)
+                            .zIndex(8f)
+                            .shadow(8.dp, RoundedCornerShape(16.dp)),
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(tokens.panel).copy(alpha = 0.96f),
+                        border = androidx.compose.foundation.BorderStroke(0.8.dp, Color(tokens.border))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Default.DragHandle, contentDescription = null, tint = Color(tokens.textDim), modifier = Modifier.size(14.dp))
+                            val pills = listOf(
+                                Triple("brush", Icons.Default.Brush, ToolType.BRUSH),
+                                Triple("eraser", Icons.Default.Gesture, ToolType.ERASER),
+                                Triple("lasso", Icons.Default.SelectAll, ToolType.LASSO),
+                                Triple("bucket", Icons.Default.FormatColorFill, ToolType.BUCKET),
+                                Triple("text", Icons.Default.TextFields, ToolType.TEXT)
+                            )
+                            pills.forEach { (id, icon, tool) ->
+                                val active = activeToolId.equals(id, ignoreCase = true) || selectedTool == tool
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(if (active) Color(tokens.accent) else Color.Transparent)
+                                        .clickable { onSelectCanonicalTool(id, tool) }
+                                        .testTag("clip_neo_tool_$id"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        icon,
+                                        contentDescription = tool.labelPt,
+                                        tint = if (active) tokens.accentFgColor else tokens.iconColor,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            }
+                            Box {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(if (neoState.rulerMode != ClipNeoRulerMode.NONE) Color(tokens.accent).copy(0.25f) else Color.Transparent)
+                                        .clickable { rulerPopupOpen = true },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Default.MoreHoriz, contentDescription = "Régua e mais", tint = Color(tokens.text), modifier = Modifier.size(18.dp))
+                                }
+                                DropdownMenu(
+                                    expanded = rulerPopupOpen,
+                                    onDismissRequest = { rulerPopupOpen = false },
+                                    modifier = Modifier.background(Color(tokens.panel)).border(0.8.dp, Color(tokens.border))
+                                ) {
+                                    ClipNeoRulerMode.entries.forEach { rm ->
+                                        DropdownMenuItem(
+                                            onClick = { rulerPopupOpen = false; onToggleRuler(rm) },
+                                            text = { Text("Régua: ${rm.labelPt}", color = if (neoState.rulerMode == rm) Color(tokens.accent) else Color(tokens.text), fontSize = 11.sp) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Collapsible right-edge Layers drawer + handle chevron
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .zIndex(8f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            modifier = Modifier
+                                .clickable { onUpdateNeo(neoState.copy(drawerExpanded = !neoState.drawerExpanded)) }
+                                .testTag("clip_neo_drawer_toggle"),
+                            shape = RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp),
+                            color = Color(tokens.panel),
+                            border = androidx.compose.foundation.BorderStroke(0.8.dp, Color(tokens.border))
+                        ) {
+                            Icon(
+                                if (neoState.drawerExpanded) Icons.Default.ChevronRight else Icons.Default.ChevronLeft,
+                                contentDescription = "Camadas",
+                                tint = Color(tokens.text),
+                                modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp).size(16.dp)
+                            )
+                        }
+                        if (neoState.drawerExpanded) {
+                            Surface(
+                                modifier = Modifier
+                                    .width(196.dp)
+                                    .padding(end = 6.dp)
+                                    .shadow(8.dp, RoundedCornerShape(12.dp)),
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(tokens.panel),
+                                border = androidx.compose.foundation.BorderStroke(0.8.dp, Color(tokens.border))
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(8.dp).verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Camadas (${layers.size})", color = Color(tokens.text), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        Box(
+                                            Modifier.clip(RoundedCornerShape(6.dp)).background(Color(tokens.accent)).clickable(onClick = onAddLayer).padding(horizontal = 6.dp, vertical = 2.dp)
+                                        ) { Text("+ Nova", color = tokens.accentFgColor, fontSize = 9.sp, fontWeight = FontWeight.Bold) }
+                                    }
+                                    layers.forEachIndexed { idx, layer ->
+                                        val sel = idx == activeLayerIndex
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(if (sel) tokens.timelineSelectionColor else Color(tokens.panelAlt))
+                                                .border(if (sel) 1.dp else 0.4.dp, if (sel) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(8.dp))
+                                                .clickable { onSelectLayer(idx) }
+                                                .padding(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Icon(
+                                                    if (layer.isVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                                    contentDescription = "Visibilidade",
+                                                    tint = if (layer.isVisible) Color(tokens.text) else Color(tokens.textDim),
+                                                    modifier = Modifier.size(14.dp).clickable { onToggleLayerVis(idx) }
+                                                )
+                                                Text(layer.name, color = Color(tokens.text), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                                Icon(Icons.Default.ContentCopy, contentDescription = "Duplicar", tint = Color(tokens.textDim), modifier = Modifier.size(12.dp).clickable { onDuplicateLayer(idx) })
+                                                Icon(
+                                                    if (layer.isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                                                    contentDescription = "Travar",
+                                                    tint = if (layer.isLocked) tokens.warningColor else Color(tokens.textDim),
+                                                    modifier = Modifier.size(12.dp).clickable { onToggleLayerLock(idx) }
+                                                )
+                                            }
+                                            if (sel) {
+                                                Slider(
+                                                    value = layer.opacity.coerceIn(0.05f, 1f),
+                                                    onValueChange = { onChangeLayerOpacity(idx, it) },
+                                                    valueRange = 0.05f..1f,
+                                                    modifier = Modifier.height(14.dp),
+                                                    colors = SliderDefaults.colors(thumbColor = Color(tokens.accent), activeTrackColor = Color(tokens.accent))
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text("Fundo: ${neoState.bgMode.labelPt}", color = Color(tokens.textDim), fontSize = 9.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Bottom Frames Viewer bar (exact reference image #3!)
+            if (!neoState.chromeHidden) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(66.dp)
+                        .zIndex(3f)
+                        .background(Color(tokens.header))
+                        .border(0.5.dp, Color(tokens.border))
+                        .padding(horizontal = 6.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    NeoBottomAction(Icons.Default.VolumeUp, "AUDIO", true, tokens, onOpenAudio)
+                    NeoBottomAction(Icons.AutoMirrored.Filled.Undo, "UNDO", canUndo, tokens, onUndo)
+                    NeoBottomAction(Icons.AutoMirrored.Filled.Redo, "REDO", canRedo, tokens, onRedo)
+                    NeoBottomAction(Icons.Default.ContentCopy, "COPY", true, tokens, onCopyFrame)
+                    NeoBottomAction(Icons.Default.ContentPaste, "PASTE", true, tokens, onPasteFrame)
+
+                    LazyRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        itemsIndexed(project.frames) { idx, frame ->
+                            val sel = idx == currentFrameIndex
+                            Box(
+                                modifier = Modifier
+                                    .width(66.dp)
+                                    .height(46.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .border(if (sel) 2.5.dp else 1.dp, if (sel) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(8.dp))
+                                    .clickable { onSelectFrame(idx) }
+                                    .testTag("clip_neo_frame_$idx")
+                            ) {
+                                FrameMiniThumbnail(
+                                    frame = frame,
+                                    projectWidth = project.resolution.width,
+                                    projectHeight = project.resolution.height,
+                                    paperColor = Color(neoState.bgColorArgb),
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(2.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(if (sel) Color(tokens.accent) else Color.Black.copy(alpha = 0.6f))
+                                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                                ) {
+                                    Text("${idx + 1}", color = if (sel) tokens.accentFgColor else Color.White, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .width(56.dp)
+                                    .height(46.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(tokens.panelAlt))
+                                    .border(1.dp, Color(tokens.border), RoundedCornerShape(8.dp))
+                                    .clickable(onClick = onAddFrame)
+                                    .testTag("clip_neo_add_frame_btn"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = "Adicionar quadro", tint = Color(tokens.text), modifier = Modifier.size(20.dp))
+                            }
+                        }
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Icon(Icons.Default.SkipPrevious, contentDescription = "Anterior", tint = Color(tokens.text), modifier = Modifier.size(18.dp).clickable(onClick = onPrevFrame))
+                        Icon(
+                            if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = "Play",
+                            tint = Color(tokens.accent),
+                            modifier = Modifier.size(24.dp).clickable(onClick = onTogglePlay)
+                        )
+                        Icon(Icons.Default.SkipNext, contentDescription = "Próximo", tint = Color(tokens.text), modifier = Modifier.size(18.dp).clickable(onClick = onNextFrame))
+                    }
+
+                    NeoBottomAction(Icons.Default.Layers, "${layers.size}", true, tokens) {
+                        onUpdateNeo(neoState.copy(drawerExpanded = !neoState.drawerExpanded))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NeoBottomAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    enabled: Boolean,
+    tokens: RustThemeTokens,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 3.dp, vertical = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(1.dp)
+    ) {
+        Icon(icon, contentDescription = label, tint = if (enabled) Color(tokens.text) else Color(tokens.textDim).copy(0.4f), modifier = Modifier.size(15.dp))
+        Text(label, color = if (enabled) Color(tokens.textDim) else Color(tokens.textDim).copy(0.4f), fontSize = 6.5.sp, fontWeight = FontWeight.Bold)
+    }
+}

@@ -856,12 +856,20 @@ pub unsafe fn blit_dirty_rect_to_android_surface(
     #[cfg(target_os = "android")]
     {
         const WINDOW_FORMAT_RGBA_8888: i32 = 1;
+        const WINDOW_FORMAT_RGBX_8888: i32 = 2;
         if jni_env_ptr.is_null()
             || surface_jobject.is_null()
             || src_w == 0
             || src_h == 0
-            || src_rgba.len() < src_w.saturating_mul(src_h)
+            || src_w > i32::MAX as usize
+            || src_h > i32::MAX as usize
         {
+            return false;
+        }
+        let Some(src_pixels) = src_w.checked_mul(src_h) else {
+            return false;
+        };
+        if src_rgba.len() < src_pixels {
             return false;
         }
         let Some(api) = resolve_ndk_window_api() else {
@@ -871,7 +879,10 @@ pub unsafe fn blit_dirty_rect_to_android_surface(
         if win.is_null() {
             return false;
         }
-        let _ = (api.set_buffers_geometry)(win, src_w as i32, src_h as i32, WINDOW_FORMAT_RGBA_8888);
+        let geom_rc = (api.set_buffers_geometry)(win, src_w as i32, src_h as i32, WINDOW_FORMAT_RGBA_8888);
+        if geom_rc != 0 {
+            // Still attempt lock only if existing buffer format is verified RGBA_8888/RGBX_8888 below.
+        }
 
         let rx0 = min_x.min(src_w.saturating_sub(1));
         let ry0 = min_y.min(src_h.saturating_sub(1));
@@ -879,10 +890,10 @@ pub unsafe fn blit_dirty_rect_to_android_surface(
         let ry1 = max_y.clamp(ry0, src_h.saturating_sub(1));
 
         let mut rect = NativeRect {
-            left: rx0 as i32,
-            top: ry0 as i32,
-            right: (rx1 + 1) as i32,
-            bottom: (ry1 + 1) as i32,
+            left: rx0.min(i32::MAX as usize) as i32,
+            top: ry0.min(i32::MAX as usize) as i32,
+            right: rx1.saturating_add(1).min(i32::MAX as usize) as i32,
+            bottom: ry1.saturating_add(1).min(i32::MAX as usize) as i32,
         };
         let mut buf = NativeWindowBuffer {
             width: 0,
@@ -893,7 +904,19 @@ pub unsafe fn blit_dirty_rect_to_android_surface(
             reserved: [0; 6],
         };
         let locked = (api.lock)(win, &mut buf, &mut rect);
-        if locked != 0 || buf.bits.is_null() || buf.stride <= 0 || buf.width <= 0 || buf.height <= 0 {
+        let format_ok = buf.format == WINDOW_FORMAT_RGBA_8888 || buf.format == WINDOW_FORMAT_RGBX_8888;
+        let ptr_aligned = !buf.bits.is_null() && (buf.bits as usize) % std::mem::align_of::<u32>() == 0;
+        if locked != 0
+            || !format_ok
+            || !ptr_aligned
+            || buf.stride <= 0
+            || buf.width <= 0
+            || buf.height <= 0
+            || buf.stride < buf.width
+        {
+            if locked == 0 {
+                let _ = (api.unlock_and_post)(win);
+            }
             (api.release)(win);
             return false;
         }
@@ -901,21 +924,32 @@ pub unsafe fn blit_dirty_rect_to_android_surface(
         let dst_stride = buf.stride as usize;
         let dst_h = buf.height as usize;
         let dst_w = buf.width as usize;
+        let Some(total_dst) = dst_stride.checked_mul(dst_h) else {
+            let _ = (api.unlock_and_post)(win);
+            (api.release)(win);
+            return false;
+        };
         let safe_rx0 = rx0.min(dst_w.saturating_sub(1));
         let safe_ry0 = ry0.min(dst_h.saturating_sub(1));
         let safe_rx1 = rx1.min(dst_w.saturating_sub(1));
         let safe_ry1 = ry1.min(dst_h.saturating_sub(1));
-        let total_dst = dst_stride.saturating_mul(dst_h);
         let dst_slice = std::slice::from_raw_parts_mut(buf.bits as *mut u32, total_dst);
 
         if safe_rx1 >= safe_rx0 && safe_ry1 >= safe_ry0 {
             let copy_w = safe_rx1 - safe_rx0 + 1;
             for y in safe_ry0..=safe_ry1 {
-                let s_off = y.saturating_mul(src_w).saturating_add(safe_rx0);
-                let d_off = y.saturating_mul(dst_stride).saturating_add(safe_rx0);
+                let Some(s_off) = y.checked_mul(src_w).and_then(|o| o.checked_add(safe_rx0)) else {
+                    break;
+                };
+                let Some(d_off) = y.checked_mul(dst_stride).and_then(|o| o.checked_add(safe_rx0)) else {
+                    break;
+                };
+                let (Some(s_end), Some(d_end)) = (s_off.checked_add(copy_w), d_off.checked_add(copy_w)) else {
+                    break;
+                };
                 if let (Some(src_row), Some(dst_row)) = (
-                    src_rgba.get(s_off..s_off.saturating_add(copy_w)),
-                    dst_slice.get_mut(d_off..d_off.saturating_add(copy_w)),
+                    src_rgba.get(s_off..s_end),
+                    dst_slice.get_mut(d_off..d_end),
                 ) {
                     dst_row.copy_from_slice(src_row);
                 }

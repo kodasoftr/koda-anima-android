@@ -72,19 +72,9 @@ object MangaExportShareEngine {
         canvas.drawBitmap(composed, 0f, 0f, null)
         composed.recycle()
 
-        // 3. Vector Panels, Balloons & Loose SFX Texts in Page Space
+        // 3. Balloons & Loose SFX Texts in Page Space (Z-ordered Koma backings & borders are already composited above)
         canvas.save()
         canvas.scale(scale, scale)
-        for (panel in page.panels) {
-            val path = MangaPanelEngine.buildPanelPath(panel)
-            val pPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = panel.borderWidth
-                strokeJoin = Paint.Join.MITER
-                color = panel.borderColor.toInt()
-            }
-            canvas.drawPath(path, pPaint)
-        }
         for (balloon in page.balloons) {
             MangaBalloonEngine.drawBalloon(canvas, balloon, project.embeddedFonts, context, isSelected = false)
         }

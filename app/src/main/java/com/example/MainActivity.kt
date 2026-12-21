@@ -156,12 +156,20 @@ class MainActivity : ComponentActivity() {
                                     MangaEditorScreen(viewModel = viewModel)
                                 }
                                 AppScreen.EDITOR -> {
-                                    when (uiState.preferences.uiMode) {
-                                        AppUiMode.PC -> {
-                                            PcEditorScreen(viewModel = viewModel)
-                                        }
-                                        AppUiMode.MOBILE -> {
-                                            AnimationEditorScreen(viewModel = viewModel)
+                                    val wsTheme = uiState.preferences.workspaceUiTheme
+                                    if (wsTheme != com.example.model.WorkspaceUiTheme.KODANIMA_MOD) {
+                                        com.example.ui.screens.WorkspaceThemeEditorScreen(
+                                            viewModel = viewModel,
+                                            workspaceTheme = wsTheme
+                                        )
+                                    } else {
+                                        when (uiState.preferences.uiMode) {
+                                            AppUiMode.PC -> {
+                                                PcEditorScreen(viewModel = viewModel)
+                                            }
+                                            AppUiMode.MOBILE -> {
+                                                AnimationEditorScreen(viewModel = viewModel)
+                                            }
                                         }
                                     }
                                 }

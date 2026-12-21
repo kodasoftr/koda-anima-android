@@ -79,12 +79,15 @@ pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeIngestStyl
         }
         // SAFETY: `ptr` verified non-null, 4-byte aligned, `cap >= 20` bytes (5 floats).
         let floats = unsafe { std::slice::from_raw_parts(ptr as *const f32, 5) };
+        if !floats.iter().all(|v| v.is_finite()) {
+            return JFloatArray::default();
+        }
         let sample = StylusSample {
             x: floats[0],
             y: floats[1],
-            pressure: floats[2],
-            tilt_x: floats[3],
-            tilt_y: floats[4],
+            pressure: floats[2].clamp(0.0, 2.0),
+            tilt_x: floats[3].clamp(-90.0, 90.0),
+            tilt_y: floats[4].clamp(-90.0, 90.0),
             timestamp_ms: timestamp_ms.max(0) as u64,
         };
         let pred = match render_engine::global_engine_core().lock() {
@@ -754,7 +757,8 @@ pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeStampCusto
             .map(|s| s.into())
             .unwrap_or_default();
 
-        let p_len = env.get_array_length(&points_5f).unwrap_or(0).max(0) as usize;
+        const MAX_BRUSH_FLOATS: usize = 65_536;
+        let p_len = (env.get_array_length(&points_5f).unwrap_or(0).max(0) as usize).min(MAX_BRUSH_FLOATS);
         if p_len < 5 {
             return JNI_FALSE;
         }
@@ -1219,5 +1223,152 @@ pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeUnpackKhqZ
         out_arr
     })
 }
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeConfigureContinuousCanvasJson<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    min_zoom: jfloat,
+    max_zoom: jfloat,
+    anisotropy: jfloat,
+    requested_zoom: jfloat,
+    max_mip_levels: jint,
+) -> JString<'local> {
+    jni_catch(JString::default(), || {
+        let mut core = match crate::render_engine::global_engine_core().lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        core.continuous_filter.zoom_min = if min_zoom.is_finite() {
+            min_zoom.clamp(0.01, 1.0)
+        } else {
+            crate::continuous_canvas::DEFAULT_MIN_ZOOM
+        };
+        core.continuous_filter.zoom_max = if max_zoom.is_finite() {
+            max_zoom.clamp(1.0, 100.0)
+        } else {
+            crate::continuous_canvas::DEFAULT_MAX_ZOOM
+        };
+        core.continuous_filter.anisotropy = if anisotropy.is_finite() {
+            anisotropy.clamp(1.0, 16.0)
+        } else {
+            crate::continuous_canvas::DEFAULT_ANISOTROPY
+        };
+        core.continuous_filter.continuous_mipmap_enabled = true;
+        core.continuous_filter.chunk_pipeline_enabled = false;
+        let plan = core.plan_continuous(requested_zoom, max_mip_levels);
+        let json = serde_json::to_string(&plan).unwrap_or_else(|_| "{}".to_string());
+        env.new_string(json).unwrap_or_default()
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeCommitStrokeDirtyRectArgb<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    layer_dst_argb: JIntArray<'local>,
+    dst_w: jint,
+    dst_h: jint,
+    patch_argb: JIntArray<'local>,
+    patch_x: jint,
+    patch_y: jint,
+    patch_w: jint,
+    patch_h: jint,
+    opacity: jfloat,
+) -> JIntArray<'local> {
+    jni_catch(JIntArray::default(), || {
+        let dw = dst_w.max(0) as usize;
+        let dh = dst_h.max(0) as usize;
+        let pw = patch_w.max(0) as usize;
+        let ph = patch_h.max(0) as usize;
+        let Some(dst_total) = dw.checked_mul(dh) else {
+            return JIntArray::default();
+        };
+        let Some(patch_total) = pw.checked_mul(ph) else {
+            return JIntArray::default();
+        };
+        if dst_total == 0 || patch_total == 0 {
+            return JIntArray::default();
+        }
+        let mut dst_i32 = vec![0i32; dst_total];
+        let mut patch_i32 = vec![0i32; patch_total];
+        if env.get_int_array_region(&layer_dst_argb, 0, &mut dst_i32).is_err()
+            || env.get_int_array_region(&patch_argb, 0, &mut patch_i32).is_err()
+        {
+            return JIntArray::default();
+        }
+        let mut dst_u32: Vec<u32> = dst_i32.into_iter().map(|v| v as u32).collect();
+        let patch_u32: Vec<u32> = patch_i32.into_iter().map(|v| v as u32).collect();
+        let dirty = crate::continuous_canvas::commit_patch_dirty_rect_argb(
+            &mut dst_u32,
+            dw,
+            dh,
+            &patch_u32,
+            patch_x,
+            patch_y,
+            pw,
+            ph,
+            opacity,
+        );
+        if dirty[4] == 1 {
+            let out_dst_i32: Vec<jint> = dst_u32.into_iter().map(|v| v as jint).collect();
+            if env.set_int_array_region(&layer_dst_argb, 0, &out_dst_i32).is_err() {
+                return JIntArray::default();
+            }
+        }
+        let Ok(out_dirty) = env.new_int_array(5) else {
+            return JIntArray::default();
+        };
+        let _ = env.set_int_array_region(&out_dirty, 0, &dirty);
+        out_dirty
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeGenerateMipLevelArgb<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    src_argb: JIntArray<'local>,
+    src_w: jint,
+    src_h: jint,
+) -> JIntArray<'local> {
+    jni_catch(JIntArray::default(), || {
+        let sw = src_w.max(0) as usize;
+        let sh = src_h.max(0) as usize;
+        let Some(total) = sw.checked_mul(sh) else {
+            return JIntArray::default();
+        };
+        if total == 0 {
+            return JIntArray::default();
+        }
+        let mut raw = vec![0i32; total];
+        if env.get_int_array_region(&src_argb, 0, &mut raw).is_err() {
+            return JIntArray::default();
+        }
+        let src_u32: Vec<u32> = raw.into_iter().map(|v| v as u32).collect();
+        let (mip_u32, _mw, _mh) = crate::continuous_canvas::generate_mip_level_argb(&src_u32, sw, sh);
+        let Ok(out_arr) = env.new_int_array(mip_u32.len() as i32) else {
+            return JIntArray::default();
+        };
+        let mip_i32: Vec<jint> = mip_u32.into_iter().map(|v| v as jint).collect();
+        if env.set_int_array_region(&out_arr, 0, &mip_i32).is_err() {
+            return JIntArray::default();
+        }
+        out_arr
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeSelectContinuousMipLevel(
+    _env: JNIEnv,
+    _cls: JClass,
+    screen_px_per_proj_px: jfloat,
+    max_levels: jint,
+) -> jint {
+    jni_catch(0, || {
+        crate::continuous_canvas::select_mip_level_for_scale(screen_px_per_proj_px, max_levels)
+    })
+}
+
 
 

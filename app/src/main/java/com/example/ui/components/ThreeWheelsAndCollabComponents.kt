@@ -28,9 +28,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Architecture
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.DashboardCustomize
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FilterNone
@@ -44,6 +46,7 @@ import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Tune
@@ -301,6 +304,10 @@ fun ExtraToolsFloatingMenu(
     onSelectCanvas3DRenderMode: ((Canvas3DBackgroundRenderMode) -> Unit)? = null,
     symbolCount: Int = 0,
     onOpenSymbolLibrary: (() -> Unit)? = null,
+    isProStudioActive: Boolean = false,
+    onOpenProStudio: (() -> Unit)? = null,
+    onOpenProQuickSearch: (() -> Unit)? = null,
+    onOpenWorkspaceTheme: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     BoxWithConstraints(modifier = modifier) {
@@ -445,6 +452,43 @@ fun ExtraToolsFloatingMenu(
                         modifier = Modifier.testTag("extra_menu_symbol_library_btn")
                     ) {
                         onOpenSymbolLibrary(); onDismiss()
+                    }
+                }
+                if (onOpenProStudio != null) {
+                    ExtraToolRow(
+                        icon = Icons.Default.AutoAwesome,
+                        label = "Estúdio Pro (Lip-Sync, Curvas, IK)",
+                        isActive = isProStudioActive,
+                        textColor = textColor,
+                        accentColor = accentColor,
+                        trailingActionText = "Pro",
+                        modifier = Modifier.testTag("three_wheels_pro_studio_btn")
+                    ) {
+                        onOpenProStudio(); onDismiss()
+                    }
+                }
+                if (onOpenProQuickSearch != null) {
+                    ExtraToolRow(
+                        icon = Icons.Default.Search,
+                        label = "Guia & Busca Rápida",
+                        isActive = false,
+                        textColor = textColor,
+                        accentColor = accentColor,
+                        modifier = Modifier.testTag("three_wheels_pro_search_btn")
+                    ) {
+                        onOpenProQuickSearch(); onDismiss()
+                    }
+                }
+                if (onOpenWorkspaceTheme != null) {
+                    ExtraToolRow(
+                        icon = Icons.Default.DashboardCustomize,
+                        label = "Tema de Interface (Tony/Clip/Nex/Flax)",
+                        isActive = false,
+                        textColor = textColor,
+                        accentColor = accentColor,
+                        modifier = Modifier.testTag("three_wheels_workspace_theme_btn")
+                    ) {
+                        onOpenWorkspaceTheme(); onDismiss()
                     }
                 }
                 if (onOpenCameraTimeline != null) {

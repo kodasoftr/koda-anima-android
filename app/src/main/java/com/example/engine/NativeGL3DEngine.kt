@@ -362,7 +362,9 @@ object NativeGL3DEngine {
         while (t + 2 < indices.size) {
             val i0 = indices[t]; val i1 = indices[t + 1]; val i2 = indices[t + 2]
             t += 3
-            if (i0 in 0 until vCount && i1 in 0 until vCount && i2 in 0 until vCount) {
+            if (i0 in 0 until vCount && i1 in 0 until vCount && i2 in 0 until vCount &&
+                i0 <= 0xFFFF && i1 <= 0xFFFF && i2 <= 0xFFFF
+            ) {
                 validIndices.add(i0.toShort())
                 validIndices.add(i1.toShort())
                 validIndices.add(i2.toShort())
@@ -382,7 +384,7 @@ object NativeGL3DEngine {
             vboFloatArr = FloatArray(expandedVCount * strideFloats)
             iboShortArr = ShortArray(expandedVCount) { it.toShort() }
             for (k in 0 until expandedVCount) {
-                val vi = validIndices[k].toInt()
+                val vi = validIndices[k].toInt() and 0xFFFF
                 val vo = vi * 3
                 val uvo = vi * 2
                 val dst = k * strideFloats

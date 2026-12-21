@@ -34,6 +34,7 @@ object PreferencesStorageManager {
 
     // Keys
     private const val KEY_UI_MODE = "pref_ui_mode"
+    private const val KEY_WORKSPACE_UI_THEME = "pref_workspace_ui_theme"
     private const val KEY_THEME_ID = "pref_theme_id"
     private const val KEY_TIMELINE_LAYOUT = "pref_timeline_layout"
     private const val KEY_UI_SCALE = "pref_ui_scale"
@@ -136,6 +137,9 @@ object PreferencesStorageManager {
 
         return AppPreferences(
             uiMode = uiMode,
+            workspaceUiTheme = com.example.model.WorkspaceUiTheme.fromId(
+                sp.getString(KEY_WORKSPACE_UI_THEME, com.example.model.WorkspaceUiTheme.KODANIMA_MOD.id)
+            ),
             theme = theme,
             timelineLayoutMode = timelineLayoutMode,
             tabletSettings = tabletSettings,
@@ -438,6 +442,7 @@ object PreferencesStorageManager {
 
         sp.edit()
             .putString(KEY_UI_MODE, preferences.uiMode.name)
+            .putString(KEY_WORKSPACE_UI_THEME, preferences.workspaceUiTheme.id)
             .putInt(KEY_THEME_ID, preferences.theme.id)
             .putInt(KEY_TIMELINE_LAYOUT, preferences.timelineLayoutMode.id)
             .putFloat(KEY_UI_SCALE, preferences.uiScale)

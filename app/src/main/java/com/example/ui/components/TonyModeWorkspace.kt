@@ -1,0 +1,601 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.Colorize
+import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.Create
+import androidx.compose.material.icons.filled.FormatColorFill
+import androidx.compose.material.icons.filled.Gesture
+import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.NearMe
+import androidx.compose.material.icons.filled.OpenWith
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.Timeline
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import com.example.model.AnimationProject
+import com.example.model.DockLayoutState
+import com.example.model.DockRegion
+import com.example.model.HarmonyNodeType
+import com.example.model.HarmonyWorkspaceState
+import com.example.model.RustThemeTokens
+import com.example.model.ToolType
+import com.example.model.TonyArtLayer
+import com.example.model.TonyModeState
+
+/**
+ * Dedicated **Tony Mode** workspace (reference: node/cut-out vector studio).
+ * Strictly isolated from Clip Mode — zero Clip Mode Sub Tool / Layer Property docks recycled.
+ *
+ * Layout:
+ *  - Top menu bar (`File | Edit | View | Play | Insert | Scene | Drawing | Animation | Windows | Help`)
+ *    + compact scene toolbar (`Default`, Play, Loop, Frame, Start/Stop, FPS)
+ *  - Far-left vertical tool rail (`Select`, `Transform`, `Contour`, `Text`, `Brush`, `Pencil`,
+ *    `Paint`, `Eraser`, `Cutter`, `Eyedropper`, `Deformer`, `Onion`)
+ *  - Center viewport with `Drawing | Camera` tabs + Art Layer strip (`O`, `L`, `C`, `U`) on right edge
+ *    + bottom camera status bar (`%`, pivot/tool, `Fr`, Art Layer)
+ *  - Right dock split: Top `Node View` (+ Cutter/Glow/Blur/Shadow/Colour-Scale/Transparency)
+ *    & Bottom tabbed `Colour | Tool Properties | Pegs | Subst`
+ *  - Bottom `Timeline | Xsheet`
+ */
+@Composable
+fun TonyModeWorkspace(
+    project: AnimationProject,
+    currentFrameIndex: Int,
+    activeLayerIndex: Int,
+    selectedTool: ToolType,
+    activeToolId: String = tonyState.activeToolId,
+    brushSize: Float,
+    brushOpacity: Float,
+    zoom: Float,
+    isPlaying: Boolean,
+    onionSkinEnabled: Boolean,
+    harmonyState: HarmonyWorkspaceState,
+    tonyState: TonyModeState,
+    showXsheet: Boolean,
+    dockLayout: DockLayoutState,
+    tokens: RustThemeTokens,
+    density: Float,
+    canvasStage: @Composable (Modifier) -> Unit,
+    onUpdateTony: (TonyModeState) -> Unit,
+    onUpdateHarmony: (HarmonyWorkspaceState) -> Unit,
+    onSelectTool: (ToolType) -> Unit,
+    onSelectCanonicalTool: (rawId: String, mappedTool: ToolType) -> Unit = { _, t -> onSelectTool(t) },
+    onChangeBrushSize: (Float) -> Unit,
+    onChangeBrushOpacity: (Float) -> Unit,
+    onSelectColor: (Long) -> Unit,
+    onEditLinkedSwatch: (swatchId: String, newArgb: Long) -> Unit,
+    onSelectFrame: (Int) -> Unit,
+    onSelectLayer: (Int) -> Unit,
+    onToggleLayerVis: (Int) -> Unit,
+    onToggleLayerLock: (Int) -> Unit,
+    onTogglePlay: () -> Unit,
+    onPrevFrame: () -> Unit,
+    onNextFrame: () -> Unit,
+    onAddFrame: () -> Unit,
+    onDuplicateFrame: () -> Unit,
+    onDeleteFrame: () -> Unit,
+    onAddPeg: () -> Unit,
+    onToggleOnion: () -> Unit,
+    onToggleXsheet: () -> Unit,
+    onSetHold: (Int, Int) -> Unit,
+    onChangeFps: (Int) -> Unit,
+    onDockAction: (action: String, panelId: String, region: DockRegion, da: Float, db: Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = tokens.toWorkspacePalette()
+    val rightDockW = dockLayout.rightDockDp.coerceIn(112f, 340f)
+    val bottomDockH = dockLayout.bottomDockDp.coerceIn(88f, 260f)
+    val rightNodePanel = dockLayout.panel("tony_node_view")
+    val showRightColumn = (rightNodePanel?.collapsed == false && rightNodePanel.region == DockRegion.RIGHT) ||
+        dockLayout.panels.any { it.tabGroup == "right_bottom" && !it.collapsed && it.region == DockRegion.RIGHT }
+    val showBottomTimeline = dockLayout.panel("tony_timeline")?.let { !it.collapsed && it.region == DockRegion.BOTTOM } ?: true
+
+    Column(modifier = modifier.fillMaxSize().background(Color(tokens.bg))) {
+        // Tony Mode authentic compact scene toolbar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(26.dp)
+                .zIndex(3f)
+                .background(Color(tokens.panelAlt))
+                .border(0.4.dp, Color(tokens.border))
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(Color(tokens.panel))
+                    .border(0.6.dp, Color(tokens.border), RoundedCornerShape(2.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Text("Default Cut-Out", color = Color(tokens.text), fontSize = 8.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Box(
+                Modifier
+                    .size(20.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(if (isPlaying) Color(tokens.accent) else Color(tokens.panel))
+                    .clickable(onClick = onTogglePlay),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = "Play",
+                    tint = if (isPlaying) tokens.accentFgColor else Color(tokens.accent),
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+            Icon(Icons.Default.Repeat, contentDescription = "Loop", tint = Color(tokens.textDim), modifier = Modifier.size(13.dp))
+            TonyToolbarReadout("Frame", "${currentFrameIndex + 1}", tokens)
+            TonyToolbarReadout("Start", "1", tokens)
+            TonyToolbarReadout("Stop", "${project.frames.size.coerceAtLeast(1)}", tokens)
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(Color(tokens.panel))
+                    .border(0.5.dp, Color(tokens.border), RoundedCornerShape(2.dp))
+                    .clickable { onChangeFps(if (project.fps >= 24) 12 else 24) }
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
+            ) {
+                Text("FPS ${project.fps}", color = Color(tokens.accent), fontSize = 7.8.sp, fontWeight = FontWeight.Bold)
+            }
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(if (tonyState.pivotLocked) Color(tokens.accent).copy(0.22f) else Color(tokens.panel))
+                    .border(0.5.dp, if (tonyState.pivotLocked) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(2.dp))
+                    .clickable { onUpdateTony(tonyState.copy(pivotLocked = !tonyState.pivotLocked)) }
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
+            ) {
+                Text(if (tonyState.pivotLocked) "Pivot ON" else "Pivot Free", color = Color(tokens.text), fontSize = 7.5.sp)
+            }
+        }
+
+        // Main row: Tool rail | Camera/Drawing Stage + Art Layers | Split Node/Colour/Props/Pegs
+        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            // 1. Far-left vertical tool rail (elevated above splitters & canvas stage)
+            Column(
+                modifier = Modifier
+                    .width(38.dp)
+                    .fillMaxHeight()
+                    .zIndex(8f)
+                    .clipToBounds()
+                    .background(Color(tokens.panel))
+                    .border(0.5.dp, Color(tokens.border))
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 3.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                val railItems = listOf(
+                    Triple("select", Icons.Default.NearMe, ToolType.SELECTION_ARROW),
+                    Triple("transform", Icons.Default.OpenWith, ToolType.SELECTION_ARROW),
+                    Triple("contour", Icons.Default.Timeline, ToolType.BEZIER_PEN),
+                    Triple("text", Icons.Default.TextFields, ToolType.TEXT),
+                    Triple("brush", Icons.Default.Brush, ToolType.BRUSH),
+                    Triple("pencil", Icons.Default.Create, ToolType.PENCIL),
+                    Triple("paint", Icons.Default.FormatColorFill, ToolType.BUCKET),
+                    Triple("eraser", Icons.Default.Gesture, ToolType.ERASER),
+                    Triple("cutter", Icons.Default.ContentCut, ToolType.LASSO),
+                    Triple("dropper", Icons.Default.Colorize, ToolType.EYEDROPPER),
+                    Triple("deform", Icons.Default.Hub, ToolType.RIG_BONES)
+                )
+                railItems.forEach { (id, icon, mappedTool) ->
+                    val active = activeToolId.equals(id, ignoreCase = true)
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (active) Color(tokens.accent) else Color.Transparent)
+                            .border(if (active) 1.dp else 0.dp, Color(tokens.accent), RoundedCornerShape(4.dp))
+                            .clickable {
+                                onUpdateTony(tonyState.copy(activeToolId = id))
+                                onSelectCanonicalTool(id, mappedTool)
+                            }
+                            .testTag("tony_tool_$id"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            icon,
+                            contentDescription = id,
+                            tint = if (active) tokens.accentFgColor else tokens.iconColor,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(if (onionSkinEnabled) Color(tokens.warning).copy(alpha = 0.28f) else Color.Transparent)
+                        .clickable(onClick = onToggleOnion)
+                        .testTag("tony_tool_onion"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.Visibility,
+                        contentDescription = "Onion Skin",
+                        tint = if (onionSkinEnabled) tokens.warningColor else Color(tokens.textDim),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            // 2. Central Camera / Drawing viewport + Art Layers strip (O / L / C / U)
+            Column(modifier = Modifier.weight(1f).fillMaxHeight().zIndex(0f).clipToBounds()) {
+                // View tabs: Drawing | Camera
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(21.dp)
+                        .background(Color(tokens.header))
+                        .border(0.4.dp, Color(tokens.border))
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    listOf("Camera", "Drawing").forEachIndexed { idx, lbl ->
+                        val sel = tonyState.viewTab == idx
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .background(if (sel) Color(tokens.panelAlt) else Color.Transparent)
+                                .border(0.4.dp, if (sel) Color(tokens.accent) else Color.Transparent)
+                                .clickable { onUpdateTony(tonyState.copy(viewTab = idx)) }
+                                .padding(horizontal = 10.dp)
+                                .testTag("tony_view_tab_${lbl.lowercase()}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(lbl, color = if (sel) Color(tokens.accent) else Color(tokens.textDim), fontSize = 8.2.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        if (tonyState.viewTab == 1) "Drawing View (Isolado)" else "Camera View",
+                        color = Color(tokens.textDim),
+                        fontSize = 7.5.sp
+                    )
+                }
+
+                // Live canvas + Right Art Layer strip (Overlay, Line Art, Colour Art, Underlay)
+                Row(modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+                    canvasStage(Modifier.weight(1f).fillMaxHeight().clipToBounds())
+                    Column(
+                        modifier = Modifier
+                            .width(24.dp)
+                            .fillMaxHeight()
+                            .zIndex(2f)
+                            .background(Color(tokens.panel))
+                            .border(0.5.dp, Color(tokens.border))
+                            .padding(vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text("ART", color = Color(tokens.textDim), fontSize = 6.2.sp, fontWeight = FontWeight.Bold)
+                        TonyArtLayer.entries.forEach { al ->
+                            val isAct = tonyState.activeArtLayer == al
+                            val isVis = al in tonyState.visibleArtLayers
+                            Box(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(if (isAct) Color(tokens.accent) else if (isVis) Color(tokens.panelAlt) else Color.Transparent)
+                                    .border(0.6.dp, if (isAct) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(3.dp))
+                                    .clickable { onUpdateTony(tonyState.copy(activeArtLayer = al)) }
+                                    .testTag("tony_art_layer_${al.code}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    al.code,
+                                    color = if (isAct) tokens.accentFgColor else Color(tokens.text),
+                                    fontSize = 8.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Camera bottom status readout
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(18.dp)
+                        .background(Color(tokens.header))
+                        .border(0.4.dp, Color(tokens.border))
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("${(zoom * 100f).toInt()}%", color = Color(tokens.accent), fontSize = 7.5.sp, fontWeight = FontWeight.Bold)
+                    Text("Tool: $activeToolId", color = Color(tokens.textDim), fontSize = 7.5.sp)
+                    Text("Fr ${currentFrameIndex + 1}", color = Color(tokens.text), fontSize = 7.5.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.weight(1f))
+                    Text(tonyState.activeArtLayer.labelPt, color = Color(tokens.accent), fontSize = 7.5.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            // 3. Right split dock: Top Node View | Bottom Colour / Tool Properties / Pegs / Subst
+            if (showRightColumn) {
+                DockSplitterVertical(Color(tokens.border), Color(tokens.accent)) { dx ->
+                    onDockAction("RESIZE_RIGHT_DOCK", "", DockRegion.RIGHT, -dx / density, 0f)
+                }
+                Column(
+                    modifier = Modifier
+                        .width(rightDockW.dp)
+                        .fillMaxHeight()
+                        .zIndex(2f)
+                        .clipToBounds()
+                        .background(Color(tokens.panel))
+                        .border(0.5.dp, Color(tokens.border))
+                ) {
+                    if (rightNodePanel?.collapsed == false && rightNodePanel.region == DockRegion.RIGHT) {
+                        StudioDockPanelHeader(
+                            title = "Node View",
+                            panelId = "tony_node_view",
+                            tokens = tokens,
+                            onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
+                            onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) }
+                        )
+                        HarmonyNodeViewPanel(
+                            state = harmonyState,
+                            panelColor = Color(tokens.panel),
+                            accentColor = Color(tokens.accent),
+                            textColor = Color(tokens.text),
+                            onUpdateState = onUpdateHarmony,
+                            modifier = Modifier.weight(0.52f).fillMaxWidth()
+                        )
+                    }
+
+                    // Bottom tabbed panel: Colour (linked swatches!) | Tool Properties | Pegs | Subst
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(21.dp)
+                            .background(Color(tokens.header))
+                            .border(0.4.dp, Color(tokens.border)),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf("Colour", "Props", "Pegs", "Subst").forEachIndexed { idx, lbl ->
+                            val sel = tonyState.rightBottomTab == idx
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .background(if (sel) Color(tokens.accent) else Color.Transparent)
+                                    .clickable { onUpdateTony(tonyState.copy(rightBottomTab = idx)) }
+                                    .testTag("tony_right_tab_${lbl.lowercase()}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    lbl,
+                                    color = if (sel) tokens.accentFgColor else Color(tokens.textDim),
+                                    fontSize = 7.2.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    Box(modifier = Modifier.weight(0.48f).fillMaxWidth().clipToBounds()) {
+                        when (tonyState.rightBottomTab) {
+                            0 -> TonyLinkedColourPanel(
+                                tonyState = tonyState,
+                                tokens = tokens,
+                                onSelectSwatch = { sw ->
+                                    onUpdateTony(tonyState.copy(selectedSwatchId = sw.id))
+                                    onSelectColor(sw.argb)
+                                },
+                                onEditSwatchColor = onEditLinkedSwatch
+                            )
+                            1 -> Column(
+                                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text("Tool Properties ($activeToolId)", color = Color(tokens.accent), fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
+                                Text("Tamanho: ${brushSize.toInt()} px", color = Color(tokens.text), fontSize = 8.sp)
+                                Slider(
+                                    value = brushSize.coerceIn(1f, 120f),
+                                    onValueChange = onChangeBrushSize,
+                                    valueRange = 1f..120f,
+                                    modifier = Modifier.height(16.dp),
+                                    colors = SliderDefaults.colors(thumbColor = Color(tokens.accent), activeTrackColor = Color(tokens.accent))
+                                )
+                                Text("Opacidade: ${(brushOpacity * 100).toInt()}%", color = Color(tokens.text), fontSize = 8.sp)
+                                Slider(
+                                    value = brushOpacity.coerceIn(0.05f, 1f),
+                                    onValueChange = onChangeBrushOpacity,
+                                    valueRange = 0.05f..1f,
+                                    modifier = Modifier.height(16.dp),
+                                    colors = SliderDefaults.colors(thumbColor = Color(tokens.accent), activeTrackColor = Color(tokens.accent))
+                                )
+                                Text("Art Layer: ${tonyState.activeArtLayer.labelPt}", color = Color(tokens.textDim), fontSize = 7.8.sp)
+                                Text("Efeitos: Cutter • Blur • Glow • Shadow • Colour-Scale • Transparency", color = Color(tokens.textDim), fontSize = 7.2.sp, lineHeight = 9.5.sp)
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(Color(tokens.panelAlt))
+                                        .border(0.6.dp, Color(tokens.accent), RoundedCornerShape(3.dp))
+                                        .clickable {
+                                            val node = com.example.model.HarmonyNode(
+                                                label = "Cutter",
+                                                type = HarmonyNodeType.CUTTER,
+                                                x = 0.5f,
+                                                y = 0.5f
+                                            )
+                                            onUpdateHarmony(harmonyState.copy(nodes = harmonyState.nodes + node))
+                                        }
+                                        .padding(vertical = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) { Text("+ Cutter Node", color = Color(tokens.accent), fontSize = 7.8.sp, fontWeight = FontWeight.Bold) }
+                            }
+                            2 -> HarmonyPegsAndDeformersPanel(harmonyState, Color(tokens.panel), Color(tokens.accent), Color(tokens.text), onUpdateHarmony)
+                            else -> HarmonySubstitutionsAndMasterPanel(harmonyState, Color(tokens.panel), Color(tokens.accent), Color(tokens.text), onUpdateHarmony)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Bottom full-width Timeline / Xsheet
+        if (showBottomTimeline) {
+            DockSplitterHorizontal(Color(tokens.border), Color(tokens.accent)) { dy ->
+                onDockAction("RESIZE_BOTTOM_DOCK", "", DockRegion.BOTTOM, 0f, -dy / density)
+            }
+            Column(modifier = Modifier.fillMaxWidth().height(bottomDockH.dp).zIndex(2f).clipToBounds()) {
+                StudioDockPanelHeader(
+                    title = if (showXsheet) "Xsheet (Exposure Sheet)" else "Timeline",
+                    panelId = "tony_timeline",
+                    tokens = tokens,
+                    onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
+                    onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) }
+                )
+                if (showXsheet) {
+                    HarmonyXsheetPanel(
+                        project, harmonyState, currentFrameIndex,
+                        Color(tokens.panel), Color(tokens.accent), Color(tokens.text),
+                        onSelectFrame, onSetHold, Modifier.weight(1f).fillMaxWidth()
+                    )
+                } else {
+                    HarmonyAuthenticTimeline(
+                        project = project,
+                        currentFrameIndex = currentFrameIndex,
+                        activeLayerIndex = activeLayerIndex,
+                        isPlaying = isPlaying,
+                        onionSkinEnabled = onionSkinEnabled,
+                        showXsheet = showXsheet,
+                        palette = palette,
+                        onSelectFrame = onSelectFrame,
+                        onSelectLayer = onSelectLayer,
+                        onToggleLayerVis = onToggleLayerVis,
+                        onToggleLayerLock = onToggleLayerLock,
+                        onTogglePlay = onTogglePlay,
+                        onPrevFrame = onPrevFrame,
+                        onNextFrame = onNextFrame,
+                        onAddFrame = onAddFrame,
+                        onDuplicateFrame = onDuplicateFrame,
+                        onDeleteFrame = onDeleteFrame,
+                        onAddPeg = onAddPeg,
+                        onToggleOnion = onToggleOnion,
+                        onToggleXsheet = onToggleXsheet,
+                        onSetHold = onSetHold,
+                        onChangeFps = onChangeFps,
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TonyToolbarReadout(label: String, value: String, tokens: RustThemeTokens) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(label, color = Color(tokens.textDim), fontSize = 7.2.sp)
+        Box(
+            Modifier
+                .clip(RoundedCornerShape(2.dp))
+                .background(Color(tokens.panel))
+                .border(0.4.dp, Color(tokens.border), RoundedCornerShape(2.dp))
+                .padding(horizontal = 4.dp, vertical = 1.dp)
+        ) {
+            Text(value, color = Color(tokens.text), fontSize = 7.6.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun TonyLinkedColourPanel(
+    tonyState: TonyModeState,
+    tokens: RustThemeTokens,
+    onSelectSwatch: (com.example.model.LinkedColourSwatch) -> Unit,
+    onEditSwatchColor: (swatchId: String, newArgb: Long) -> Unit
+) {
+    val quickEdits = listOf(0xFFE5484DL, 0xFFFFB224L, 0xFF30A46CL, 0xFF0090FFL, 0xFF8E4EC6L, 0xFF1C2024L)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(5.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Text("Linked Palette", color = Color(tokens.textDim), fontSize = 7.5.sp, fontWeight = FontWeight.Bold)
+        tonyState.linkedPalette.forEach { sw ->
+            val sel = sw.id == tonyState.selectedSwatchId
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(if (sel) tokens.timelineSelectionColor else Color(tokens.panelAlt))
+                    .border(if (sel) 0.8.dp else 0.3.dp, if (sel) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(3.dp))
+                    .clickable { onSelectSwatch(sw) }
+                    .padding(horizontal = 4.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Box(Modifier.size(13.dp).clip(RoundedCornerShape(2.dp)).background(Color(sw.argb)).border(0.6.dp, Color(tokens.border), RoundedCornerShape(2.dp)))
+                Text(sw.name, color = Color(tokens.text), fontSize = 8.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            }
+        }
+        Text("Recolorir swatch vinculado:", color = Color(tokens.textDim), fontSize = 7.sp)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            quickEdits.forEach { c ->
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .height(15.dp)
+                        .clip(CircleShape)
+                        .background(Color(c))
+                        .border(0.5.dp, Color(tokens.border), CircleShape)
+                        .clickable { onEditSwatchColor(tonyState.selectedSwatchId, c) }
+                )
+            }
+        }
+    }
+}

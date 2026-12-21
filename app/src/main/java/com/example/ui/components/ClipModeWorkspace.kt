@@ -1,0 +1,614 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.Colorize
+import androidx.compose.material.icons.filled.Create
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FormatColorFill
+import androidx.compose.material.icons.filled.Gesture
+import androidx.compose.material.icons.filled.HorizontalRule
+import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.NearMe
+import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.Timeline
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import com.example.engine.NativeRustBridge
+import com.example.model.AnimationProject
+import com.example.model.BrushPreset
+import com.example.model.ClipBorderMode
+import com.example.model.ClipExpressionColor
+import com.example.model.ClipModeState
+import com.example.model.ClipVectorEraserMode
+import com.example.model.DockLayoutState
+import com.example.model.DockRegion
+import com.example.model.RustThemeTokens
+import com.example.model.ToolType
+
+/**
+ * Dedicated **Clip Mode** workspace (reference: illustration & cel animation studio, image #2).
+ *
+ * Authentic 4-column layout:
+ *  1. Narrow vertical `Tool` strip on far left
+ *  2. Resizable Left Dock: `Sub Tool` (with category tabs + Rust waveforms), `Tool Property`
+ *     (`Brush Size`, `Opacity`, `Anti-aliasing` 4 levels, `Stabilization`, `Close Gap`, `Vector Eraser`),
+ *     and `Color Wheel | Color Set | Color Slider`
+ *  3. Center clipped Canvas with document tab strip + bottom status bar
+ *  4. Resizable Right Dock: `Navigator` (+ Sub View), `Layer Property` (`Border Effect`, `Tone`
+ *     screentone, `Expression Color`), and `Layer` (`Animation Folder`, Blend Mode, Opacity,
+ *     `Reference Layer`, `Mask`, thumbnails)
+ *  5. Bottom `Timeline | All sides view` (`Animation Folder` / `Animation Cel` matrix + `Light Table`)
+ */
+@Composable
+fun ClipModeWorkspace(
+    project: AnimationProject,
+    currentFrameIndex: Int,
+    activeLayerIndex: Int,
+    selectedTool: ToolType,
+    activeToolId: String = "pen",
+    brushSize: Float,
+    brushOpacity: Float,
+    activePresetId: Int,
+    currentColor: Long,
+    zoom: Float,
+    panX: Float,
+    panY: Float,
+    rotation: Float,
+    isPlaying: Boolean,
+    onionSkinEnabled: Boolean,
+    lightTableEnabled: Boolean,
+    mirrorHorizontal: Boolean,
+    studioParams: DesktopStudioParams,
+    clipState: ClipModeState,
+    dockLayout: DockLayoutState,
+    tokens: RustThemeTokens,
+    density: Float,
+    canvasStage: @Composable (Modifier) -> Unit,
+    onUpdateClip: (ClipModeState) -> Unit,
+    onUpdateStudioParams: (DesktopStudioParams) -> Unit,
+    onSelectTool: (ToolType) -> Unit,
+    onSelectCanonicalTool: (rawId: String, mappedTool: ToolType) -> Unit = { _, t -> onSelectTool(t) },
+    onSelectBrushPreset: (Int) -> Unit,
+    onChangeBrushSize: (Float) -> Unit,
+    onChangeBrushOpacity: (Float) -> Unit,
+    onSelectColor: (Long) -> Unit,
+    onSwapColors: () -> Unit,
+    onSetZoom: (Float) -> Unit,
+    onSetRotation: (Float) -> Unit,
+    onFlipH: () -> Unit,
+    onResetView: () -> Unit,
+    onSelectLayer: (Int) -> Unit,
+    onAddLayer: () -> Unit,
+    onDuplicateLayer: (Int) -> Unit,
+    onDeleteLayer: () -> Unit,
+    onToggleLayerVis: (Int) -> Unit,
+    onToggleLayerLock: (Int) -> Unit,
+    onChangeLayerOpacity: (Int, Float) -> Unit,
+    onOpenFullLayers: () -> Unit,
+    onSelectFrame: (Int) -> Unit,
+    onTogglePlay: () -> Unit,
+    onPrevFrame: () -> Unit,
+    onNextFrame: () -> Unit,
+    onAddCel: () -> Unit,
+    onDuplicateCel: () -> Unit,
+    onDeleteCel: () -> Unit,
+    onToggleOnion: () -> Unit,
+    onToggleLightTable: () -> Unit,
+    onDockAction: (action: String, panelId: String, region: DockRegion, da: Float, db: Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = tokens.toWorkspacePalette()
+    val leftDockW = dockLayout.leftDockDp.coerceIn(92f, 280f)
+    val rightDockW = dockLayout.rightDockDp.coerceIn(108f, 300f)
+    val bottomDockH = dockLayout.bottomDockDp.coerceIn(88f, 260f)
+
+    val showLeftDock = studioParams.showSubTool || studioParams.showToolProperty || studioParams.showColorWheel
+    val showRightDock = studioParams.showNavigator || studioParams.showLayers
+    val showBottomTimeline = studioParams.showTimeline &&
+        (dockLayout.panel("clip_timeline")?.let { !it.collapsed && it.region == DockRegion.BOTTOM } ?: true)
+
+    Column(modifier = modifier.fillMaxSize().background(Color(tokens.bg))) {
+        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            // 1. Far-left Tool icon strip (elevated above splitters & canvas stage)
+            Column(
+                modifier = Modifier
+                    .width(36.dp)
+                    .fillMaxHeight()
+                    .zIndex(8f)
+                    .clipToBounds()
+                    .background(Color(tokens.panel))
+                    .border(0.5.dp, Color(tokens.border))
+                    .padding(vertical = 3.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                val clipTools = listOf(
+                    Triple("operation", Icons.Default.NearMe, ToolType.SELECTION_ARROW),
+                    Triple("lasso", Icons.Default.SelectAll, ToolType.LASSO),
+                    Triple("wand", Icons.Default.AutoFixHigh, ToolType.MAGIC_WAND),
+                    Triple("eyedropper", Icons.Default.Colorize, ToolType.EYEDROPPER),
+                    Triple("pen", Icons.Default.Create, ToolType.PEN),
+                    Triple("pencil", Icons.Default.Edit, ToolType.PENCIL),
+                    Triple("brush", Icons.Default.Brush, ToolType.BRUSH),
+                    Triple("eraser", Icons.Default.Gesture, ToolType.ERASER),
+                    Triple("fill", Icons.Default.FormatColorFill, ToolType.BUCKET),
+                    Triple("figure", Icons.Default.HorizontalRule, ToolType.LINE),
+                    Triple("bezier", Icons.Default.Timeline, ToolType.BEZIER_PEN),
+                    Triple("mesh", Icons.Default.Hub, ToolType.RIG_BONES),
+                    Triple("text", Icons.Default.TextFields, ToolType.TEXT)
+                )
+                Column(
+                    modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    clipTools.forEach { (id, icon, tool) ->
+                        val active = activeToolId.equals(id, ignoreCase = true) ||
+                            (activeToolId.isBlank() && selectedTool == tool)
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (active) Color(tokens.accent) else Color.Transparent)
+                                .border(if (active) 1.dp else 0.dp, Color(tokens.accent), RoundedCornerShape(4.dp))
+                                .clickable {
+                                    val cat = when (id) {
+                                        "pen" -> "Pen"
+                                        "pencil" -> "Pencil"
+                                        "brush" -> "Brush"
+                                        "eraser" -> "Eraser"
+                                        else -> clipState.toolCategory
+                                    }
+                                    onUpdateClip(clipState.copy(toolCategory = cat))
+                                    onSelectCanonicalTool(id, tool)
+                                }
+                                .testTag("clip_tool_$id"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                icon,
+                                contentDescription = tool.labelPt,
+                                tint = if (active) tokens.accentFgColor else tokens.iconColor,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .padding(top = 3.dp)
+                        .size(26.dp)
+                        .clickable(onClick = onSwapColors)
+                        .testTag("clip_swap_colors")
+                ) {
+                    Box(Modifier.size(13.dp).align(Alignment.BottomEnd).background(Color(studioParams.secondaryColor)).border(0.6.dp, Color(tokens.border)))
+                    Box(Modifier.size(13.dp).align(Alignment.TopStart).background(Color(currentColor)).border(0.9.dp, Color(tokens.text)))
+                }
+            }
+
+            // 2. Left Dock: Sub Tool / Tool Property / Color Wheel | Color Set | Color Slider
+            if (showLeftDock) {
+                Column(
+                    modifier = Modifier
+                        .width(leftDockW.dp)
+                        .fillMaxHeight()
+                        .zIndex(2f)
+                        .clipToBounds()
+                        .background(Color(tokens.panel))
+                        .border(0.5.dp, Color(tokens.border))
+                        .verticalScroll(rememberScrollState())
+                        .padding(3.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    if (studioParams.showSubTool) {
+                        StudioDockPanelHeader(
+                            title = "Sub Tool [${clipState.toolCategory}]",
+                            panelId = "clip_sub_tool",
+                            tokens = tokens,
+                            onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
+                            onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) }
+                        )
+                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            listOf("Pen", "Marker", "Brush", "Eraser").forEach { cat ->
+                                val sel = clipState.toolCategory == cat
+                                Box(
+                                    Modifier
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(if (sel) Color(tokens.accent) else Color(tokens.panelAlt))
+                                        .clickable { onUpdateClip(clipState.copy(toolCategory = cat)) }
+                                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                                ) {
+                                    Text(cat, color = if (sel) tokens.accentFgColor else Color(tokens.textDim), fontSize = 6.8.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                        Column(
+                            modifier = Modifier.fillMaxWidth().background(Color(tokens.bg).copy(0.45f)).border(0.5.dp, Color(tokens.border)).padding(2.dp),
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                        ) {
+                            BrushPreset.ALL_NATIVE_PRESETS.take(6).forEach { preset ->
+                                val sel = preset.id == activePresetId
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(21.dp)
+                                        .background(if (sel) tokens.timelineSelectionColor else Color.Transparent)
+                                        .clickable { onSelectBrushPreset(preset.id) }
+                                        .padding(horizontal = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    CspStrokeWaveformPreview(
+                                        preset = preset,
+                                        brushSize = preset.defaultSize.coerceIn(4f, 18f),
+                                        stabilization = studioParams.stabilization,
+                                        antiAliasLevel = studioParams.antiAliasingLevel,
+                                        inkColor = if (sel) Color(tokens.accent) else Color(tokens.text),
+                                        modifier = Modifier.width(32.dp).height(14.dp)
+                                    )
+                                    Text(preset.shortLabel, color = if (sel) Color(tokens.accent) else Color(tokens.text), fontSize = 7.8.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+
+                    if (studioParams.showToolProperty) {
+                        StudioDockPanelHeader(
+                            title = "Tool Property [${activeToolId}]",
+                            panelId = "clip_tool_prop",
+                            tokens = tokens,
+                            onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
+                            onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) }
+                        )
+                        Column(
+                            modifier = Modifier.fillMaxWidth().background(Color(tokens.bg).copy(0.35f)).border(0.5.dp, Color(tokens.border)).padding(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            ClipSliderRow("Brush Size", "${brushSize.toInt()} px", brushSize.coerceIn(1f, 120f), 1f..120f, tokens, onChangeBrushSize)
+                            ClipSliderRow("Opacity", "${(brushOpacity * 100).toInt()}%", brushOpacity.coerceIn(0.05f, 1f), 0.05f..1f, tokens, onChangeBrushOpacity)
+                            ClipSliderRow("Stabilization", "${studioParams.stabilization}", studioParams.stabilization.toFloat(), 0f..100f, tokens) {
+                                onUpdateStudioParams(studioParams.copy(stabilization = it.toInt()))
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("Anti-alias", color = Color(tokens.textDim), fontSize = 7.2.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    listOf("∅", "W", "M", "S").forEachIndexed { lvl, sym ->
+                                        val sel = studioParams.antiAliasingLevel == lvl
+                                        Box(
+                                            Modifier.size(15.dp).clip(RoundedCornerShape(2.dp)).background(if (sel) Color(tokens.accent) else Color(tokens.panelAlt))
+                                                .clickable { onUpdateStudioParams(studioParams.copy(antiAliasingLevel = lvl)) },
+                                            contentAlignment = Alignment.Center
+                                        ) { Text(sym, color = if (sel) tokens.accentFgColor else Color(tokens.text), fontSize = 7.sp, fontWeight = FontWeight.Bold) }
+                                    }
+                                }
+                            }
+                            ClipSliderRow(
+                                "Close Gap (${NativeRustBridge.closeGapLevelToPx(clipState.closeGapLevel)}px)",
+                                "L${clipState.closeGapLevel}",
+                                clipState.closeGapLevel.toFloat(),
+                                0f..5f,
+                                tokens
+                            ) { onUpdateClip(clipState.copy(closeGapLevel = it.toInt())) }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("Vec Eraser", color = Color(tokens.textDim), fontSize = 7.sp)
+                                Box(
+                                    Modifier.clip(RoundedCornerShape(2.dp)).background(Color(tokens.panelAlt)).border(0.4.dp, Color(tokens.border), RoundedCornerShape(2.dp))
+                                        .clickable {
+                                            val all = ClipVectorEraserMode.entries
+                                            val next = all[(all.indexOf(clipState.vectorEraserMode) + 1) % all.size]
+                                            onUpdateClip(clipState.copy(vectorEraserMode = next))
+                                        }.padding(horizontal = 4.dp, vertical = 1.dp)
+                                ) { Text(clipState.vectorEraserMode.labelPt, color = Color(tokens.accent), fontSize = 6.8.sp, fontWeight = FontWeight.Bold) }
+                            }
+                        }
+                    }
+
+                    if (studioParams.showColorWheel) {
+                        StudioDockPanelHeader(
+                            title = "Color",
+                            panelId = "clip_color_wheel",
+                            tokens = tokens,
+                            onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
+                            onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) }
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            listOf("Wheel", "Set", "Slider").forEachIndexed { idx, lbl ->
+                                val sel = clipState.colorTab == idx
+                                Box(
+                                    Modifier.weight(1f).background(if (sel) Color(tokens.accent) else Color(tokens.panelAlt))
+                                        .clickable { onUpdateClip(clipState.copy(colorTab = idx)) }.padding(vertical = 2.dp),
+                                    contentAlignment = Alignment.Center
+                                ) { Text(lbl, color = if (sel) tokens.accentFgColor else Color(tokens.textDim), fontSize = 6.8.sp, fontWeight = FontWeight.Bold) }
+                            }
+                        }
+                        when (clipState.colorTab) {
+                            0 -> CspColorWheelWidget(currentColor, studioParams.secondaryColor, palette, onSelectColor, onSwapColors)
+                            1 -> {
+                                val set = listOf(0xFF000000L, 0xFF333333L, 0xFF888888L, 0xFFFFFFFFL, 0xFFFF3B5CL, 0xFF3FA9F5L, 0xFF4CD964L, 0xFFFFCC00L, 0xFF9B7BFFL, 0xFFFF7A00L, 0xFF795548L, 0xFFE91E63L)
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.padding(2.dp)) {
+                                    set.chunked(4).forEach { r ->
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            r.forEach { argb ->
+                                                Box(
+                                                    Modifier.weight(1f).height(16.dp).background(Color(argb))
+                                                        .border(if (currentColor == argb) 1.5.dp else 0.4.dp, if (currentColor == argb) Color(tokens.accent) else Color(tokens.border))
+                                                        .clickable { onSelectColor(argb) }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            else -> {
+                                val hsv = NativeRustBridge.argbToHsv(currentColor.toInt())
+                                Column(Modifier.padding(4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    ClipSliderRow("H", "${hsv[0].toInt()}°", hsv[0], 0f..360f, tokens) {
+                                        onSelectColor(NativeRustBridge.hsvToArgb(it, hsv[1], hsv[2], 255).toLong() and 0xFFFFFFFFL)
+                                    }
+                                    ClipSliderRow("S", "${(hsv[1] * 100).toInt()}%", hsv[1], 0f..1f, tokens) {
+                                        onSelectColor(NativeRustBridge.hsvToArgb(hsv[0], it, hsv[2], 255).toLong() and 0xFFFFFFFFL)
+                                    }
+                                    ClipSliderRow("V", "${(hsv[2] * 100).toInt()}%", hsv[2], 0f..1f, tokens) {
+                                        onSelectColor(NativeRustBridge.hsvToArgb(hsv[0], hsv[1], it, 255).toLong() and 0xFFFFFFFFL)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                DockSplitterVertical(Color(tokens.border), Color(tokens.accent)) { dx ->
+                    onDockAction("RESIZE_LEFT_DOCK", "", DockRegion.LEFT, dx / density, 0f)
+                }
+            }
+
+            // 3. Center clipped Canvas + document tab strip + status bar
+            Column(modifier = Modifier.weight(1f).fillMaxHeight().zIndex(0f).clipToBounds()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(19.dp).background(Color(tokens.header)).border(0.4.dp, Color(tokens.border)).padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        Modifier.background(Color(tokens.panelAlt)).border(0.4.dp, Color(tokens.accent)).padding(horizontal = 6.dp, vertical = 1.dp)
+                    ) { Text("${project.name}*", color = Color(tokens.text), fontSize = 7.6.sp, fontWeight = FontWeight.SemiBold) }
+                    Spacer(Modifier.weight(1f))
+                    Text("${project.resolution.width}×${project.resolution.height}px", color = Color(tokens.textDim), fontSize = 7.2.sp)
+                }
+                canvasStage(Modifier.weight(1f).fillMaxWidth().clipToBounds())
+                DesktopCanvasStatusBar(
+                    zoom = zoom,
+                    rotation = rotation,
+                    onionSkinEnabled = onionSkinEnabled,
+                    mirrorHorizontal = mirrorHorizontal,
+                    stabilization = studioParams.stabilization,
+                    palette = palette,
+                    onResetView = onResetView,
+                    onToggleFlipH = onFlipH,
+                    onToggleOnion = onToggleOnion
+                )
+            }
+
+            // 4. Right Column: Navigator + Layer Property (Border Effect, Tone, Expression Color) + Layer
+            if (showRightDock) {
+                DockSplitterVertical(Color(tokens.border), Color(tokens.accent)) { dx ->
+                    onDockAction("RESIZE_RIGHT_DOCK", "", DockRegion.RIGHT, -dx / density, 0f)
+                }
+                Column(
+                    modifier = Modifier
+                        .width(rightDockW.dp)
+                        .fillMaxHeight()
+                        .zIndex(2f)
+                        .clipToBounds()
+                        .background(Color(tokens.panel))
+                        .border(0.5.dp, Color(tokens.border))
+                ) {
+                    if (studioParams.showNavigator) {
+                        StudioDockPanelHeader(
+                            title = if (clipState.subViewOpen) "Sub View" else "Navigator",
+                            panelId = "clip_navigator",
+                            tokens = tokens,
+                            onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
+                            onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) },
+                            trailing = {
+                                Text(
+                                    if (clipState.subViewOpen) "Nav" else "Sub",
+                                    color = Color(tokens.accent),
+                                    fontSize = 6.8.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.clickable { onUpdateClip(clipState.copy(subViewOpen = !clipState.subViewOpen)) }.padding(horizontal = 3.dp)
+                                )
+                            }
+                        )
+                        CspNavigatorWidget(project, currentFrameIndex, zoom, panX, panY, rotation, palette, onSetZoom, onSetRotation, onFlipH, onResetView)
+                    }
+
+                    // Layer Property (Border Effect, Tone screentone, Expression Color, Reference Layer)
+                    StudioDockPanelHeader(
+                        title = "Layer Property",
+                        panelId = "clip_layer_prop",
+                        tokens = tokens,
+                        onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
+                        onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) }
+                    )
+                    Column(
+                        modifier = Modifier.fillMaxWidth().background(Color(tokens.bg).copy(0.32f)).border(0.4.dp, Color(tokens.border)).padding(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Border", color = Color(tokens.textDim), fontSize = 7.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                ClipBorderMode.entries.forEach { bm ->
+                                    val sel = clipState.borderMode == bm
+                                    Box(
+                                        Modifier.clip(RoundedCornerShape(2.dp)).background(if (sel) Color(tokens.accent) else Color(tokens.panelAlt))
+                                            .clickable { onUpdateClip(clipState.copy(borderMode = bm)) }.padding(horizontal = 4.dp, vertical = 1.dp)
+                                    ) { Text(bm.labelPt, color = if (sel) tokens.accentFgColor else Color(tokens.text), fontSize = 6.5.sp, fontWeight = FontWeight.Bold) }
+                                }
+                            }
+                        }
+                        if (clipState.borderMode != ClipBorderMode.NONE) {
+                            ClipSliderRow("Thickness", "${clipState.borderThicknessPx.toInt()}px", clipState.borderThicknessPx, 1f..20f, tokens) {
+                                onUpdateClip(clipState.copy(borderThicknessPx = it))
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier.clip(RoundedCornerShape(2.dp)).background(if (clipState.toneEnabled) Color(tokens.accent) else Color(tokens.panelAlt))
+                                    .clickable { onUpdateClip(clipState.copy(toneEnabled = !clipState.toneEnabled)) }.padding(horizontal = 5.dp, vertical = 2.dp)
+                            ) { Text("Tone (Retícula)", color = if (clipState.toneEnabled) tokens.accentFgColor else Color(tokens.text), fontSize = 6.8.sp, fontWeight = FontWeight.Bold) }
+                            val isRef = activeLayerIndex in clipState.referenceLayerIndices
+                            Row(
+                                Modifier.clip(RoundedCornerShape(2.dp)).background(if (isRef) tokens.warningColor.copy(0.28f) else Color(tokens.panelAlt))
+                                    .clickable {
+                                        val next = if (isRef) clipState.referenceLayerIndices - activeLayerIndex else clipState.referenceLayerIndices + activeLayerIndex
+                                        onUpdateClip(clipState.copy(referenceLayerIndices = next))
+                                    }.padding(horizontal = 4.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Icon(Icons.Default.Star, contentDescription = "Reference Layer", tint = if (isRef) tokens.warningColor else Color(tokens.textDim), modifier = Modifier.size(9.dp))
+                                Text("Ref", color = Color(tokens.text), fontSize = 6.6.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Expr.", color = Color(tokens.textDim), fontSize = 6.8.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                ClipExpressionColor.entries.forEach { ec ->
+                                    val sel = clipState.expressionColor == ec
+                                    Box(
+                                        Modifier.clip(RoundedCornerShape(2.dp)).background(if (sel) Color(tokens.accent) else Color(tokens.panelAlt))
+                                            .clickable { onUpdateClip(clipState.copy(expressionColor = ec)) }.padding(horizontal = 4.dp, vertical = 1.dp)
+                                    ) { Text(ec.labelPt, color = if (sel) tokens.accentFgColor else Color(tokens.text), fontSize = 6.4.sp) }
+                                }
+                            }
+                        }
+                    }
+
+                    if (studioParams.showLayers) {
+                        CspLayerInspectorDock(
+                            project = project,
+                            currentFrameIndex = currentFrameIndex,
+                            activeLayerIndex = activeLayerIndex,
+                            studioParams = studioParams,
+                            palette = palette,
+                            onSelectLayer = onSelectLayer,
+                            onAddLayer = onAddLayer,
+                            onDuplicateLayer = onDuplicateLayer,
+                            onDeleteLayer = onDeleteLayer,
+                            onToggleVisibility = onToggleLayerVis,
+                            onToggleLock = onToggleLayerLock,
+                            onChangeOpacity = onChangeLayerOpacity,
+                            onChangeBlendMode = { idx, modeId -> onUpdateStudioParams(studioParams.copy(layerBlendModes = studioParams.layerBlendModes + (idx to modeId))) },
+                            onOpenFullLayers = onOpenFullLayers,
+                            modifier = Modifier.weight(1f).fillMaxWidth()
+                        )
+                    }
+                }
+            }
+        }
+
+        // 5. Bottom Animation Timeline / All sides view
+        if (showBottomTimeline) {
+            DockSplitterHorizontal(Color(tokens.border), Color(tokens.accent)) { dy ->
+                onDockAction("RESIZE_BOTTOM_DOCK", "", DockRegion.BOTTOM, 0f, -dy / density)
+            }
+            Column(modifier = Modifier.fillMaxWidth().height(bottomDockH.dp).zIndex(2f).clipToBounds()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(19.dp).background(Color(tokens.header)).border(0.4.dp, Color(tokens.border)).padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    listOf("Timeline", "All sides view").forEachIndexed { idx, lbl ->
+                        val sel = clipState.timelineTab == idx
+                        Box(
+                            Modifier.background(if (sel) Color(tokens.panelAlt) else Color.Transparent).border(0.4.dp, if (sel) Color(tokens.accent) else Color.Transparent)
+                                .clickable { onUpdateClip(clipState.copy(timelineTab = idx)) }.padding(horizontal = 6.dp, vertical = 1.dp)
+                        ) { Text(lbl, color = if (sel) Color(tokens.accent) else Color(tokens.textDim), fontSize = 7.4.sp, fontWeight = FontWeight.Bold) }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Text("Animation Folder", color = Color(tokens.textDim), fontSize = 7.sp)
+                }
+                ClipStudioAuthenticTimeline(
+                    project = project,
+                    currentFrameIndex = currentFrameIndex,
+                    activeLayerIndex = activeLayerIndex,
+                    isPlaying = isPlaying,
+                    onionSkinEnabled = onionSkinEnabled,
+                    lightTableEnabled = lightTableEnabled,
+                    palette = palette,
+                    onSelectFrame = onSelectFrame,
+                    onSelectLayer = onSelectLayer,
+                    onToggleLayerVis = onToggleLayerVis,
+                    onTogglePlay = onTogglePlay,
+                    onPrevFrame = onPrevFrame,
+                    onNextFrame = onNextFrame,
+                    onAddCel = onAddCel,
+                    onDuplicateCel = onDuplicateCel,
+                    onDeleteCel = onDeleteCel,
+                    onToggleOnion = onToggleOnion,
+                    onToggleLightTable = onToggleLightTable,
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ClipSliderRow(
+    label: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    tokens: RustThemeTokens,
+    onChange: (Float) -> Unit
+) {
+    Column {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, color = Color(tokens.textDim), fontSize = 6.8.sp)
+            Text(valueText, color = Color(tokens.accent), fontSize = 6.8.sp, fontWeight = FontWeight.Bold)
+        }
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onChange,
+            valueRange = range,
+            modifier = Modifier.height(13.dp),
+            colors = SliderDefaults.colors(thumbColor = Color(tokens.accent), activeTrackColor = Color(tokens.accent))
+        )
+    }
+}

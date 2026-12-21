@@ -60,6 +60,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -118,6 +119,8 @@ fun MangaCompactLayersSheet(
     onMoveLayer: (Int, Int) -> Unit,
     onDeleteLayer: (Int) -> Unit,
     onOpenPaperBackground: (() -> Unit)? = null,
+    onToggleBucketReference: ((Int) -> Unit)? = null,
+    onAddBucketLayer: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val panelBg = Color(theme.panel)
@@ -169,12 +172,14 @@ fun MangaCompactLayersSheet(
                         color = textCol
                     )
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (onOpenPaperBackground != null) {
                             Surface(
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable {
                                         onDismiss()
@@ -193,8 +198,28 @@ fun MangaCompactLayersSheet(
                                 )
                             }
                         }
+                        if (onAddBucketLayer != null) {
+                            Surface(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onAddBucketLayer() }
+                                    .testTag("manga_add_bucket_layer_button"),
+                                color = accentCol.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, accentCol.copy(alpha = 0.55f))
+                            ) {
+                                Text(
+                                    text = "+ Balde",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = accentCol,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
                         Surface(
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable { onCreateFolder() }
                                 .testTag("manga_create_folder_button"),
@@ -212,6 +237,7 @@ fun MangaCompactLayersSheet(
                         }
                         Surface(
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable {
                                     val parentFolder = if (activeExtras?.isFolder == true) activeLayer.id else activeExtras?.parentFolderId
@@ -230,8 +256,11 @@ fun MangaCompactLayersSheet(
                                 Text("Camada", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = accentCol)
                             }
                         }
-                        IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
-                            Icon(Icons.Default.Close, contentDescription = "Fechar", tint = textCol.copy(alpha = 0.75f), modifier = Modifier.size(16.dp))
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Fechar", tint = textCol.copy(alpha = 0.75f), modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -559,11 +588,31 @@ fun MangaCompactLayersSheet(
                                     )
                                 }
 
+                                if (!extras.isFolder && onToggleBucketReference != null) {
+                                    Surface(
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(7.dp))
+                                            .clickable { onToggleBucketReference(idx) }
+                                            .testTag("manga_layer_bucket_ref_$idx"),
+                                        color = if (layer.isBucketReference) NeonGreen.copy(alpha = 0.24f) else textCol.copy(alpha = 0.08f),
+                                        border = BorderStroke(1.dp, if (layer.isBucketReference) NeonGreen else textCol.copy(alpha = 0.18f))
+                                    ) {
+                                        Text(
+                                            text = "Ref",
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (layer.isBucketReference) NeonGreen else textCol.copy(alpha = 0.6f),
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+
                                 IconButton(
                                     onClick = { renameTarget = layer.id to layer.name },
-                                    modifier = Modifier.size(26.dp)
+                                    modifier = Modifier.minimumInteractiveComponentSize()
                                 ) {
-                                    Icon(Icons.Default.Edit, contentDescription = "Renomear", tint = textCol.copy(alpha = 0.65f), modifier = Modifier.size(13.dp))
+                                    Icon(Icons.Default.Edit, contentDescription = "Renomear", tint = textCol.copy(alpha = 0.65f), modifier = Modifier.size(15.dp))
                                 }
 
                                 if (!extras.isFolder && folders.isNotEmpty()) {

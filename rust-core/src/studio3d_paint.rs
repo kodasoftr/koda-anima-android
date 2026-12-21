@@ -567,72 +567,100 @@ pub fn uv_bucket_fill_argb(
     fill_argb: u32,
     tolerance: i32,
 ) -> [i32; 4] {
+    const MAX_UV_FLOOD_PIXELS: usize = 16_777_216;
     let Some(total) = width.checked_mul(height) else {
         return [0, 0, -1, -1];
     };
-    if total == 0 || argb.len() < total {
+    if total == 0 || total > MAX_UV_FLOOD_PIXELS || argb.len() < total {
         return [0, 0, -1, -1];
     }
-    if seed_x < 0 || seed_y < 0 || seed_x >= width as i32 || seed_y >= height as i32 {
+    if seed_x < 0 || seed_y < 0 || seed_x as usize >= width || seed_y as usize >= height {
         return [0, 0, -1, -1];
     }
     let sx = seed_x as usize;
     let sy = seed_y as usize;
-    let target_px = argb[sy * width + sx];
+    let start_idx = sy * width + sx;
+    let Some(&target_px) = argb.get(start_idx) else {
+        return [0, 0, -1, -1];
+    };
     if target_px == fill_argb {
         return [0, 0, -1, -1];
     }
     let tol = tolerance.clamp(0, 255);
     let mut visited = vec![0u8; total];
-    let mut queue = VecDeque::with_capacity(1024);
-    let start_idx = sy * width + sx;
-    visited[start_idx] = 1;
+    let max_queue = total.min(524_288);
+    let max_ops = total.saturating_mul(2).max(65_536);
+    let mut queue = VecDeque::with_capacity(1024.min(max_queue));
+    if let Some(v) = visited.get_mut(start_idx) {
+        *v = 1;
+    }
     queue.push_back(start_idx);
 
     let mut min_x = sx as i32;
     let mut min_y = sy as i32;
     let mut max_x = sx as i32;
     let mut max_y = sy as i32;
+    let mut ops = 0usize;
 
     while let Some(idx) = queue.pop_front() {
-        let px_val = argb[idx];
+        ops = ops.saturating_add(1);
+        if ops > max_ops {
+            break;
+        }
+        let Some(&px_val) = argb.get(idx) else {
+            continue;
+        };
         if !color_within_tol(px_val, target_px, tol) {
             continue;
         }
-        argb[idx] = fill_argb;
-        let x = (idx % width) as i32;
-        let y = (idx / width) as i32;
-        min_x = min_x.min(x);
-        min_y = min_y.min(y);
-        max_x = max_x.max(x);
-        max_y = max_y.max(y);
+        if let Some(slot) = argb.get_mut(idx) {
+            *slot = fill_argb;
+        }
+        let x = idx % width;
+        let y = idx / width;
+        let xi = x as i32;
+        let yi = y as i32;
+        min_x = min_x.min(xi);
+        min_y = min_y.min(yi);
+        max_x = max_x.max(xi);
+        max_y = max_y.max(yi);
 
-        if x > 0 {
-            let n = idx - 1;
-            if visited[n] == 0 {
-                visited[n] = 1;
-                queue.push_back(n);
+        if queue.len() < max_queue {
+            if x > 0 {
+                let n = idx - 1;
+                if let Some(v) = visited.get_mut(n) {
+                    if *v == 0 {
+                        *v = 1;
+                        queue.push_back(n);
+                    }
+                }
             }
-        }
-        if x + 1 < width as i32 {
-            let n = idx + 1;
-            if visited[n] == 0 {
-                visited[n] = 1;
-                queue.push_back(n);
+            if x + 1 < width {
+                let n = idx + 1;
+                if let Some(v) = visited.get_mut(n) {
+                    if *v == 0 {
+                        *v = 1;
+                        queue.push_back(n);
+                    }
+                }
             }
-        }
-        if y > 0 {
-            let n = idx - width;
-            if visited[n] == 0 {
-                visited[n] = 1;
-                queue.push_back(n);
+            if y > 0 {
+                let n = idx - width;
+                if let Some(v) = visited.get_mut(n) {
+                    if *v == 0 {
+                        *v = 1;
+                        queue.push_back(n);
+                    }
+                }
             }
-        }
-        if y + 1 < height as i32 {
-            let n = idx + width;
-            if visited[n] == 0 {
-                visited[n] = 1;
-                queue.push_back(n);
+            if y + 1 < height {
+                let n = idx + width;
+                if let Some(v) = visited.get_mut(n) {
+                    if *v == 0 {
+                        *v = 1;
+                        queue.push_back(n);
+                    }
+                }
             }
         }
     }

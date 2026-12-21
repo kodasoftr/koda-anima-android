@@ -53,7 +53,6 @@ object KodanimaBitmapPool {
             Bitmap.createBitmap(safeW, safeH, config)
         } catch (_: OutOfMemoryError) {
             clear()
-            System.gc()
             Bitmap.createBitmap(safeW, safeH, config)
         }
         if (clearColor != null && clearColor != Color.TRANSPARENT) {

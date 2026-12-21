@@ -4,6 +4,7 @@ pub mod audio_mixer;
 pub mod camera_physics;
 pub mod canvas_tools;
 pub mod chunk_engine;
+pub mod continuous_canvas;
 pub mod coop_lan;
 pub mod custom_brushes;
 pub mod export_engine;
@@ -28,6 +29,9 @@ pub mod simd_blend;
 pub mod studio3d_paint;
 pub mod texture_decoder;
 pub mod timeline_symbol;
+pub mod dock_manager;
+pub mod mode_engines;
+pub mod workspace_studio;
 
 use jni::objects::{JByteArray, JByteBuffer, JClass, JFloatArray, JIntArray, JObject, JString};
 use jni::sys::{jboolean, jfloat, jint, JNI_FALSE, JNI_TRUE};
@@ -427,15 +431,21 @@ pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeStampKrita
             return JNI_FALSE;
         }
 
+        const MAX_STROKE_FLOATS: usize = 65_536 * 3;
         let Ok(pts_len) = env.get_array_length(&points_xyp_flat) else {
             return JNI_FALSE;
         };
-        let mut flat_pts = vec![0.0f32; pts_len.max(0) as usize];
-        if !flat_pts.is_empty() && env.get_float_array_region(&points_xyp_flat, 0, &mut flat_pts).is_err() {
+        let safe_pts_len = (pts_len.max(0) as usize).min(MAX_STROKE_FLOATS);
+        if safe_pts_len < 3 {
+            return JNI_FALSE;
+        }
+        let mut flat_pts = vec![0.0f32; safe_pts_len];
+        if env.get_float_array_region(&points_xyp_flat, 0, &mut flat_pts).is_err() {
             return JNI_FALSE;
         }
         let points: Vec<[f32; 3]> = flat_pts
             .chunks_exact(3)
+            .filter(|c| c[0].is_finite() && c[1].is_finite() && c[2].is_finite())
             .map(|c| [c[0], c[1], c[2]])
             .collect();
         if points.is_empty() {
@@ -443,7 +453,11 @@ pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeStampKrita
         }
 
         let tip_bytes_opt = if !tip_alpha.is_null() && tip_w > 0 && tip_h > 0 {
-            env.convert_byte_array(&tip_alpha).ok()
+            let expected_tip = (tip_w as usize).checked_mul(tip_h as usize);
+            match (expected_tip, env.convert_byte_array(&tip_alpha).ok()) {
+                (Some(req), Some(bytes)) if bytes.len() >= req => Some(bytes),
+                _ => None,
+            }
         } else {
             None
         };
@@ -828,17 +842,19 @@ pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeFloodFillB
         let Some(total) = w.checked_mul(h) else {
             return JByteArray::default();
         };
-        if total == 0 {
+        const MAX_FLOOD_FILL_PIXELS: usize = 33_554_432;
+        if total == 0 || total > MAX_FLOOD_FILL_PIXELS {
             return JByteArray::default();
         }
         let mut src = vec![0i32; total];
         if env.get_int_array_region(&ref_argb, 0, &mut src).is_err() {
             return JByteArray::default();
         }
-        let src_u32: Vec<u32> = src.into_iter().map(|v| v as u32).collect();
+        // SAFETY: `i32` and `u32` have identical size (4), alignment (4), and all bit patterns are valid.
+        let src_u32 = unsafe { std::slice::from_raw_parts(src.as_ptr() as *const u32, src.len()) };
         let mut mask = Vec::new();
         let Ok((min_x, min_y, max_x, max_y)) = canvas_tools::flood_fill_bounded(
-            &src_u32,
+            src_u32,
             w,
             h,
             seed_x,
@@ -1234,7 +1250,8 @@ pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeFloodFillB
             write_meta(0, 0, 0, 0, 3);
             return JByteArray::default();
         };
-        if total == 0 {
+        const MAX_FLOOD_FILL_PIXELS: usize = 33_554_432;
+        if total == 0 || total > MAX_FLOOD_FILL_PIXELS {
             write_meta(0, 0, 0, 0, 3);
             return JByteArray::default();
         }
@@ -1243,10 +1260,11 @@ pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeFloodFillB
             write_meta(0, 0, 0, 0, 3);
             return JByteArray::default();
         }
-        let src_u32: Vec<u32> = src.into_iter().map(|v| v as u32).collect();
+        // SAFETY: `i32` and `u32` have identical size (4), alignment (4), and all bit patterns are valid.
+        let src_u32 = unsafe { std::slice::from_raw_parts(src.as_ptr() as *const u32, src.len()) };
         let mut mask = Vec::new();
         match canvas_tools::flood_fill_bounded_ex(
-            &src_u32,
+            src_u32,
             w,
             h,
             seed_x,
@@ -1620,4 +1638,365 @@ pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeSplitKomaP
         out
     })
 }
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeComputeCspStrokeWaveform<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    brush_size: jfloat,
+    hardness: jfloat,
+    stabilization: jint,
+    anti_alias_level: jint,
+    taper_strength: jfloat,
+    aspect_ratio: jfloat,
+    samples: jint,
+) -> JFloatArray<'local> {
+    jni_catch(JFloatArray::default(), || {
+        let wave = workspace_studio::compute_stroke_waveform(
+            brush_size,
+            hardness,
+            stabilization,
+            anti_alias_level,
+            taper_strength,
+            aspect_ratio,
+            samples.max(8) as usize,
+        );
+        let Ok(out) = env.new_float_array(wave.len() as i32) else {
+            return JFloatArray::default();
+        };
+        if env.set_float_array_region(&out, 0, &wave).is_err() {
+            return JFloatArray::default();
+        }
+        out
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeStabilizeAndCorrectStrokeXYP<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    raw_xyp: JFloatArray<'local>,
+    stabilization: jint,
+    post_correction: jint,
+    anti_alias_level: jint,
+) -> JFloatArray<'local> {
+    jni_catch(JFloatArray::default(), || {
+        let len = env.get_array_length(&raw_xyp).unwrap_or(0).max(0) as usize;
+        if len < 6 {
+            return raw_xyp;
+        }
+        let mut buf = vec![0.0f32; len];
+        if env.get_float_array_region(&raw_xyp, 0, &mut buf).is_err() {
+            return JFloatArray::default();
+        }
+        let smoothed = workspace_studio::stabilize_and_correct_stroke_xyp(
+            &buf,
+            stabilization,
+            post_correction,
+            anti_alias_level,
+        );
+        let Ok(out) = env.new_float_array(smoothed.len() as i32) else {
+            return JFloatArray::default();
+        };
+        if env.set_float_array_region(&out, 0, &smoothed).is_err() {
+            return JFloatArray::default();
+        }
+        out
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeHsvToArgb(
+    _env: JNIEnv,
+    _cls: JClass,
+    hue_deg: jfloat,
+    sat: jfloat,
+    val_f: jfloat,
+    alpha: jint,
+) -> jint {
+    jni_catch(0xFF000000u32 as jint, || {
+        workspace_studio::hsv_to_argb(hue_deg, sat, val_f, alpha.clamp(0, 255) as u8) as jint
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeArgbToHsv<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    argb: jint,
+) -> JFloatArray<'local> {
+    jni_catch(JFloatArray::default(), || {
+        let hsv = workspace_studio::argb_to_hsv(argb as u32);
+        let Ok(out) = env.new_float_array(3) else {
+            return JFloatArray::default();
+        };
+        if env.set_float_array_region(&out, 0, &hsv).is_err() {
+            return JFloatArray::default();
+        }
+        out
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeComputeNavigatorViewportRect<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    zoom: jfloat,
+    pan_x: jfloat,
+    pan_y: jfloat,
+    project_w: jfloat,
+    project_h: jfloat,
+) -> JFloatArray<'local> {
+    jni_catch(JFloatArray::default(), || {
+        let rect = workspace_studio::compute_navigator_viewport_rect(zoom, pan_x, pan_y, project_w, project_h);
+        let Ok(out) = env.new_float_array(4) else {
+            return JFloatArray::default();
+        };
+        if env.set_float_array_region(&out, 0, &rect).is_err() {
+            return JFloatArray::default();
+        }
+        out
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeEvalBlendModeArgb(
+    _env: JNIEnv,
+    _cls: JClass,
+    dst_argb: jint,
+    src_argb: jint,
+    mode_id: jint,
+    opacity: jfloat,
+) -> jint {
+    jni_catch(dst_argb, || {
+        workspace_studio::eval_blend_mode_argb(dst_argb as u32, src_argb as u32, mode_id, opacity) as jint
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeDefaultDockLayoutJson<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    profile_id: JString<'local>,
+    viewport_w_dp: jfloat,
+    viewport_h_dp: jfloat,
+) -> JString<'local> {
+    jni_catch(JString::default(), || {
+        let profile: String = env.get_string(&profile_id).map(|s| s.into()).unwrap_or_default();
+        let json = dock_manager::default_dock_layout_json(&profile, viewport_w_dp, viewport_h_dp);
+        env.new_string(json).unwrap_or_default()
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeDispatchDockActionJson<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    profile_id: JString<'local>,
+    current_json: JString<'local>,
+    action: JString<'local>,
+    panel_id: JString<'local>,
+    region_id: JString<'local>,
+    delta_a: jfloat,
+    delta_b: jfloat,
+    viewport_w_dp: jfloat,
+    viewport_h_dp: jfloat,
+) -> JString<'local> {
+    jni_catch(JString::default(), || {
+        let profile: String = env.get_string(&profile_id).map(|s| s.into()).unwrap_or_default();
+        let cur: String = env.get_string(&current_json).map(|s| s.into()).unwrap_or_default();
+        let act: String = env.get_string(&action).map(|s| s.into()).unwrap_or_default();
+        let pid: String = env.get_string(&panel_id).map(|s| s.into()).unwrap_or_default();
+        let reg: String = env.get_string(&region_id).map(|s| s.into()).unwrap_or_default();
+        let json = dock_manager::dispatch_dock_action_json(
+            &profile,
+            &cur,
+            &act,
+            &pid,
+            &reg,
+            delta_a,
+            delta_b,
+            viewport_w_dp,
+            viewport_h_dp,
+        );
+        env.new_string(json).unwrap_or_default()
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeResolveThemeTokens<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    bg: jint,
+    panel: jint,
+    accent: jint,
+    text: jint,
+    is_light: jboolean,
+) -> JIntArray<'local> {
+    jni_catch(JIntArray::default(), || {
+        let tokens = mode_engines::resolve_theme_tokens(
+            bg as u32,
+            panel as u32,
+            accent as u32,
+            text as u32,
+            is_light != JNI_FALSE,
+        );
+        let mapped: [jint; 16] = tokens.map(|v| v as jint);
+        let Ok(out) = env.new_int_array(16) else {
+            return JIntArray::default();
+        };
+        if env.set_int_array_region(&out, 0, &mapped).is_err() {
+            return JIntArray::default();
+        }
+        out
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativePropagateLinkedSwatchArgb<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    stroke_colors: JIntArray<'local>,
+    old_argb: jint,
+    new_argb: jint,
+) -> JIntArray<'local> {
+    jni_catch(JIntArray::default(), || {
+        let len = env.get_array_length(&stroke_colors).unwrap_or(0).max(0) as usize;
+        if len == 0 {
+            return stroke_colors;
+        }
+        let mut buf = vec![0i32; len];
+        if env.get_int_array_region(&stroke_colors, 0, &mut buf).is_err() {
+            return JIntArray::default();
+        }
+        let u32_in: Vec<u32> = buf.iter().map(|&v| v as u32).collect();
+        let u32_out = mode_engines::propagate_linked_swatch_argb(&u32_in, old_argb as u32, new_argb as u32);
+        let i32_out: Vec<jint> = u32_out.iter().map(|&v| v as jint).collect();
+        let Ok(out) = env.new_int_array(i32_out.len() as i32) else {
+            return JIntArray::default();
+        };
+        if env.set_int_array_region(&out, 0, &i32_out).is_err() {
+            return JIntArray::default();
+        }
+        out
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeEvalScreentoneDotMask(
+    _env: JNIEnv,
+    _cls: JClass,
+    x: jfloat,
+    y: jfloat,
+    frequency_lpi: jfloat,
+    angle_deg: jfloat,
+    density_01: jfloat,
+) -> jboolean {
+    jni_catch(JNI_FALSE, || {
+        if mode_engines::eval_screentone_dot_mask(x, y, frequency_lpi, angle_deg, density_01) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeCloseGapLevelToPx(
+    _env: JNIEnv,
+    _cls: JClass,
+    level: jint,
+) -> jint {
+    jni_catch(0, || mode_engines::close_gap_level_to_px(level))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeApplyFlaxColorEffectArgb(
+    _env: JNIEnv,
+    _cls: JClass,
+    src_argb: jint,
+    effect_mode: jint,
+    amount_01: jfloat,
+    tint_argb: jint,
+) -> jint {
+    jni_catch(src_argb, || {
+        mode_engines::apply_flax_color_effect_argb(
+            src_argb as u32,
+            effect_mode,
+            amount_01,
+            tint_argb as u32,
+        ) as jint
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeEvalFlaxTweenProgress(
+    _env: JNIEnv,
+    _cls: JClass,
+    t_01: jfloat,
+    tween_mode: jint,
+    ease_neg1_to_1: jfloat,
+) -> jfloat {
+    jni_catch(t_01, || mode_engines::eval_flax_tween_progress(t_01, tween_mode, ease_neg1_to_1))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeSwitchWorkspaceProfileJson<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    profile_id: JString<'local>,
+    saved_json: JString<'local>,
+    viewport_w_dp: jfloat,
+    viewport_h_dp: jfloat,
+) -> JString<'local> {
+    jni_catch(JString::default(), || {
+        let profile: String = env.get_string(&profile_id).map(|s| s.into()).unwrap_or_default();
+        let saved: String = env.get_string(&saved_json).map(|s| s.into()).unwrap_or_default();
+        let json = dock_manager::switch_workspace_profile_json(&profile, &saved, viewport_w_dp, viewport_h_dp);
+        env.new_string(json).unwrap_or_default()
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeSetActiveToolJson<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    profile_id: JString<'local>,
+    raw_tool_id: JString<'local>,
+) -> JString<'local> {
+    jni_catch(JString::default(), || {
+        let profile: String = env.get_string(&profile_id).map(|s| s.into()).unwrap_or_default();
+        let tool: String = env.get_string(&raw_tool_id).map(|s| s.into()).unwrap_or_default();
+        let json = dock_manager::set_active_tool_json(&profile, &tool);
+        env.new_string(json).unwrap_or_default()
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeGetActiveToolId<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    profile_id: JString<'local>,
+) -> JString<'local> {
+    jni_catch(JString::default(), || {
+        let profile: String = env.get_string(&profile_id).map(|s| s.into()).unwrap_or_default();
+        let id = dock_manager::get_active_tool_id(&profile);
+        env.new_string(id).unwrap_or_default()
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeGetToolCatalogJson<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    profile_id: JString<'local>,
+) -> JString<'local> {
+    jni_catch(JString::default(), || {
+        let profile: String = env.get_string(&profile_id).map(|s| s.into()).unwrap_or_default();
+        let json = mode_engines::tool_catalog_json(&profile);
+        env.new_string(json).unwrap_or_default()
+    })
+}
+
+
 

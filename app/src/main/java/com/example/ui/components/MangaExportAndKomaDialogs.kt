@@ -50,6 +50,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -312,13 +313,14 @@ fun MangaSaveAndShareModal(
     }
 }
 
-private val KOMA_BORDER_COLORS = listOf(0xFF101218L, 0xFF455A64L, 0xFFE53935L, 0xFF00D2FFL, 0xFFFFFFFFL)
+internal val KOMA_BORDER_COLORS = listOf(0xFF101218L, 0xFF455A64L, 0xFFE53935L, 0xFF00D2FFL, 0xFFFFFFFFL)
 
 /**
  * Combined Small UI Koma Panels Dialog:
  * - Freeform direct canvas draw tools (`RECT`, `OVAL`, `POLYGON`, `LASSO`)
+ * - Default Window Border Thickness (1..32 px) & quick presets + Apply to All
  * - Quick Page Templates with configurable X/Y gutters
- * - Selected Koma inspector (border width/color, individual lock, "Desenhar Dentro" mask isolation, delete).
+ * - Selected Koma inspector (border width/color, opaque backing, lock, "Desenhar Dentro", clear content, delete full).
  */
 @Composable
 fun MangaPanelsControlDialog(
@@ -332,7 +334,12 @@ fun MangaPanelsControlDialog(
     onDeletePanel: (String) -> Unit,
     onDismiss: () -> Unit,
     onQuickSplitPanel: ((preset: String, gutterPx: Float) -> Unit)? = null,
-    hasAnyPanels: Boolean = selectedPanel != null
+    hasAnyPanels: Boolean = selectedPanel != null,
+    defaultBorderWidth: Float = 5f,
+    onChangeDefaultBorderWidth: ((Float) -> Unit)? = null,
+    onApplyBorderToAll: ((Float, Long?) -> Unit)? = null,
+    onClearPanelContent: ((String) -> Unit)? = null,
+    onDeletePanelFull: ((String) -> Unit)? = null
 ) {
     val panelBg = Color(theme.panel)
     val textCol = Color(theme.text)
@@ -341,6 +348,7 @@ fun MangaPanelsControlDialog(
     var gutterX by remember { mutableStateOf("24") }
     var gutterY by remember { mutableStateOf("28") }
     var splitGutterPx by remember { mutableFloatStateOf(24f) }
+    var localDefaultBw by remember(defaultBorderWidth) { mutableFloatStateOf(defaultBorderWidth.coerceIn(1f, 32f)) }
 
     Dialog(onDismissRequest = onDismiss) {
         Card(
@@ -348,14 +356,14 @@ fun MangaPanelsControlDialog(
             colors = CardDefaults.cardColors(containerColor = panelBg),
             border = BorderStroke(1.dp, accentCol.copy(alpha = 0.45f)),
             modifier = Modifier
-                .widthIn(max = 420.dp)
+                .widthIn(max = 430.dp)
                 .fillMaxWidth()
                 .padding(8.dp)
                 .testTag("manga_panels_control_dialog")
         ) {
             Column(
                 modifier = Modifier
-                    .heightIn(max = 580.dp)
+                    .heightIn(max = 600.dp)
                     .verticalScroll(rememberScrollState())
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -366,8 +374,11 @@ fun MangaPanelsControlDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("Quadros Vetoriais (Koma)", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = textCol)
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Fechar", tint = textCol.copy(alpha = 0.75f), modifier = Modifier.size(16.dp))
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Fechar", tint = textCol.copy(alpha = 0.75f), modifier = Modifier.size(18.dp))
                     }
                 }
 
@@ -381,6 +392,7 @@ fun MangaPanelsControlDialog(
                         val sel = activeDrawTool == tool
                         Surface(
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable { onSelectDrawTool(tool) }
                                 .testTag("manga_koma_draw_${tool.id}"),
@@ -394,6 +406,90 @@ fun MangaPanelsControlDialog(
                                 color = if (sel) OrangeAccent else textCol,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                             )
+                        }
+                    }
+                }
+
+                // 1b. Default Window Border Thickness for New & All Panels
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = textCol.copy(alpha = 0.05f),
+                    border = BorderStroke(1.dp, textCol.copy(alpha = 0.14f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Grossura da Janela (Novos): ${localDefaultBw.roundToInt()} px",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = textCol
+                            )
+                            if (onApplyBorderToAll != null && hasAnyPanels) {
+                                Surface(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            onApplyBorderToAll(localDefaultBw, selectedPanel?.borderColor)
+                                        }
+                                        .testTag("manga_dialog_apply_all_borders"),
+                                    color = OrangeAccent.copy(alpha = 0.16f),
+                                    border = BorderStroke(1.dp, OrangeAccent.copy(alpha = 0.65f))
+                                ) {
+                                    Text(
+                                        text = "Aplicar Todos",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = OrangeAccent,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Slider(
+                            value = localDefaultBw.coerceIn(1f, 32f),
+                            onValueChange = { v ->
+                                localDefaultBw = v
+                                onChangeDefaultBorderWidth?.invoke(v)
+                            },
+                            valueRange = 1f..32f,
+                            modifier = Modifier.testTag("manga_dialog_default_border_slider"),
+                            colors = SliderDefaults.colors(thumbColor = accentCol, activeTrackColor = accentCol)
+                        )
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(2f, 5f, 10f, 16f, 24f).forEach { px ->
+                                val isSel = kotlin.math.abs(localDefaultBw - px) < 0.8f
+                                Surface(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            localDefaultBw = px
+                                            onChangeDefaultBorderWidth?.invoke(px)
+                                        },
+                                    color = if (isSel) accentCol.copy(alpha = 0.24f) else textCol.copy(alpha = 0.08f),
+                                    border = BorderStroke(1.dp, if (isSel) accentCol else textCol.copy(alpha = 0.16f))
+                                ) {
+                                    Text(
+                                        text = "${px.toInt()} px",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isSel) accentCol else textCol,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -416,13 +512,13 @@ fun MangaPanelsControlDialog(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Selecionado: ${selectedPanel.name}", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = accentCol)
+                                Text("Selecionado: ${selectedPanel.name} (Z:${selectedPanel.zIndex})", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = accentCol)
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(
                                         if (selectedPanel.isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
                                         contentDescription = "Cadeado Koma",
                                         tint = if (selectedPanel.isLocked) OrangeAccent else textCol.copy(alpha = 0.6f),
-                                        modifier = Modifier.size(15.dp)
+                                        modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Switch(
@@ -434,33 +530,53 @@ fun MangaPanelsControlDialog(
                                 }
                             }
 
-                            Text("Espessura Borda: ${selectedPanel.borderWidth.roundToInt()} px", fontSize = 10.sp, color = textCol)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Fundo Opaco (Bloqueia quadro abaixo)", fontSize = 10.sp, color = textCol.copy(alpha = 0.85f))
+                                Switch(
+                                    checked = selectedPanel.opaqueBackground,
+                                    enabled = !selectedPanel.isLocked,
+                                    onCheckedChange = { opaque ->
+                                        onUpdatePanel(selectedPanel.copy(opaqueBackground = opaque))
+                                    }
+                                )
+                            }
+
+                            Text("Espessura Janela: ${selectedPanel.borderWidth.roundToInt()} px", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = textCol)
                             Slider(
-                                value = selectedPanel.borderWidth.coerceIn(1f, 20f),
+                                value = selectedPanel.borderWidth.coerceIn(1f, 32f),
                                 onValueChange = { bw ->
                                     if (!selectedPanel.isLocked) {
                                         onUpdatePanel(selectedPanel.copy(borderWidth = bw))
                                     }
                                 },
-                                valueRange = 1f..20f,
+                                valueRange = 1f..32f,
                                 enabled = !selectedPanel.isLocked,
-                                modifier = Modifier.height(24.dp),
                                 colors = SliderDefaults.colors(thumbColor = accentCol, activeTrackColor = accentCol)
                             )
 
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 KOMA_BORDER_COLORS.forEach { argb ->
                                     val sel = selectedPanel.borderColor == argb
                                     Box(
                                         modifier = Modifier
-                                            .size(24.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(argb))
-                                            .border(if (sel) 2.5.dp else 1.dp, if (sel) accentCol else Color.Gray, CircleShape)
+                                            .minimumInteractiveComponentSize()
                                             .clickable(enabled = !selectedPanel.isLocked) {
                                                 onUpdatePanel(selectedPanel.copy(borderColor = argb))
-                                            }
-                                    )
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(24.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(argb))
+                                                .border(if (sel) 2.5.dp else 1.dp, if (sel) accentCol else Color.Gray, CircleShape)
+                                        )
+                                    }
                                 }
                             }
 
@@ -474,13 +590,27 @@ fun MangaPanelsControlDialog(
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text("Desenhar Dentro", fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                                 }
-                                if (!selectedPanel.isLocked) {
+                            }
+
+                            if (!selectedPanel.isLocked) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (onClearPanelContent != null) {
+                                        OutlinedButton(
+                                            onClick = { onClearPanelContent(selectedPanel.id) },
+                                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("manga_dialog_clear_koma_content"),
+                                            border = BorderStroke(1.dp, OrangeAccent.copy(alpha = 0.7f))
+                                        ) {
+                                            Text("Limpar Conteúdo", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = OrangeAccent)
+                                        }
+                                    }
                                     OutlinedButton(
-                                        onClick = { onDeletePanel(selectedPanel.id) },
-                                        modifier = Modifier.heightIn(min = 48.dp),
+                                        onClick = { (onDeletePanelFull ?: onDeletePanel).invoke(selectedPanel.id) },
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("manga_dialog_delete_koma_full"),
                                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.error)
                                     ) {
-                                        Icon(Icons.Default.Delete, contentDescription = "Excluir Koma", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Default.Delete, contentDescription = "Excluir Quadro", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(15.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Excluir Quadro", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error)
                                     }
                                 }
                             }

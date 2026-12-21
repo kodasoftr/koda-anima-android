@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -50,6 +51,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -68,6 +70,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -84,7 +87,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.engine.BalloonHitTarget
 import com.example.engine.Camera3DEngine
-import com.example.engine.CanvasTileEngine
+import com.example.engine.ContinuousCanvasEngine
+import com.example.engine.ContinuousSliceSpec
+import com.example.engine.ContinuousSurfacePlan
 import com.example.engine.CursorBitmapWithHotspot
 import com.example.engine.CursorHelper
 import com.example.engine.HardwareCapabilitiesEngine
@@ -101,8 +106,6 @@ import com.example.engine.RigSkinningEngine
 import com.example.engine.Studio3DPaintEngine
 import com.example.engine.ProjectedObjectBounds
 import com.example.engine.SelectionGeometryHelper
-import com.example.engine.TilePlan
-import com.example.engine.TileSliceSpec
 import com.example.engine.TimelineTrackEngine
 import com.example.engine.UnifiedLayerSurface
 import com.example.engine.UnifiedLayerWorldBounds
@@ -159,7 +162,7 @@ import kotlin.math.tan
 
 /**
  * Holds pooled offscreen GPU/RAM bitmaps for active incremental stroke/eraser buffers,
- * Stage 3D layer cards, and Canvas 3D backdrops while world-space tile caching is driven by [CanvasTileEngine].
+ * Stage 3D layer cards, and Canvas 3D backdrops while continuous mipmapped caching is driven by [ContinuousCanvasEngine].
  */
 private class CanvasBitmapCache {
     data class Stage3DObjectCacheEntry(
@@ -277,8 +280,7 @@ private class CanvasBitmapCache {
         zoom: Float,
         activeSelection: SelectionRegion = SelectionRegion(),
         densityMult: Float = 1.0f,
-        tileEngine: CanvasTileEngine? = null,
-        activeTilePlan: TilePlan? = null,
+        continuousEngine: ContinuousCanvasEngine? = null,
         activeSliceHash: Int = 0
     ) {
         activeSessionMatrix.set(sessionMatrix)
@@ -295,16 +297,14 @@ private class CanvasBitmapCache {
         sessionVpMatScratch.postScale(sessionVpScale, sessionVpScale)
         sessionVpMatScratch.postTranslate(sessionMarginPx.toFloat(), sessionMarginPx.toFloat())
 
-        val canUseCachedTileBlit = tileEngine != null &&
-            activeTilePlan != null &&
+        val canUseCachedContinuousBlit = continuousEngine != null &&
             !activeSelection.isActive &&
             activeLayers.size == 1 &&
             activeLayers[0].isVisible
-        val blittedFromCache = if (canUseCachedTileBlit) {
-            tileEngine!!.tryBlitCompleteVisibleSlice(
+        val blittedFromCache = if (canUseCachedContinuousBlit) {
+            continuousEngine!!.tryBlitCompleteVisibleSlice(
                 canvas = c,
                 projToDestMatrix = sessionVpMatScratch,
-                plan = activeTilePlan!!,
                 sliceTag = "active",
                 contentHash = activeSliceHash
             )
@@ -1107,16 +1107,13 @@ fun CanvasView(
         }
     }
 
-    // Offscreen GPU-backed bitmap cache holder + world-space GPU RenderNode Tile Engine
+    // Offscreen continuous mipmapped layer texture engine (zero chunks, 1:1 viewport vector + atomic dirty-rect blit)
     val cacheHolder = remember { CanvasBitmapCache() }
-    val tileEngine = remember { CanvasTileEngine() }
-    val latestTilePlanRef = remember { AtomicReference<TilePlan?>(null) }
-    val latestTileSlicesRef = remember { AtomicReference<List<TileSliceSpec>>(emptyList()) }
-    val tileBuildTrigger = remember { Channel<Unit>(Channel.CONFLATED) }
-    val optimisticActiveFallbackRef = remember { AtomicReference<OptimisticActiveFallback?>(null) }
+    val continuousEngine = remember { ContinuousCanvasEngine() }
+    val latestContinuousPlanRef = remember { AtomicReference<ContinuousSurfacePlan?>(null) }
     DisposableEffect(Unit) {
         onDispose {
-            tileEngine.releaseAll()
+            continuousEngine.releaseAll()
             cacheHolder.releaseAll()
         }
     }
@@ -1127,7 +1124,11 @@ fun CanvasView(
     val hwProfile = HardwareCapabilitiesEngine.currentProfile
     val densityMult = if (lowPowerMode) min(0.55f, hwProfile.particleDensityMultiplier) else hwProfile.particleDensityMultiplier
     val longestProj = max(project.resolution.width, project.resolution.height).coerceAtLeast(1)
-    val maxCacheDim = if (lowPowerMode) min(1024, hwProfile.maxCacheDimensionPx) else hwProfile.maxCacheDimensionPx
+    val maxCacheDim = if (lowPowerMode) {
+        min(1600, hwProfile.maxCacheDimensionPx.coerceAtLeast(1600))
+    } else {
+        max(2400, hwProfile.maxCacheDimensionPx)
+    }
     val cacheScale = if (longestProj > maxCacheDim) maxCacheDim.toFloat() / longestProj.toFloat() else 1.0f
     val cacheW = (project.resolution.width * cacheScale).roundToInt().coerceAtLeast(1)
     val cacheH = (project.resolution.height * cacheScale).roundToInt().coerceAtLeast(1)
@@ -1647,7 +1648,7 @@ fun CanvasView(
             } else emptyList()
             val oHash = 31 * KodanimaGraphicsEngine.computeOnionSlicesHash(prevList, nextList) +
                 listOf(currentTimelineTick, enabled, onionSkinSettings, project.resolution.width, project.resolution.height, densityMult).hashCode()
-            TileSliceSpec.OnionSlice(
+            ContinuousSliceSpec.OnionSlice(
                 contentHash = oHash,
                 settings = onionSkinSettings.copy(isEnabled = enabled),
                 prevLayers = prevList,
@@ -1700,25 +1701,25 @@ fun CanvasView(
         val belowSpec = remember(belowSlice, project.resolution, densityMult) {
             val h = 31 * KodanimaGraphicsEngine.computeLayersContentHash(belowSlice) +
                 listOf(project.resolution.width, project.resolution.height, densityMult).hashCode()
-            TileSliceSpec.LayersSlice("below", h, belowSlice, project.resolution.width, project.resolution.height, densityMult)
+            ContinuousSliceSpec.LayersSlice("below", h, belowSlice, project.resolution.width, project.resolution.height, densityMult)
         }
         val clipBaseSpec = remember(cbSlice, project.resolution, densityMult) {
             if (cbSlice.isEmpty()) null else {
                 val h = 31 * KodanimaGraphicsEngine.computeLayersContentHash(cbSlice) +
                     listOf(project.resolution.width, project.resolution.height, densityMult).hashCode()
-                TileSliceSpec.LayersSlice("clipBase", h, cbSlice, project.resolution.width, project.resolution.height, densityMult)
+                ContinuousSliceSpec.LayersSlice("clipBase", h, cbSlice, project.resolution.width, project.resolution.height, densityMult)
             }
         }
         val activeSpec = remember(effectiveActiveSlice, project.resolution, densityMult) {
             val h = 31 * KodanimaGraphicsEngine.computeLayersContentHash(effectiveActiveSlice) +
                 listOf(project.resolution.width, project.resolution.height, densityMult).hashCode()
-            TileSliceSpec.LayersSlice("active", h, effectiveActiveSlice, project.resolution.width, project.resolution.height, densityMult)
+            ContinuousSliceSpec.LayersSlice("active", h, effectiveActiveSlice, project.resolution.width, project.resolution.height, densityMult)
         }
         val aboveSimpleSpec = remember(aboveSlice, aboveNeedsAdvanced, project.resolution, densityMult) {
             if (aboveNeedsAdvanced || aboveSlice.isEmpty()) null else {
                 val h = 31 * KodanimaGraphicsEngine.computeLayersContentHash(aboveSlice) +
                     listOf(project.resolution.width, project.resolution.height, densityMult).hashCode()
-                TileSliceSpec.LayersSlice("above", h, aboveSlice, project.resolution.width, project.resolution.height, densityMult)
+                ContinuousSliceSpec.LayersSlice("above", h, aboveSlice, project.resolution.width, project.resolution.height, densityMult)
             }
         }
         val aboveAdvancedSpecs = remember(aboveSlice, aboveNeedsAdvanced, project.resolution, densityMult) {
@@ -1727,104 +1728,37 @@ fun CanvasView(
                     val single = listOf(l)
                     val h = 31 * KodanimaGraphicsEngine.computeLayersContentHash(single) +
                         listOf(project.resolution.width, project.resolution.height, densityMult).hashCode()
-                    l to TileSliceSpec.LayersSlice("above_${l.id}", h, single, project.resolution.width, project.resolution.height, densityMult)
+                    l to ContinuousSliceSpec.LayersSlice("above_${l.id}", h, single, project.resolution.width, project.resolution.height, densityMult)
                 }
             }
-        }
-
-        val allTileSlices = remember(
-            onionSlicesData, belowSpec, clipBaseSpec, activeSpec, aboveSimpleSpec, aboveAdvancedSpecs
-        ) {
-            buildList {
-                if (onionSlicesData.settings.isEnabled) add(onionSlicesData)
-                if (belowSpec.layers.isNotEmpty()) add(belowSpec)
-                if (clipBaseSpec != null) add(clipBaseSpec)
-                if (activeSpec.layers.isNotEmpty()) add(activeSpec)
-                if (aboveSimpleSpec != null) add(aboveSimpleSpec)
-                aboveAdvancedSpecs.forEach { add(it.second) }
-            }
-        }
-
-        val prevOnionHashes = remember { ArrayDeque<Int>(4) }
-        var curSeenOnionHash by remember { mutableIntStateOf(onionSlicesData.contentHash) }
-        val prevBelowHashes = remember { ArrayDeque<Int>(4) }
-        var curSeenBelowHash by remember { mutableIntStateOf(belowSpec.contentHash) }
-        val prevClipBaseHashes = remember { ArrayDeque<Int>(4) }
-        var curSeenClipBaseHash by remember { mutableIntStateOf(clipBaseSpec?.contentHash ?: 0) }
-        val prevAboveHashes = remember { ArrayDeque<Int>(4) }
-        var curSeenAboveHash by remember { mutableIntStateOf(aboveSimpleSpec?.contentHash ?: 0) }
-
-        fun pushRecentHash(queue: ArrayDeque<Int>, oldHash: Int) {
-            if (oldHash == 0) return
-            queue.remove(oldHash)
-            queue.addFirst(oldHash)
-            while (queue.size > 4) queue.removeLast()
         }
 
         SideEffect {
-            if (onionSlicesData.contentHash != curSeenOnionHash) {
-                pushRecentHash(prevOnionHashes, curSeenOnionHash)
-                curSeenOnionHash = onionSlicesData.contentHash
-            }
-            if (belowSpec.contentHash != curSeenBelowHash) {
-                pushRecentHash(prevBelowHashes, curSeenBelowHash)
-                curSeenBelowHash = belowSpec.contentHash
-            }
-            val cbHash = clipBaseSpec?.contentHash ?: 0
-            if (cbHash != curSeenClipBaseHash) {
-                pushRecentHash(prevClipBaseHashes, curSeenClipBaseHash)
-                curSeenClipBaseHash = cbHash
-            }
-            val abHash = aboveSimpleSpec?.contentHash ?: 0
-            if (abHash != curSeenAboveHash) {
-                pushRecentHash(prevAboveHashes, curSeenAboveHash)
-                curSeenAboveHash = abHash
-            }
-            latestTileSlicesRef.set(allTileSlices)
-            val fb = optimisticActiveFallbackRef.get()
-            if (fb != null) {
-                val curLayerId = activeLayerObj?.id
-                val vmHasStroke = activeLayerObj?.strokes?.any { it.id == fb.strokeId } == true
-                when {
-                    curLayerId != fb.layerId -> optimisticActiveFallbackRef.set(null)
-                    !fb.seenInVm && vmHasStroke -> optimisticActiveFallbackRef.set(fb.copy(seenInVm = true))
-                    fb.seenInVm && !vmHasStroke -> optimisticActiveFallbackRef.set(null)
-                    fb.seenInVm && activeSpec.contentHash !in fb.fallbackHashes -> {
-                        val curPlan = latestTilePlanRef.get()
-                        if (curPlan != null && tileEngine.hasAllVisibleTilesForSlice(curPlan, activeSpec)) {
-                            optimisticActiveFallbackRef.set(null)
-                        }
-                    }
-                }
-            }
             if (coopPendingCommitStrokes.isNotEmpty() && !isDrawingActive) {
-                val curPlan = latestTilePlanRef.get()
-                if (curPlan != null) {
-                    val readyIds = coopPendingCommitStrokes.asSequence()
-                        .filter { pending ->
-                            if (pending.frameIndex != currentFrameIndex) true
-                            else {
-                                val targetSlice = when {
-                                    pending.layerIndex == activeLayerIndex && !pending.isLocalLayer && !activeTargetIsFrameLocalLayer -> activeSpec
-                                    pending.layerIndex < activeLayerIndex && belowSpec.layers.isNotEmpty() -> belowSpec
-                                    aboveSimpleSpec != null -> aboveSimpleSpec
-                                    else -> activeSpec
-                                }
-                                tileEngine.hasAllVisibleTilesForSlice(curPlan, targetSlice)
+                val readyIds = coopPendingCommitStrokes.asSequence()
+                    .filter { pending ->
+                        if (pending.frameIndex != currentFrameIndex) true
+                        else {
+                            val targetSpec = when {
+                                pending.layerIndex == activeLayerIndex && !pending.isLocalLayer && !activeTargetIsFrameLocalLayer -> activeSpec
+                                pending.layerIndex < activeLayerIndex && belowSpec.layers.isNotEmpty() -> belowSpec
+                                aboveSimpleSpec != null -> aboveSimpleSpec
+                                else -> activeSpec
                             }
+                            continuousEngine.hasSliceReady(targetSpec.sliceTag, targetSpec.contentHash)
                         }
-                        .map { it.stroke.id }
-                        .toSet()
-                    if (readyIds.isNotEmpty()) {
-                        onAcknowledgeCoopCommits?.invoke(readyIds)
                     }
+                    .map { it.stroke.id }
+                    .toSet()
+                if (readyIds.isNotEmpty()) {
+                    onAcknowledgeCoopCommits?.invoke(readyIds)
                 }
             }
         }
 
-        LaunchedEffect(allTileSlices, containerWidth, containerHeight, zoom, panX, panY, rotation, mirrorHorizontal) {
+        LaunchedEffect(containerWidth, containerHeight, zoom, panX, panY, rotation, mirrorHorizontal, maxCacheDim) {
             if (isCameraSideView3D || containerWidth <= 2f || containerHeight <= 2f) return@LaunchedEffect
-            val safeZ = zoom.coerceAtLeast(0.05f)
+            val safeZ = zoom.coerceIn(0.05f, 50.0f)
             val mat = AndroidMatrix().apply {
                 setScale(boxW / projWidth, boxH / projHeight)
                 postTranslate(-boxW * 0.5f, -boxH * 0.5f)
@@ -1832,56 +1766,17 @@ fun CanvasView(
                 postRotate(rotation)
                 postTranslate(halfContainerW + panX, halfContainerH + panY)
             }
-            val spp = (boxW / projWidth) * safeZ
-            tileEngine.computeTilePlan(
+            continuousEngine.buildPlan(
                 projToScreenMatrix = mat,
                 containerWidth = containerWidth,
                 containerHeight = containerHeight,
-                screenPxPerProjPx = spp,
-                pruneOnZoomIn = !isTransforming
+                zoom = safeZ,
+                maxCacheDimPx = maxCacheDim
             )?.let { plan ->
-                latestTilePlanRef.set(plan)
+                latestContinuousPlanRef.set(plan)
             }
-            tileBuildTrigger.trySend(Unit)
-        }
-
-        // Continuous non-cancelling GPU tile rasterization worker on backgroundRender pool
-        LaunchedEffect(Unit) {
-            val batchNotifyChannel = Channel<Unit>(Channel.CONFLATED)
-            val batchCollector = launch {
-                for (ignored in batchNotifyChannel) {
-                    canvasLayerVersion++
-                    delay(28L)
-                }
-            }
-            try {
-                for (ignored in tileBuildTrigger) {
-                    var pass = 0
-                    while (pass < 16) {
-                        val plan = latestTilePlanRef.get() ?: break
-                        val slices = latestTileSlicesRef.get()
-                        if (slices.isEmpty()) break
-                        val built = withContext(KodanimaDispatchers.backgroundRender) {
-                            tileEngine.ensureTilesForPlan(
-                                plan = plan,
-                                slices = slices,
-                                maxTilesPerPass = 48,
-                                onBatchReady = { batchNotifyChannel.trySend(Unit) }
-                            )
-                        }
-                        if (built > 0) {
-                            canvasLayerVersion++
-                        }
-                        val latestPlan = latestTilePlanRef.get() ?: plan
-                        val latestSlices = latestTileSlicesRef.get()
-                        if (built < 48 && !tileEngine.hasMissingTiles(latestPlan, latestSlices)) break
-                        pass++
-                    }
-                }
-            } finally {
-                batchNotifyChannel.close()
-                batchCollector.cancel()
-            }
+            NativeRustBridge.configureContinuousCanvasJson(requestedZoom = safeZ)
+            canvasLayerVersion++
         }
 
         // Background-thread 3D rasterization for off-canvas backdrop (matches active camera angle & framing at 60fps UI)
@@ -2125,7 +2020,7 @@ fun CanvasView(
         }
 
         fun syncProjectionMatrices() {
-            val z = liveTf.zoom.coerceAtLeast(0.05f)
+            val z = liveTf.zoom.coerceIn(0.05f, 50.0f)
             val bW = liveEnv.boxW.coerceAtLeast(1f)
             val bH = liveEnv.boxH.coerceAtLeast(1f)
             val pW = liveEnv.projWidth.coerceAtLeast(1f)
@@ -2139,20 +2034,16 @@ fun CanvasView(
             projToScreenMatrix.invert(screenToProjMatrix)
         }
 
-        fun refreshTilePlanFromLiveTransform(triggerBuild: Boolean = true) {
+        fun refreshContinuousPlanFromLiveTransform() {
             syncProjectionMatrices()
-            val spp = (liveEnv.boxW / liveEnv.projWidth.coerceAtLeast(1f)) * liveTf.zoom.coerceAtLeast(0.05f)
-            tileEngine.computeTilePlan(
+            continuousEngine.buildPlan(
                 projToScreenMatrix = projToScreenMatrix,
                 containerWidth = liveEnv.containerWidth,
                 containerHeight = liveEnv.containerHeight,
-                screenPxPerProjPx = spp,
-                pruneOnZoomIn = !isTransforming
+                zoom = liveTf.zoom.coerceIn(0.05f, 50.0f),
+                maxCacheDimPx = maxCacheDim
             )?.let { plan ->
-                latestTilePlanRef.set(plan)
-                if (triggerBuild && tileEngine.hasMissingTiles(plan, latestTileSlicesRef.get())) {
-                    tileBuildTrigger.trySend(Unit)
-                }
+                latestContinuousPlanRef.set(plan)
             }
         }
 
@@ -2479,6 +2370,7 @@ fun CanvasView(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .clipToBounds()
                 .pointerInteropFilter { motionEvent ->
                     if (pendingKnockRequest != null) {
                         return@pointerInteropFilter false
@@ -2639,7 +2531,7 @@ fun CanvasView(
                                             }
                                             else -> {
                                                 val curZoom = liveTf.zoom.coerceAtLeast(0.05f)
-                                                val targetZoom = (curZoom * rawZoomFactor).coerceIn(0.15f, 48.0f)
+                                                val targetZoom = (curZoom * rawZoomFactor).coerceIn(0.05f, 50.0f)
                                                 val effZoomFactor = targetZoom / curZoom
                                                 // Pivot around lastCenter using exact liveTf transform so no drift accumulates across sub-frame events
                                                 val vx = lastCenter.x - (halfContainerW + liveTf.panX)
@@ -2655,8 +2547,7 @@ fun CanvasView(
                                                 liveTf.panX += compensatedPanX
                                                 liveTf.panY += compensatedPanY
                                                 liveTf.rotation += angleDiff
-                                                tileEngine.recordTransformDelta(compensatedPanX, compensatedPanY, effZoomFactor)
-                                                refreshTilePlanFromLiveTransform(triggerBuild = true)
+                                                refreshContinuousPlanFromLiveTransform()
                                                 curOnTransformChange(effZoomFactor, compensatedPanX, compensatedPanY, angleDiff)
                                             }
                                         }
@@ -2669,12 +2560,12 @@ fun CanvasView(
                             MotionEvent.ACTION_POINTER_UP -> {
                                 waitingForFullRelease = true
                                 isTransforming = false
-                                refreshTilePlanFromLiveTransform(triggerBuild = true)
+                                refreshContinuousPlanFromLiveTransform()
                             }
                             MotionEvent.ACTION_CANCEL -> {
                                 waitingForFullRelease = false
                                 isTransforming = false
-                                refreshTilePlanFromLiveTransform(triggerBuild = true)
+                                refreshContinuousPlanFromLiveTransform()
                                 gestureSessionActive = false
                                 gestureMaxPointers = 0
                                 didTransformMove = false
@@ -3212,7 +3103,7 @@ fun CanvasView(
                                         project.canvasBackground.primaryColor.toInt()
                                     } else AndroidColor.WHITE
                                     curOnEyedropper(
-                                        tileEngine.sampleProjectPixelAt(
+                                        continuousEngine.sampleProjectPixelAt(
                                             layers = curCombinedLayers,
                                             projWidth = project.resolution.width,
                                             projHeight = project.resolution.height,
@@ -3220,7 +3111,7 @@ fun CanvasView(
                                             projY = projPt.y,
                                             densityMult = densityMult,
                                             baseBackgroundColor = baseBg
-                                        )
+                                        ).toLong() and 0xFFFFFFFFL
                                     )
                                     isDrawingActive = false
                                     return@pointerInteropFilter true
@@ -3454,8 +3345,7 @@ fun CanvasView(
                                         zoom = liveTf.zoom,
                                         activeSelection = curActiveSel,
                                         densityMult = liveEnv.densityMult,
-                                        tileEngine = tileEngine,
-                                        activeTilePlan = latestTilePlanRef.get(),
+                                        continuousEngine = continuousEngine,
                                         activeSliceHash = curActiveSpecHash
                                     )
                                 } else {
@@ -3674,8 +3564,7 @@ fun CanvasView(
                                     val dy = motionEvent.y - lastMiddlePanPos.y
                                     liveTf.panX += dx
                                     liveTf.panY += dy
-                                    tileEngine.recordTransformDelta(dx, dy, 1f)
-                                    refreshTilePlanFromLiveTransform(triggerBuild = true)
+                                    refreshContinuousPlanFromLiveTransform()
                                     curOnTransformChange(1.0f, dx, dy, 0f)
                                     lastMiddlePanPos = Offset(motionEvent.x, motionEvent.y)
                                     return@pointerInteropFilter true
@@ -3685,8 +3574,7 @@ fun CanvasView(
                                     val dy = motionEvent.y - lastCamCanvasPanPos.y
                                     liveTf.panX += dx
                                     liveTf.panY += dy
-                                    tileEngine.recordTransformDelta(dx, dy, 1f)
-                                    refreshTilePlanFromLiveTransform(triggerBuild = true)
+                                    refreshContinuousPlanFromLiveTransform()
                                     curOnTransformChange(1.0f, dx, dy, 0f)
                                     lastCamCanvasPanPos = Offset(motionEvent.x, motionEvent.y)
                                     return@pointerInteropFilter true
@@ -4334,40 +4222,20 @@ fun CanvasView(
                                                     } else l
                                                 }
                                             } else null
-                                            val activePlanForStamp = latestTilePlanRef.get() ?: run {
-                                                syncProjectionMatrices()
-                                                val sppNow = (liveEnv.boxW / liveEnv.projWidth.coerceAtLeast(1f)) * liveTf.zoom.coerceAtLeast(0.05f)
-                                                tileEngine.computeTilePlan(
-                                                    projToScreenMatrix,
-                                                    liveEnv.containerWidth,
-                                                    liveEnv.containerHeight,
-                                                    sppNow
-                                                )?.also {
-                                                    latestTilePlanRef.set(it)
-                                                }
-                                            }
-                                            tileEngine.stampStrokeIntoCachedTiles(
+                                            val newActiveHash = if (optimisticLayers != null) {
+                                                31 * KodanimaGraphicsEngine.computeLayersContentHash(optimisticLayers) +
+                                                    listOf(liveEnv.projResWidthInt, liveEnv.projResHeightInt, liveEnv.densityMult).hashCode()
+                                            } else prevHash
+                                            continuousEngine.commitStrokeDirtyRectAtomic(
                                                 sliceTag = "active",
-                                                contentHash = prevHash,
+                                                expectedOldHash = prevHash,
+                                                newContentHash = newActiveHash,
                                                 stroke = completedStroke,
                                                 densityMult = liveEnv.densityMult,
-                                                layers = optimisticLayers,
-                                                projWidth = liveEnv.projResWidthInt,
-                                                projHeight = liveEnv.projResHeightInt,
-                                                activePlan = activePlanForStamp
-                                            )
-                                            val prevFb = optimisticActiveFallbackRef.get()
-                                            val chainedHashes = (listOf(prevHash) +
-                                                (prevFb?.takeIf { it.layerId == curActiveLayer?.id }?.fallbackHashes ?: emptyList()))
-                                                .distinct()
-                                                .take(4)
-                                            optimisticActiveFallbackRef.set(
-                                                OptimisticActiveFallback(
-                                                    layerId = curActiveLayer?.id,
-                                                    fallbackHashes = chainedHashes,
-                                                    strokeId = completedStroke.id,
-                                                    seenInVm = false
-                                                )
+                                                eraserSnapshotBitmap = if (completedStroke.tool == ToolType.ERASER) cacheHolder.eraserWorkBitmap else null,
+                                                eraserSessionMatrix = if (completedStroke.tool == ToolType.ERASER) cacheHolder.activeSessionMatrix else null,
+                                                eraserSessionVpScale = cacheHolder.activeSessionVpScale,
+                                                eraserSessionMarginPx = cacheHolder.activeSessionMarginPx
                                             )
                                             curOnStrokeCompleted(completedStroke)
                                         }
@@ -4442,7 +4310,7 @@ fun CanvasView(
                                     if (curTabletSettings.mouseScrollZoomEnabled) {
                                         val factor = if (vScroll > 0f) 1.12f else 0.88f
                                         val curZoom = liveTf.zoom.coerceAtLeast(0.05f)
-                                        val nextZoom = (curZoom * factor).coerceIn(0.15f, 48.0f)
+                                        val nextZoom = (curZoom * factor).coerceIn(0.05f, 50.0f)
                                         val effFactor = nextZoom / curZoom
                                         val vx = motionEvent.x - (halfContainerW + liveTf.panX)
                                         val vy = motionEvent.y - (halfContainerH + liveTf.panY)
@@ -4451,8 +4319,7 @@ fun CanvasView(
                                         liveTf.zoom = nextZoom
                                         liveTf.panX += compX
                                         liveTf.panY += compY
-                                        tileEngine.recordTransformDelta(compX, compY, effFactor)
-                                        refreshTilePlanFromLiveTransform(triggerBuild = true)
+                                        refreshContinuousPlanFromLiveTransform()
                                         curOnTransformChange(effFactor, compX, compY, 0f)
                                         return@pointerInteropFilter true
                                     }
@@ -4473,6 +4340,7 @@ fun CanvasView(
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
+                        .clipToBounds()
                         .testTag("camera_3d_stage_viewport")
                 ) {
                     val trigger = canvasLayerVersion
@@ -4587,6 +4455,7 @@ fun CanvasView(
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
+                        .clipToBounds()
                         .testTag("drawing_canvas_static")
                 ) {
                     val trigger = canvasLayerVersion
@@ -4679,16 +4548,14 @@ fun CanvasView(
                     }
                     nativeCanvas.restore()
 
-                    // Read-only tile plan lookup inside DrawScope (no tile cache mutation or side-effect channels!)
-                    val livePlan = tileEngine.computeTilePlan(
+                    // Continuous viewport-resolution mipmapped surface plan (zero chunks)
+                    val livePlan = continuousEngine.buildPlan(
                         projToScreenMatrix = liveMat,
                         containerWidth = size.width,
                         containerHeight = size.height,
-                        screenPxPerProjPx = screenPxPerProjPx,
-                        pruneOnZoomIn = false,
-                        invokeNativePlanner = false,
-                        updateActiveFrustum = false
-                    ) ?: latestTilePlanRef.get()
+                        zoom = safeZ,
+                        maxCacheDimPx = maxCacheDim
+                    ) ?: latestContinuousPlanRef.get()
 
                     val activeIsClip = activeLayerObj?.isClippingMask == true
                     val activeBlend = activeLayerObj?.blendEffect ?: LayerBlendEffect.NORMAL
@@ -4910,23 +4777,21 @@ fun CanvasView(
                     if (!usedPlaybackDoubleBuffer) {
                     if (livePlan != null) {
                         if (onionSlicesData.settings.isEnabled) {
-                            tileEngine.drawSliceTiles(
+                            continuousEngine.drawSliceContinuous(
                                 canvas = nativeCanvas,
                                 liveProjToScreen = liveMat,
                                 plan = livePlan,
-                                sliceTag = "onion",
-                                contentHash = onionSlicesData.contentHash,
-                                fallbackContentHashes = prevOnionHashes.toList()
+                                spec = onionSlicesData,
+                                isTransforming = isTransforming
                             )
                         }
                         if (belowSpec.layers.isNotEmpty()) {
-                            tileEngine.drawSliceTiles(
+                            continuousEngine.drawSliceContinuous(
                                 canvas = nativeCanvas,
                                 liveProjToScreen = liveMat,
                                 plan = livePlan,
-                                sliceTag = "below",
-                                contentHash = belowSpec.contentHash,
-                                fallbackContentHashes = prevBelowHashes.toList()
+                                spec = belowSpec,
+                                isTransforming = isTransforming
                             )
                         }
                     }
@@ -4971,12 +4836,9 @@ fun CanvasView(
                         nativeCanvas.restore()
                     }
 
-                    // Active layer (isolated viewport eraser buffer when erasing, or cached world-space GPU tiles)
+                    // Active layer (isolated viewport eraser buffer when erasing, or continuous 1:1 mipmapped layer texture)
                     val isUsingEraserBuf = isDrawingActive && selectedTool == ToolType.ERASER &&
                         cacheHolder.eraserWorkBitmap != null && !cacheHolder.eraserWorkBitmap!!.isRecycled
-                    val activeFallbackHashes = optimisticActiveFallbackRef.get()?.takeIf {
-                        it.layerId == activeLayerObj?.id
-                    }?.fallbackHashes ?: emptyList()
 
                     val activeVisibleForRender = activeLayerObj?.isVisible != false || activeLayerObj.isUnallocatedBlankCel()
                     val effectiveActiveIsClip = activeIsClip && clipBaseSpec != null
@@ -5017,58 +4879,54 @@ fun CanvasView(
                                 if (hasSessDelta) nativeCanvas.concat(activeMat)
                                 nativeCanvas.drawBitmap(activeBmp, overlayScratch.srcRect, overlayScratch.dstRectF, overlayScratch.bitmapPaint)
                                 nativeCanvas.restore()
-                                tileEngine.drawSliceTiles(
+                                continuousEngine.drawSliceContinuous(
                                     canvas = nativeCanvas,
                                     liveProjToScreen = liveMat,
                                     plan = livePlan,
-                                    sliceTag = "clipBase",
-                                    contentHash = clipBaseSpec.contentHash,
+                                    spec = clipBaseSpec,
+                                    isTransforming = isTransforming,
                                     paintOverride = overlayScratch.clipDstInPaint
                                 )
                                 nativeCanvas.restoreToCount(sc)
                             }
                         } else if (livePlan != null && activeSpec.layers.isNotEmpty()) {
                             if (!effectiveActiveIsClip && activeBlend == LayerBlendEffect.NORMAL) {
-                                tileEngine.drawSliceTiles(
+                                continuousEngine.drawSliceContinuous(
                                     canvas = nativeCanvas,
                                     liveProjToScreen = liveMat,
                                     plan = livePlan,
-                                    sliceTag = "active",
-                                    contentHash = activeSpec.contentHash,
-                                    fallbackContentHashes = activeFallbackHashes
+                                    spec = activeSpec,
+                                    isTransforming = isTransforming
                                 )
                             } else if (!effectiveActiveIsClip) {
                                 overlayScratch.layerBlendPaint.alpha = 255
                                 KodanimaGraphicsEngine.applyLayerBlendMode(overlayScratch.layerBlendPaint, activeBlend)
                                 val sc = nativeCanvas.saveLayer(0f, 0f, size.width, size.height, overlayScratch.layerBlendPaint)
-                                tileEngine.drawSliceTiles(
+                                continuousEngine.drawSliceContinuous(
                                     canvas = nativeCanvas,
                                     liveProjToScreen = liveMat,
                                     plan = livePlan,
-                                    sliceTag = "active",
-                                    contentHash = activeSpec.contentHash,
-                                    fallbackContentHashes = activeFallbackHashes
+                                    spec = activeSpec,
+                                    isTransforming = isTransforming
                                 )
                                 nativeCanvas.restoreToCount(sc)
                             } else if (clipBaseSpec != null) {
                                 overlayScratch.layerBlendPaint.alpha = 255
                                 KodanimaGraphicsEngine.applyLayerBlendMode(overlayScratch.layerBlendPaint, activeBlend)
                                 val sc = nativeCanvas.saveLayer(0f, 0f, size.width, size.height, overlayScratch.layerBlendPaint)
-                                tileEngine.drawSliceTiles(
+                                continuousEngine.drawSliceContinuous(
                                     canvas = nativeCanvas,
                                     liveProjToScreen = liveMat,
                                     plan = livePlan,
-                                    sliceTag = "active",
-                                    contentHash = activeSpec.contentHash,
-                                    fallbackContentHashes = activeFallbackHashes
+                                    spec = activeSpec,
+                                    isTransforming = isTransforming
                                 )
-                                tileEngine.drawSliceTiles(
+                                continuousEngine.drawSliceContinuous(
                                     canvas = nativeCanvas,
                                     liveProjToScreen = liveMat,
                                     plan = livePlan,
-                                    sliceTag = "clipBase",
-                                    contentHash = clipBaseSpec.contentHash,
-                                    fallbackContentHashes = prevClipBaseHashes.toList(),
+                                    spec = clipBaseSpec,
+                                    isTransforming = isTransforming,
                                     paintOverride = overlayScratch.clipDstInPaint
                                 )
                                 nativeCanvas.restoreToCount(sc)
@@ -5079,16 +4937,15 @@ fun CanvasView(
                     // Above layers
                     if (livePlan != null) {
                         if (!aboveNeedsAdvanced && aboveSimpleSpec != null) {
-                            tileEngine.drawSliceTiles(
+                            continuousEngine.drawSliceContinuous(
                                 canvas = nativeCanvas,
                                 liveProjToScreen = liveMat,
                                 plan = livePlan,
-                                sliceTag = "above",
-                                contentHash = aboveSimpleSpec.contentHash,
-                                fallbackContentHashes = prevAboveHashes.toList()
+                                spec = aboveSimpleSpec,
+                                isTransforming = isTransforming
                             )
                         } else if (aboveNeedsAdvanced) {
-                            var lastNonClippedSpec: TileSliceSpec.LayersSlice? = when {
+                            var lastNonClippedSpec: ContinuousSliceSpec.LayersSlice? = when {
                                 activeLayerObj != null && !activeLayerObj.isClippingMask && activeLayerObj.isVisible && activeLayerObj.opacity > 0f -> activeSpec
                                 activeLayerObj != null && activeLayerObj.isClippingMask -> clipBaseSpec
                                 else -> null
@@ -5100,23 +4957,23 @@ fun CanvasView(
                                     } else {
                                         lastNonClippedSpec = advSpec
                                         if (advLayer.blendEffect == LayerBlendEffect.NORMAL) {
-                                            tileEngine.drawSliceTiles(
+                                            continuousEngine.drawSliceContinuous(
                                                 canvas = nativeCanvas,
                                                 liveProjToScreen = liveMat,
                                                 plan = livePlan,
-                                                sliceTag = advSpec.sliceTag,
-                                                contentHash = advSpec.contentHash
+                                                spec = advSpec,
+                                                isTransforming = isTransforming
                                             )
                                         } else {
                                             overlayScratch.layerBlendPaint.alpha = 255
                                             KodanimaGraphicsEngine.applyLayerBlendMode(overlayScratch.layerBlendPaint, advLayer.blendEffect)
                                             val sc = nativeCanvas.saveLayer(0f, 0f, size.width, size.height, overlayScratch.layerBlendPaint)
-                                            tileEngine.drawSliceTiles(
+                                            continuousEngine.drawSliceContinuous(
                                                 canvas = nativeCanvas,
                                                 liveProjToScreen = liveMat,
                                                 plan = livePlan,
-                                                sliceTag = advSpec.sliceTag,
-                                                contentHash = advSpec.contentHash
+                                                spec = advSpec,
+                                                isTransforming = isTransforming
                                             )
                                             nativeCanvas.restoreToCount(sc)
                                         }
@@ -5126,19 +4983,19 @@ fun CanvasView(
                                     overlayScratch.layerBlendPaint.alpha = 255
                                     KodanimaGraphicsEngine.applyLayerBlendMode(overlayScratch.layerBlendPaint, advLayer.blendEffect)
                                     val sc = nativeCanvas.saveLayer(0f, 0f, size.width, size.height, overlayScratch.layerBlendPaint)
-                                    tileEngine.drawSliceTiles(
+                                    continuousEngine.drawSliceContinuous(
                                         canvas = nativeCanvas,
                                         liveProjToScreen = liveMat,
                                         plan = livePlan,
-                                        sliceTag = advSpec.sliceTag,
-                                        contentHash = advSpec.contentHash
+                                        spec = advSpec,
+                                        isTransforming = isTransforming
                                     )
-                                    tileEngine.drawSliceTiles(
+                                    continuousEngine.drawSliceContinuous(
                                         canvas = nativeCanvas,
                                         liveProjToScreen = liveMat,
                                         plan = livePlan,
-                                        sliceTag = maskSpec.sliceTag,
-                                        contentHash = maskSpec.contentHash,
+                                        spec = maskSpec,
+                                        isTransforming = isTransforming,
                                         paintOverride = overlayScratch.clipDstInPaint
                                     )
                                     nativeCanvas.restoreToCount(sc)
@@ -5188,6 +5045,7 @@ fun CanvasView(
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
+                        .clipToBounds()
                         .testTag("drawing_canvas_active")
                 ) {
                     val trigger = activeStrokeVersion
@@ -5204,7 +5062,15 @@ fun CanvasView(
                         postTranslate(halfContainerW + panX, halfContainerH + panY)
                     }
                     val activeIsClip = activeLayerObj?.isClippingMask == true
-                    val activeClipPlan = if (activeIsClip && clipBaseSpec != null) latestTilePlanRef.get() else null
+                    val activeClipPlan = if (activeIsClip && clipBaseSpec != null) {
+                        continuousEngine.buildPlan(
+                            projToScreenMatrix = liveMat,
+                            containerWidth = size.width,
+                            containerHeight = size.height,
+                            zoom = safeZ,
+                            maxCacheDimPx = maxCacheDim
+                        ) ?: latestContinuousPlanRef.get()
+                    } else null
 
                     // Render captured strokes of an active selection inside an isolated saveLayer so ERASER punches clean transparency
                     val hideCapturedForLiveEraser = isDrawingActive && selectedTool == ToolType.ERASER
@@ -5279,12 +5145,13 @@ fun CanvasView(
                             !cacheHolder.activeStrokeBitmap!!.isRecycled
                         ) {
                             val activeStrokeBmp = cacheHolder.activeStrokeBitmap!!
+                            activeStrokeBmp.setHasMipMap(true)
                             val invSession = overlayScratch.invMatrixScratch
                             val hasSessDelta = cacheHolder.activeSessionMatrix.invert(invSession)
                             val sessDelta = overlayScratch.deltaMatrixScratch
                             if (hasSessDelta) sessDelta.setConcat(liveMat, invSession) else sessDelta.reset()
 
-                            overlayScratch.bitmapPaint.isFilterBitmap = (canvasScaleX * safeZ) < 4.0f
+                            overlayScratch.bitmapPaint.isFilterBitmap = true
                             overlayScratch.srcRect.set(0, 0, activeStrokeBmp.width, activeStrokeBmp.height)
                             val invSessVp = 1f / cacheHolder.activeSessionVpScale.coerceAtLeast(0.01f)
                             val sessMarginScreen = cacheHolder.activeSessionMarginPx * invSessVp
@@ -5300,12 +5167,12 @@ fun CanvasView(
                                 if (hasSessDelta) nativeCanvas.concat(sessDelta)
                                 nativeCanvas.drawBitmap(activeStrokeBmp, overlayScratch.srcRect, overlayScratch.dstRectF, overlayScratch.bitmapPaint)
                                 nativeCanvas.restore()
-                                tileEngine.drawSliceTiles(
+                                continuousEngine.drawSliceContinuous(
                                     canvas = nativeCanvas,
                                     liveProjToScreen = liveMat,
                                     plan = activeClipPlan,
-                                    sliceTag = "clipBase",
-                                    contentHash = clipBaseSpec.contentHash,
+                                    spec = clipBaseSpec,
+                                    isTransforming = isTransforming,
                                     paintOverride = overlayScratch.clipDstInPaint
                                 )
                                 nativeCanvas.restoreToCount(sc)
@@ -5335,12 +5202,12 @@ fun CanvasView(
                                 nativeCanvas.concat(liveMat)
                                 KodanimaGraphicsEngine.drawStrokeToCanvas(previewStroke, nativeCanvas, 1.0f, null, densityMult)
                                 nativeCanvas.restore()
-                                tileEngine.drawSliceTiles(
+                                continuousEngine.drawSliceContinuous(
                                     canvas = nativeCanvas,
                                     liveProjToScreen = liveMat,
                                     plan = activeClipPlan,
-                                    sliceTag = "clipBase",
-                                    contentHash = clipBaseSpec.contentHash,
+                                    spec = clipBaseSpec,
+                                    isTransforming = isTransforming,
                                     paintOverride = overlayScratch.clipDstInPaint
                                 )
                                 nativeCanvas.restoreToCount(sc)
@@ -6208,7 +6075,7 @@ fun CanvasView(
             }
         }
 
-        // Interactive 3D Stage Viewport Quick Mode HUD (Orbit Stage, Move Camera 3D, Camera POV, Center)
+        // Interactive 3D Stage Viewport Quick Mode HUD (grouped Modes | Views + accessible touch targets)
         if (isCameraSideView3D) {
             val accent = Color(themeAccentColor)
             Surface(
@@ -6216,21 +6083,21 @@ fun CanvasView(
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
                     .padding(top = 8.dp, start = 52.dp, end = 52.dp)
-                    .shadow(8.dp, RoundedCornerShape(999.dp))
+                    .shadow(14.dp, RoundedCornerShape(999.dp))
                     .clip(RoundedCornerShape(999.dp))
-                    .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
                     .testTag("stage_3d_hud_bar"),
-                color = Color(0xE6181C26)
+                color = Color(0xEC141822)
             ) {
                 Row(
                     modifier = Modifier
                         .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Stage3DHudPill(
-                        label = "Girar Palco",
+                        label = "Órbita",
                         icon = Icons.Default.Explore,
                         active = stage3DMode == Stage3DInteractionMode.ORBIT_STAGE,
                         activeColor = Color(0xFF00D2FF),
@@ -6238,7 +6105,7 @@ fun CanvasView(
                     ) { stage3DMode = Stage3DInteractionMode.ORBIT_STAGE }
 
                     Stage3DHudPill(
-                        label = "Mover Câmera 3D",
+                        label = "Câmera",
                         icon = Icons.Default.OpenWith,
                         active = stage3DMode == Stage3DInteractionMode.MOVE_CAMERA,
                         activeColor = Color(0xFFFF9800),
@@ -6246,12 +6113,20 @@ fun CanvasView(
                     ) { stage3DMode = Stage3DInteractionMode.MOVE_CAMERA }
 
                     Stage3DHudPill(
-                        label = "Ver pela Câmera",
+                        label = "POV",
                         icon = Icons.Default.Visibility,
                         active = stage3DMode == Stage3DInteractionMode.CAMERA_POV,
                         activeColor = Color(0xFF00E676),
                         testTag = "stage_3d_mode_pov"
                     ) { stage3DMode = Stage3DInteractionMode.CAMERA_POV }
+
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = 4.dp)
+                            .width(1.dp)
+                            .height(22.dp)
+                            .background(Color.White.copy(alpha = 0.2f))
+                    )
 
                     Stage3DHudPill(
                         label = "Focar",
@@ -6329,7 +6204,7 @@ fun CanvasView(
                     }
 
                     Stage3DHudPill(
-                        label = "Centralizar",
+                        label = "Centro",
                         icon = Icons.Default.CenterFocusWeak,
                         active = false,
                         activeColor = accent,
@@ -6382,27 +6257,28 @@ private fun Stage3DHudPill(
 ) {
     Surface(
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(999.dp))
             .border(
                 width = 1.dp,
-                color = if (active) activeColor else Color.White.copy(alpha = 0.22f),
+                color = if (active) activeColor.copy(alpha = 0.9f) else Color.White.copy(alpha = 0.14f),
                 shape = RoundedCornerShape(999.dp)
             )
             .clickable { onClick() }
             .testTag(testTag),
-        color = if (active) activeColor.copy(alpha = 0.24f) else Color.Transparent
+        color = if (active) activeColor.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.04f)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Icon(icon, contentDescription = label, tint = if (active) activeColor else Color.White.copy(alpha = 0.85f), modifier = Modifier.size(13.dp))
+            Icon(icon, contentDescription = label, tint = if (active) activeColor else Color.White.copy(alpha = 0.88f), modifier = Modifier.size(14.dp))
             Text(
                 text = label,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                color = if (active) activeColor else Color.White.copy(alpha = 0.9f)
+                fontSize = 10.5.sp,
+                fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
+                color = if (active) activeColor else Color.White.copy(alpha = 0.92f)
             )
         }
     }

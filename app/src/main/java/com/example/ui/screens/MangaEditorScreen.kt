@@ -10,6 +10,7 @@ import android.view.MotionEvent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -65,6 +66,8 @@ import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -114,15 +117,18 @@ import com.example.model.SpeechBalloon
 import com.example.model.StrokePoint
 import com.example.model.ToolType
 import com.example.ui.components.BrushStudioDrawer
+import com.example.ui.components.BucketConfigPopover
 import com.example.ui.components.CollaboratorHorizontalStrip
 import com.example.ui.components.ColorPaletteTrayModal
 import com.example.ui.components.ColorPickerDialog
 import com.example.ui.components.EraserVectorIcon
+import com.example.ui.components.KOMA_BORDER_COLORS
 import com.example.ui.components.KritaBrushStrokeWaveformPreview
 import com.example.ui.components.LassoVectorIcon
 import com.example.ui.components.MangaCompactLayersSheet
 import com.example.ui.components.MangaExtraToolsMenu
 import com.example.ui.components.MangaPagesPopover
+import com.example.ui.components.MangaPanelSelectionPill
 import com.example.ui.components.MangaPanelsControlDialog
 import com.example.ui.components.MangaQuickSizePopover
 import com.example.ui.components.MangaResizeCanvasDialog
@@ -133,6 +139,7 @@ import com.example.ui.components.PaperBackgroundDialog
 import com.example.ui.components.ProcreateBrushPickerSheet
 import com.example.ui.components.QuickCopyPasteGestureMenu
 import com.example.ui.components.QuickPaletteFloatingWindow
+import com.example.ui.components.TextureMeshWarpToolbar
 import com.example.ui.components.ThreeWheelsIcon
 import com.example.ui.components.TouchGesturesDialog
 import com.example.ui.theme.NeonGreen
@@ -211,8 +218,11 @@ fun MangaEditorScreen(
     var useMangaInkEngine by remember { mutableStateOf(true) }
     var activeShapeTool by remember { mutableStateOf<ToolType?>(null) }
     var activeKomaDrawTool by remember { mutableStateOf(KomaDrawTool.RECT) }
-    var bucketTolerance by remember { mutableIntStateOf(36) }
-    var bucketCloseGaps by remember { mutableIntStateOf(2) }
+    var defaultKomaBorderWidth by remember { mutableFloatStateOf(5f) }
+    var defaultKomaBorderColor by remember { mutableLongStateOf(0xFF101218L) }
+    var activeMeshDragIdx by remember { mutableIntStateOf(-1) }
+    var lastBucketDragWorldPos by remember { mutableStateOf<Offset?>(null) }
+    var lastBucketDragTimeMs by remember { mutableLongStateOf(0L) }
     var eyedropperPreviewColor by remember { mutableStateOf<Long?>(null) }
 
     var showMobileBrushSheet by remember { mutableStateOf(false) }
@@ -315,6 +325,15 @@ fun MangaEditorScreen(
         if (uri != null) {
             viewModel.importKritaBrushesFromUri(context, uri)
             Toast.makeText(context, "Importando brush do Krita...", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val bucketTexturePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.setBucketTexturePattern(uri.toString())
+            Toast.makeText(context, "Textura do Balde carregada!", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -457,6 +476,21 @@ fun MangaEditorScreen(
                 .fillMaxSize()
                 .testTag("manga_canvas")
                 .pointerInteropFilter { motionEvent ->
+                    if (motionEvent.actionMasked == MotionEvent.ACTION_SCROLL) {
+                        val vScroll = motionEvent.getAxisValue(MotionEvent.AXIS_VSCROLL)
+                        if (abs(vScroll) > 0.001f) {
+                            val curZoom = zoom.coerceAtLeast(0.05f)
+                            val factor = if (vScroll > 0f) 1.15f else (1f / 1.15f)
+                            val targetZoom = (curZoom * factor).coerceIn(0.05f, 50.0f)
+                            val effZoom = targetZoom / curZoom
+                            val vx = motionEvent.x - (canvasWidthPx * 0.5f + panX)
+                            val vy = motionEvent.y - (canvasHeightPx * 0.5f + panY)
+                            panX += vx * (1f - effZoom)
+                            panY += vy * (1f - effZoom)
+                            zoom = targetZoom
+                        }
+                        return@pointerInteropFilter true
+                    }
                     val pointerCount = motionEvent.pointerCount
                     val densityScale = density.density.coerceAtLeast(1f)
                     val touchSlopScaled = 8f * densityScale
@@ -560,8 +594,8 @@ fun MangaEditorScreen(
                                         while (angleDiff > 180f) angleDiff -= 360f
                                         while (angleDiff < -180f) angleDiff += 360f
 
-                                        val curZoom = zoom.coerceAtLeast(0.15f)
-                                        val targetZoom = (curZoom * rawZoomFactor).coerceIn(0.25f, 8.0f)
+                                        val curZoom = zoom.coerceAtLeast(0.05f)
+                                        val targetZoom = (curZoom * rawZoomFactor).coerceIn(0.05f, 50.0f)
                                         val effZoom = targetZoom / curZoom
                                         val vx = lastCenter.x - (canvasWidthPx * 0.5f + panX)
                                         val vy = lastCenter.y - (canvasHeightPx * 0.5f + panY)
@@ -640,6 +674,8 @@ fun MangaEditorScreen(
                                 gestureMaxPointers = 0
                                 didTransformMove = false
                                 isDrawingActive = false
+                                draggingVertexPanelId = null
+                                draggingVertexIndex = -1
                                 activeTextHitTarget = BalloonHitTarget.NONE
                                 activeStrokePoints.clear()
                                 strokeRenderNonce++
@@ -662,17 +698,71 @@ fun MangaEditorScreen(
 
                         when (motionEvent.actionMasked) {
                             MotionEvent.ACTION_DOWN -> {
+                                val sortedPanelsAsc = MangaLayerCompositor.orderedPanels(page.panels)
+                                val hitPanelAtDown = sortedPanelsAsc.lastOrNull {
+                                    MangaPanelEngine.isPointInsidePanel(it, ptWorld.x, ptWorld.y)
+                                }
                                 val maskedPanelGuard = uiState.mangaActiveMaskedPanelId?.let { pid ->
-                                    page.panels.firstOrNull { it.id == pid }
+                                    sortedPanelsAsc.firstOrNull { it.id == pid }
+                                }
+                                val curBucketCfg = uiState.bucketConfig
+                                if (curBucketCfg.isTextureMeshEditActive && curBucketCfg.meshControlPoints.isNotEmpty()) {
+                                    val fitS = min(
+                                        (canvasWidthPx * 0.88f) / page.widthPx.toFloat().coerceAtLeast(1f),
+                                        (canvasHeightPx * 0.88f) / page.heightPx.toFloat().coerceAtLeast(1f)
+                                    ).coerceAtLeast(0.05f)
+                                    val meshHitR = (42f / (fitS * zoom).coerceAtLeast(0.05f)).coerceIn(22f, 520f)
+                                    val meshHitRSq = meshHitR * meshHitR
+                                    var bestIdx = -1
+                                    var bestDistSq = Float.MAX_VALUE
+                                    curBucketCfg.meshControlPoints.forEachIndexed { idx, pt ->
+                                        val px = pt.x * page.widthPx
+                                        val py = pt.y * page.heightPx
+                                        val dSq = (ptWorld.x - px) * (ptWorld.x - px) + (ptWorld.y - py) * (ptWorld.y - py)
+                                        if (dSq <= meshHitRSq && dSq < bestDistSq) {
+                                            bestDistSq = dSq
+                                            bestIdx = idx
+                                        }
+                                    }
+                                    if (bestIdx >= 0) {
+                                        activeMeshDragIdx = bestIdx
+                                    }
+                                    return@pointerInteropFilter true
+                                }
+                                val zoomScaledHandleR = (42f / zoom.coerceAtLeast(0.05f)).coerceIn(20f, 420f)
+                                fun findKomaVertexAt(onlySelected: Boolean = false): Triple<String, Int, Boolean>? {
+                                    val fitS = min(
+                                        (canvasWidthPx * 0.88f) / page.widthPx.toFloat().coerceAtLeast(1f),
+                                        (canvasHeightPx * 0.88f) / page.heightPx.toFloat().coerceAtLeast(1f)
+                                    ).coerceAtLeast(0.05f)
+                                    val totalS = (fitS * zoom).coerceAtLeast(0.05f)
+                                    val vertexHitR = ((34f * densityScale) / totalS).coerceIn(28f, 640f)
+                                    val selId = uiState.mangaSelectedPanelId
+                                    if (selId != null) {
+                                        val selPanel = sortedPanelsAsc.firstOrNull { it.id == selId }
+                                        if (selPanel != null) {
+                                            val vIdx = MangaPanelEngine.findVertexHandle(selPanel, ptWorld.x, ptWorld.y, hitRadiusPx = vertexHitR)
+                                            if (vIdx >= 0) return Triple(selPanel.id, vIdx, selPanel.isLocked)
+                                        }
+                                    }
+                                    if (onlySelected) return null
+                                    for (p in sortedPanelsAsc.asReversed()) {
+                                        if (p.id == selId) continue
+                                        val vIdx = MangaPanelEngine.findVertexHandle(p, ptWorld.x, ptWorld.y, hitRadiusPx = vertexHitR)
+                                        if (vIdx >= 0) return Triple(p.id, vIdx, p.isLocked)
+                                    }
+                                    return null
                                 }
                                 when (toolMode) {
                                     MangaToolMode.SELECTION_ARROW -> {
                                         lastDragWorldPos = ptWorld
                                         isDraggingMangaSelection = false
+                                        draggingVertexPanelId = null
+                                        draggingVertexIndex = -1
                                         mangaGradHandleDragMode = 0
                                         activeTextHitTarget = BalloonHitTarget.NONE
 
-                                        val hitRWorld = (36f / zoom.coerceAtLeast(0.25f)).coerceIn(18f, 96f)
+                                        val hitRWorld = (36f / zoom.coerceAtLeast(0.05f)).coerceIn(18f, 420f)
                                         val selectedGradStroke = if (uiState.mangaSelectedStrokeIds.isNotEmpty()) {
                                             page.layers.asSequence()
                                                 .flatMap { it.strokes.asSequence() }
@@ -702,6 +792,23 @@ fun MangaEditorScreen(
                                             }
                                         }
 
+                                        // Check selected Koma vertex handles first so visible corner points are always grabbable
+                                        if (uiState.mangaActiveMaskedPanelId == null) {
+                                            val selVertexHit = findKomaVertexAt(onlySelected = true)
+                                            if (selVertexHit != null) {
+                                                val (vPid, vIdx, isLocked) = selVertexHit
+                                                if (isLocked) {
+                                                    val pName = sortedPanelsAsc.firstOrNull { it.id == vPid }?.name ?: "Koma"
+                                                    Toast.makeText(context, "Quadro \"$pName\" está travado!", Toast.LENGTH_SHORT).show()
+                                                    return@pointerInteropFilter true
+                                                }
+                                                draggingVertexPanelId = vPid
+                                                draggingVertexIndex = vIdx
+                                                strokeRenderNonce++
+                                                return@pointerInteropFilter true
+                                            }
+                                        }
+
                                         // Check inside existing lasso selection first to allow dragging multi-selection
                                         val hasLassoDrag = uiState.mangaLassoPoints.size >= 3 &&
                                             SelectionGeometryHelper.isPointInPolygon(ptWorld.x, ptWorld.y, uiState.mangaLassoPoints) &&
@@ -712,7 +819,7 @@ fun MangaEditorScreen(
                                             var matchedLoose: Pair<MangaLooseText, BalloonHitTarget>? = null
                                             for (lt in page.looseTexts.asReversed()) {
                                                 if (maskedPanelGuard != null && !MangaPanelEngine.isPointInsidePanel(maskedPanelGuard, lt.x, lt.y)) continue
-                                                val ht = MangaBalloonEngine.hitTestLooseTextHandle(lt, ptWorld.x, ptWorld.y, handleRadius = 42f)
+                                                val ht = MangaBalloonEngine.hitTestLooseTextHandle(lt, ptWorld.x, ptWorld.y, handleRadius = zoomScaledHandleR)
                                                 if (ht != BalloonHitTarget.NONE) {
                                                     matchedLoose = lt to ht
                                                     break
@@ -739,7 +846,7 @@ fun MangaEditorScreen(
                                                 var matchedBalloon: Pair<SpeechBalloon, BalloonHitTarget>? = null
                                                 for (b in page.balloons.asReversed()) {
                                                     if (maskedPanelGuard != null && !MangaPanelEngine.isPointInsidePanel(maskedPanelGuard, b.centerX, b.centerY)) continue
-                                                    val ht = MangaBalloonEngine.hitTestBalloonHandle(b, ptWorld.x, ptWorld.y, handleRadius = 42f)
+                                                    val ht = MangaBalloonEngine.hitTestBalloonHandle(b, ptWorld.x, ptWorld.y, handleRadius = zoomScaledHandleR)
                                                     if (ht != BalloonHitTarget.NONE) {
                                                         matchedBalloon = b to ht
                                                         break
@@ -769,7 +876,23 @@ fun MangaEditorScreen(
                                                         selectedLooseTextId = null
                                                         isDraggingMangaSelection = true
                                                     } else {
-                                                        val hitPanel = page.panels.lastOrNull { it.containsPoint(ptWorld.x, ptWorld.y) }
+                                                        val anyVertexHit = if (uiState.mangaActiveMaskedPanelId == null) {
+                                                            findKomaVertexAt(onlySelected = false)
+                                                        } else null
+                                                        if (anyVertexHit != null) {
+                                                            val (vPid, vIdx, isLocked) = anyVertexHit
+                                                            viewModel.selectMangaPanel(vPid)
+                                                            if (isLocked) {
+                                                                val pName = sortedPanelsAsc.firstOrNull { it.id == vPid }?.name ?: "Koma"
+                                                                Toast.makeText(context, "Quadro \"$pName\" está travado!", Toast.LENGTH_SHORT).show()
+                                                                return@pointerInteropFilter true
+                                                            }
+                                                            draggingVertexPanelId = vPid
+                                                            draggingVertexIndex = vIdx
+                                                            strokeRenderNonce++
+                                                            return@pointerInteropFilter true
+                                                        }
+                                                        val hitPanel = sortedPanelsAsc.lastOrNull { it.containsPoint(ptWorld.x, ptWorld.y) }
                                                         if (hitPanel != null) {
                                                             val now = SystemClock.uptimeMillis()
                                                             if (lastPanelTapId == hitPanel.id && now - lastPanelTapTimeMs <= 340L) {
@@ -801,6 +924,11 @@ fun MangaEditorScreen(
                                         if (maskedPanelGuard != null && !MangaPanelEngine.isPointInsidePanel(maskedPanelGuard, ptWorld.x, ptWorld.y)) {
                                             return@pointerInteropFilter true
                                         }
+                                        val lockCheckPanel = maskedPanelGuard ?: hitPanelAtDown
+                                        if (lockCheckPanel?.isLocked == true) {
+                                            Toast.makeText(context, "Quadro \"${lockCheckPanel.name}\" está travado!", Toast.LENGTH_SHORT).show()
+                                            return@pointerInteropFilter true
+                                        }
                                         liveLassoPoints.clear()
                                         liveLassoPoints.add(StrokePoint(ptWorld.x, ptWorld.y, 1.0f))
                                         strokeRenderNonce++
@@ -809,6 +937,11 @@ fun MangaEditorScreen(
                                         if (isActiveMangaLayerLocked()) {
                                             val lname = page.layers.getOrNull(page.activeLayerIndex)?.name ?: "Atual"
                                             Toast.makeText(context, "Camada \"$lname\" está travada!", Toast.LENGTH_SHORT).show()
+                                            return@pointerInteropFilter true
+                                        }
+                                        val lockCheckPanel = maskedPanelGuard ?: hitPanelAtDown
+                                        if (lockCheckPanel?.isLocked == true) {
+                                            Toast.makeText(context, "Quadro \"${lockCheckPanel.name}\" está travado!", Toast.LENGTH_SHORT).show()
                                             return@pointerInteropFilter true
                                         }
                                         isDrawingActive = true
@@ -823,32 +956,60 @@ fun MangaEditorScreen(
                                         if (isActiveMangaLayerLocked()) {
                                             val lname = page.layers.getOrNull(page.activeLayerIndex)?.name ?: "Atual"
                                             Toast.makeText(context, "Camada \"$lname\" está travada!", Toast.LENGTH_SHORT).show()
+                                            return@pointerInteropFilter true
                                         }
+                                        val lockCheckPanel = maskedPanelGuard ?: hitPanelAtDown
+                                        if (lockCheckPanel?.isLocked == true) {
+                                            Toast.makeText(context, "Quadro \"${lockCheckPanel.name}\" está travado!", Toast.LENGTH_SHORT).show()
+                                            return@pointerInteropFilter true
+                                        }
+                                        lastBucketDragWorldPos = ptWorld
+                                        lastBucketDragTimeMs = SystemClock.uptimeMillis()
+                                        viewModel.performMangaBucketFill(
+                                            worldX = ptWorld.x,
+                                            worldY = ptWorld.y,
+                                            colorArgb = uiState.currentColor
+                                        )
                                     }
                                     MangaToolMode.PANEL_DRAW -> {
+                                        val vertexHit = findKomaVertexAt(onlySelected = false)
+                                        if (vertexHit != null) {
+                                            val (vPid, vIdx, isLocked) = vertexHit
+                                            viewModel.selectMangaPanel(vPid)
+                                            if (isLocked) {
+                                                val pName = sortedPanelsAsc.firstOrNull { it.id == vPid }?.name ?: "Koma"
+                                                Toast.makeText(context, "Quadro \"$pName\" está travado!", Toast.LENGTH_SHORT).show()
+                                                return@pointerInteropFilter true
+                                            }
+                                            draggingVertexPanelId = vPid
+                                            draggingVertexIndex = vIdx
+                                            livePanelDrawPoints.clear()
+                                            strokeRenderNonce++
+                                            return@pointerInteropFilter true
+                                        }
+                                        draggingVertexPanelId = null
+                                        draggingVertexIndex = -1
                                         livePanelDrawPoints.clear()
                                         livePanelDrawPoints.add(ptWorld.x to ptWorld.y)
                                         strokeRenderNonce++
                                     }
                                     MangaToolMode.PANEL_KNIFE -> {
-                                        var foundVertexPanel: String? = null
-                                        var foundVertexIdx = -1
-                                        for (p in page.panels.asReversed()) {
-                                            val vIdx = MangaPanelEngine.findVertexHandle(p, ptWorld.x, ptWorld.y, hitRadiusPx = 42f)
-                                            if (vIdx >= 0) {
-                                                foundVertexPanel = p.id
-                                                foundVertexIdx = vIdx
-                                                break
+                                        val vertexHit = findKomaVertexAt(onlySelected = false)
+                                        if (vertexHit != null) {
+                                            val (vPid, vIdx, isLocked) = vertexHit
+                                            if (isLocked) {
+                                                val pName = sortedPanelsAsc.firstOrNull { it.id == vPid }?.name ?: "Koma"
+                                                Toast.makeText(context, "Quadro \"$pName\" está travado!", Toast.LENGTH_SHORT).show()
+                                                return@pointerInteropFilter true
                                             }
-                                        }
-                                        if (foundVertexPanel != null && foundVertexIdx >= 0) {
-                                            draggingVertexPanelId = foundVertexPanel
-                                            draggingVertexIndex = foundVertexIdx
-                                            viewModel.selectMangaPanel(foundVertexPanel)
+                                            draggingVertexPanelId = vPid
+                                            draggingVertexIndex = vIdx
+                                            viewModel.selectMangaPanel(vPid)
+                                            strokeRenderNonce++
                                         } else {
                                             draggingVertexPanelId = null
                                             draggingVertexIndex = -1
-                                            val hitPanel = page.panels.lastOrNull { it.containsPoint(ptWorld.x, ptWorld.y) }
+                                            val hitPanel = sortedPanelsAsc.lastOrNull { it.containsPoint(ptWorld.x, ptWorld.y) }
                                             if (hitPanel != null) {
                                                 viewModel.selectMangaPanel(hitPanel.id)
                                                 val now = SystemClock.uptimeMillis()
@@ -861,6 +1022,10 @@ fun MangaEditorScreen(
                                                 }
                                                 lastPanelTapId = hitPanel.id
                                                 lastPanelTapTimeMs = now
+                                                if (hitPanel.isLocked) {
+                                                    Toast.makeText(context, "Quadro \"${hitPanel.name}\" está travado!", Toast.LENGTH_SHORT).show()
+                                                    return@pointerInteropFilter true
+                                                }
                                             }
                                             knifeStart = ptWorld
                                             knifeEnd = ptWorld
@@ -869,7 +1034,7 @@ fun MangaEditorScreen(
                                     MangaToolMode.BALLOON_EDIT -> {
                                         var matchedLoose: Pair<MangaLooseText, BalloonHitTarget>? = null
                                         for (lt in page.looseTexts.asReversed()) {
-                                            val ht = MangaBalloonEngine.hitTestLooseTextHandle(lt, ptWorld.x, ptWorld.y, handleRadius = 42f)
+                                            val ht = MangaBalloonEngine.hitTestLooseTextHandle(lt, ptWorld.x, ptWorld.y, handleRadius = zoomScaledHandleR)
                                             if (ht != BalloonHitTarget.NONE) {
                                                 matchedLoose = lt to ht
                                                 break
@@ -893,7 +1058,7 @@ fun MangaEditorScreen(
                                         } else {
                                             var matchedBalloon: Pair<SpeechBalloon, BalloonHitTarget>? = null
                                             for (b in page.balloons.asReversed()) {
-                                                val ht = MangaBalloonEngine.hitTestBalloonHandle(b, ptWorld.x, ptWorld.y, handleRadius = 42f)
+                                                val ht = MangaBalloonEngine.hitTestBalloonHandle(b, ptWorld.x, ptWorld.y, handleRadius = zoomScaledHandleR)
                                                 if (ht != BalloonHitTarget.NONE) {
                                                     matchedBalloon = b to ht
                                                     break
@@ -924,6 +1089,23 @@ fun MangaEditorScreen(
                                 }
                             }
                             MotionEvent.ACTION_MOVE -> {
+                                if (activeMeshDragIdx >= 0 && uiState.bucketConfig.isTextureMeshEditActive) {
+                                    val nx = (ptWorld.x / page.widthPx.toFloat().coerceAtLeast(1f)).coerceIn(-0.5f, 1.5f)
+                                    val ny = (ptWorld.y / page.heightPx.toFloat().coerceAtLeast(1f)).coerceIn(-0.5f, 1.5f)
+                                    viewModel.updateTextureMeshControlPoint(activeMeshDragIdx, nx, ny)
+                                    return@pointerInteropFilter true
+                                }
+                                val activeVPanelId = draggingVertexPanelId
+                                val activeVIdx = draggingVertexIndex
+                                if (activeVPanelId != null && activeVIdx >= 0) {
+                                    val curPanel = page.panels.firstOrNull { it.id == activeVPanelId }
+                                    if (curPanel != null && !curPanel.isLocked) {
+                                        val moved = MangaPanelEngine.moveVertex(curPanel, activeVIdx, ptWorld.x, ptWorld.y)
+                                        viewModel.updateMangaPanel(moved, recordUndo = false)
+                                        strokeRenderNonce++
+                                    }
+                                    return@pointerInteropFilter true
+                                }
                                 when (toolMode) {
                                     MangaToolMode.SELECTION_ARROW -> {
                                         if (isDraggingMangaSelection) {
@@ -1042,7 +1224,20 @@ fun MangaEditorScreen(
                                     MangaToolMode.EYEDROPPER -> {
                                         eyedropperPreviewColor = sampleViewportColorAt(motionEvent.x, motionEvent.y)
                                     }
-                                    MangaToolMode.BUCKET -> Unit
+                                    MangaToolMode.BUCKET -> {
+                                        val now = SystemClock.uptimeMillis()
+                                        val prev = lastBucketDragWorldPos
+                                        val movedDist = if (prev != null) hypot(ptWorld.x - prev.x, ptWorld.y - prev.y) else Float.MAX_VALUE
+                                        if (movedDist >= 22f && now - lastBucketDragTimeMs >= 95L && !isActiveMangaLayerLocked()) {
+                                            lastBucketDragWorldPos = ptWorld
+                                            lastBucketDragTimeMs = now
+                                            viewModel.performMangaBucketFill(
+                                                worldX = ptWorld.x,
+                                                worldY = ptWorld.y,
+                                                colorArgb = uiState.currentColor
+                                            )
+                                        }
+                                    }
                                     MangaToolMode.PANEL_DRAW -> {
                                         if (livePanelDrawPoints.isNotEmpty()) {
                                             if (activeKomaDrawTool == KomaDrawTool.LASSO) {
@@ -1119,6 +1314,22 @@ fun MangaEditorScreen(
                                 }
                             }
                             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                if (activeMeshDragIdx >= 0) {
+                                    activeMeshDragIdx = -1
+                                    return@pointerInteropFilter true
+                                }
+                                val endedVPanelId = draggingVertexPanelId
+                                if (endedVPanelId != null) {
+                                    if (motionEvent.actionMasked == MotionEvent.ACTION_UP) {
+                                        page.panels.firstOrNull { it.id == endedVPanelId }?.let {
+                                            viewModel.updateMangaPanel(it, recordUndo = true)
+                                        }
+                                    }
+                                    draggingVertexPanelId = null
+                                    draggingVertexIndex = -1
+                                    strokeRenderNonce++
+                                    return@pointerInteropFilter true
+                                }
                                 when (toolMode) {
                                     MangaToolMode.SELECTION_ARROW -> {
                                         if (activeTextHitTarget != BalloonHitTarget.NONE) {
@@ -1166,22 +1377,16 @@ fun MangaEditorScreen(
                                         }
                                     }
                                     MangaToolMode.BUCKET -> {
-                                        if (motionEvent.actionMasked == MotionEvent.ACTION_UP && !isActiveMangaLayerLocked()) {
-                                            viewModel.performMangaBucketFill(
-                                                worldX = ptWorld.x,
-                                                worldY = ptWorld.y,
-                                                colorArgb = uiState.currentColor,
-                                                tolerance = bucketTolerance,
-                                                closeGapsPixels = bucketCloseGaps,
-                                                expandPixels = 1
-                                            )
-                                        }
+                                        lastBucketDragWorldPos = null
+                                        lastBucketDragTimeMs = 0L
                                     }
                                     MangaToolMode.PANEL_DRAW -> {
                                         if (livePanelDrawPoints.size >= 2) {
                                             val newPanel = MangaPanelEngine.buildFreeformPanelFromGesture(
                                                 drawTool = activeKomaDrawTool,
-                                                points = livePanelDrawPoints.toList()
+                                                points = livePanelDrawPoints.toList(),
+                                                borderWidth = defaultKomaBorderWidth,
+                                                borderColor = defaultKomaBorderColor
                                             )
                                             if (newPanel != null) {
                                                 viewModel.addFreeformMangaPanel(newPanel)
@@ -1255,7 +1460,7 @@ fun MangaEditorScreen(
                     color = 0x55000000
                     style = AndroidPaint.Style.FILL
                 }
-                val sPad = 14f / totalScale.coerceAtLeast(0.2f)
+                val sPad = 14f / totalScale.coerceAtLeast(0.05f)
                 nc.drawRect(sPad, sPad, page.widthPx + sPad, page.heightPx + sPad, shadowPaint)
 
                 // Unified Paper / Background Fill (Solid, Transparent Checkerboard, Gradient, Procedural Paper, Image)
@@ -1272,7 +1477,7 @@ fun MangaEditorScreen(
                     val step = uiState.gridRulerSettings.cellSizePx.coerceIn(16f, 256f)
                     val gridPaint = AndroidPaint().apply {
                         color = 0x3300D2FF
-                        strokeWidth = 1.2f / totalScale.coerceAtLeast(0.15f)
+                        strokeWidth = 1.2f / totalScale.coerceAtLeast(0.05f)
                     }
                     var gx = step
                     while (gx < page.widthPx) {
@@ -1290,7 +1495,7 @@ fun MangaEditorScreen(
                 if (project.guides.showGuides) {
                     val guidePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
                         style = AndroidPaint.Style.STROKE
-                        strokeWidth = 2f / totalScale.coerceAtLeast(0.15f)
+                        strokeWidth = 2f / totalScale.coerceAtLeast(0.05f)
                     }
                     val bleed = project.guides.bleedMarginPx.toFloat()
                     val trim = project.guides.trimMarginPx.toFloat()
@@ -1312,7 +1517,7 @@ fun MangaEditorScreen(
 
                 // Pass 2: 1:1 Viewport Vector Compositor in Canvas-local space (zero zoom pixelation)
                 val hasVisibleStrokes = page.layers.any { it.isVisible && it.strokes.isNotEmpty() }
-                if (hasVisibleStrokes) {
+                if (hasVisibleStrokes || page.panels.isNotEmpty()) {
                     val maxViewportDim = if (HardwareCapabilitiesEngine.currentProfile.isLowRamDevice) 1600f else 2400f
                     val viewWInt = size.width.roundToInt().coerceAtLeast(16)
                     val viewHInt = size.height.roundToInt().coerceAtLeast(16)
@@ -1362,7 +1567,9 @@ fun MangaEditorScreen(
                                 "${ex.kvmMode.id}:${ex.blurRadiusPx}:${ex.hueDeg}:${ex.satDelta}:${ex.lumDelta}"
                         }
                         val panelsSig = page.panels.joinToString(";") { p ->
-                            "${p.id}:${p.pointsX.size}:${p.pointsX.firstOrNull()}:${p.pointsY.firstOrNull()}:${p.clipStrokesInside}"
+                            val vx = p.pointsX.joinToString(",") { it.roundToInt().toString() }
+                            val vy = p.pointsY.joinToString(",") { it.roundToInt().toString() }
+                            "${p.id}:${p.shapeKind.name}:${p.isLocked}:${p.zIndex}:${(p.borderWidth * 10f).roundToInt()}:${p.borderColor}:${p.opaqueBackground}:${p.clipStrokesInside}:$vx|$vy"
                         }
                         val cameraKey = "${viewWInt}x${viewHInt}:${panX.roundToInt()},${panY.roundToInt()}:${(zoom * 1000f).roundToInt()}:${(rotation * 10f).roundToInt()}:$flipHorizontal"
                         val renderKey = "${page.id}:$cameraKey:${project.crispOneBitInk}:${project.halftoneLpi}:${project.stabilizerLevel}:$layersSig:$panelsSig"
@@ -1466,50 +1673,83 @@ fun MangaEditorScreen(
                     nc.drawPath(dimPath, dimPaint)
                 }
 
-                // Vector Panel Borders + Vertex Handles when Koma tool active
-                val invScale = 1f / totalScale.coerceAtLeast(0.15f)
-                for (panel in page.panels) {
+                // Vector Panel Selection/Mask Highlights & Crisp Outlined Vertex Handles (Z-ordered borders rendered in Pass 2!)
+                val invScale = 1f / totalScale.coerceAtLeast(0.05f)
+                val sortedPanelsOverlay = MangaLayerCompositor.orderedPanels(page.panels)
+                for (panel in sortedPanelsOverlay) {
                     val isSelected = panel.id == uiState.mangaSelectedPanelId
                     val isMasked = panel.id == uiState.mangaActiveMaskedPanelId
-                    val path = MangaPanelEngine.buildPanelPath(panel)
-                    val pPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-                        style = AndroidPaint.Style.STROKE
-                        strokeWidth = panel.borderWidth
-                        strokeJoin = AndroidPaint.Join.MITER
-                        color = if (isMasked) 0xFF00D2FF.toInt() else panel.borderColor.toInt()
-                    }
-                    nc.drawPath(path, pPaint)
-
-                    if ((toolMode == MangaToolMode.PANEL_KNIFE || toolMode == MangaToolMode.PANEL_DRAW) && (isSelected || !panel.isLocked)) {
-                        val handlePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-                            style = AndroidPaint.Style.FILL
-                            color = if (panel.isLocked) 0xFFFF5252.toInt() else if (isSelected) 0xFF00D2FF.toInt() else 0xAAFF7A00.toInt()
+                    if (isSelected || isMasked) {
+                        val path = MangaPanelEngine.buildPanelPath(panel)
+                        val hiPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                            style = AndroidPaint.Style.STROKE
+                            strokeWidth = (panel.borderWidth + 4f * invScale).coerceAtLeast(4f * invScale)
+                            strokeJoin = AndroidPaint.Join.MITER
+                            color = if (isMasked) 0xFF00D2FF.toInt() else if (panel.isLocked) 0xFFFF9800.toInt() else 0xFF00E5FF.toInt()
+                            pathEffect = if (isSelected && !isMasked) {
+                                android.graphics.DashPathEffect(floatArrayOf(12f * invScale, 6f * invScale), 0f)
+                            } else null
                         }
+                        nc.drawPath(path, hiPaint)
+                    }
+
+                    val showVertexHandles = (
+                        (toolMode == MangaToolMode.PANEL_KNIFE || toolMode == MangaToolMode.PANEL_DRAW) &&
+                            (isSelected || !panel.isLocked)
+                        ) || (toolMode == MangaToolMode.SELECTION_ARROW && isSelected)
+                    if (showVertexHandles) {
+                        val isDraggingThisPanel = draggingVertexPanelId == panel.id
+                        val fillPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                            style = AndroidPaint.Style.FILL
+                            color = when {
+                                panel.isLocked -> 0xFFFF5252.toInt()
+                                isSelected -> 0xFF00D2FF.toInt()
+                                else -> 0xEEFF7A00.toInt()
+                            }
+                        }
+                        val activeFillPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                            style = AndroidPaint.Style.FILL
+                            color = 0xFFFFD740.toInt()
+                        }
+                        val ringPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                            style = AndroidPaint.Style.STROKE
+                            strokeWidth = 2.6f * invScale
+                            color = 0xFFFFFFFF.toInt()
+                        }
+                        val baseHandleR = if (isSelected) 13f * invScale else 10.5f * invScale
+                        val activeHandleR = 16.5f * invScale
                         if (panel.shapeKind == com.example.model.KomaShapeKind.OVAL) {
                             val cxList = listOf(panel.minX, panel.maxX, panel.maxX, panel.minX)
                             val cyList = listOf(panel.minY, panel.minY, panel.maxY, panel.maxY)
                             for (i in 0..3) {
-                                nc.drawCircle(cxList[i], cyList[i], 10f * invScale, handlePaint)
+                                val isActive = isDraggingThisPanel && draggingVertexIndex == i
+                                val r = if (isActive) activeHandleR else baseHandleR
+                                nc.drawCircle(cxList[i], cyList[i], r, if (isActive) activeFillPaint else fillPaint)
+                                nc.drawCircle(cxList[i], cyList[i], r, ringPaint)
                             }
                         } else {
                             val n = minOf(panel.pointsX.size, panel.pointsY.size)
                             for (i in 0 until n) {
-                                nc.drawCircle(panel.pointsX[i], panel.pointsY[i], 10f * invScale, handlePaint)
+                                val isActive = isDraggingThisPanel && draggingVertexIndex == i
+                                val r = if (isActive) activeHandleR else baseHandleR
+                                nc.drawCircle(panel.pointsX[i], panel.pointsY[i], r, if (isActive) activeFillPaint else fillPaint)
+                                nc.drawCircle(panel.pointsX[i], panel.pointsY[i], r, ringPaint)
                             }
                         }
                     }
                 }
 
-                // Live freeform Koma draw preview
+                // Live freeform Koma draw preview (shows actual chosen border thickness!)
                 if (toolMode == MangaToolMode.PANEL_DRAW && livePanelDrawPoints.size >= 2) {
                     val previewPanel = MangaPanelEngine.buildFreeformPanelFromGesture(
                         drawTool = activeKomaDrawTool,
                         points = livePanelDrawPoints.toList(),
+                        borderWidth = defaultKomaBorderWidth,
                         borderColor = 0xFFFF7A00L
                     )
                     val previewPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
                         style = AndroidPaint.Style.STROKE
-                        strokeWidth = 4f * invScale
+                        strokeWidth = defaultKomaBorderWidth.coerceIn(1f, 32f)
                         color = 0xFFFF7A00.toInt()
                     }
                     if (previewPanel != null) {
@@ -1519,6 +1759,52 @@ fun MangaEditorScreen(
                         p.moveTo(livePanelDrawPoints.first().first, livePanelDrawPoints.first().second)
                         for (pt in livePanelDrawPoints.drop(1)) p.lineTo(pt.first, pt.second)
                         nc.drawPath(p, previewPaint)
+                    }
+                }
+
+                // Interactive Bucket Texture Mesh Warp Control Grid Overlay
+                val meshCfg = uiState.bucketConfig
+                if (meshCfg.isTextureMeshEditActive && meshCfg.meshGridDensity >= 2 &&
+                    meshCfg.meshControlPoints.size == meshCfg.meshGridDensity * meshCfg.meshGridDensity
+                ) {
+                    val gridN = meshCfg.meshGridDensity
+                    val pts = meshCfg.meshControlPoints
+                    val meshLinePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                        style = AndroidPaint.Style.STROKE
+                        strokeWidth = 2f * invScale
+                        color = 0xCC00E5FF.toInt()
+                    }
+                    val meshRingPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                        style = AndroidPaint.Style.STROKE
+                        strokeWidth = 2.4f * invScale
+                        color = 0xFF00D2FF.toInt()
+                    }
+                    val meshFillPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                        style = AndroidPaint.Style.FILL
+                    }
+                    for (r in 0 until gridN) {
+                        for (c in 0 until gridN) {
+                            val p = pts[r * gridN + c]
+                            val px = p.x * page.widthPx
+                            val py = p.y * page.heightPx
+                            if (c + 1 < gridN) {
+                                val pr = pts[r * gridN + (c + 1)]
+                                nc.drawLine(px, py, pr.x * page.widthPx, pr.y * page.heightPx, meshLinePaint)
+                            }
+                            if (r + 1 < gridN) {
+                                val pd = pts[(r + 1) * gridN + c]
+                                nc.drawLine(px, py, pd.x * page.widthPx, pd.y * page.heightPx, meshLinePaint)
+                            }
+                        }
+                    }
+                    pts.forEachIndexed { idx, p ->
+                        val px = p.x * page.widthPx
+                        val py = p.y * page.heightPx
+                        val isDragged = idx == activeMeshDragIdx
+                        meshFillPaint.color = if (isDragged) 0xFF00E5FF.toInt() else 0xFFFFFFFF.toInt()
+                        val mr = (if (isDragged) 13f else 10f) * invScale
+                        nc.drawCircle(px, py, mr, meshFillPaint)
+                        nc.drawCircle(px, py, mr, meshRingPaint)
                     }
                 }
 
@@ -1804,84 +2090,174 @@ fun MangaEditorScreen(
 
                 // Contextual Micro-Ribbon for active Koma / Bucket / Eyedropper / Balloon mode
                 when (toolMode) {
-                    MangaToolMode.PANEL_DRAW -> {
+                    MangaToolMode.PANEL_DRAW, MangaToolMode.PANEL_KNIFE -> {
                         Surface(
                             modifier = Modifier
-                                .shadow(6.dp, RoundedCornerShape(999.dp))
-                                .border(1.dp, borderCol, RoundedCornerShape(999.dp)),
-                            shape = RoundedCornerShape(999.dp),
-                            color = panelColor.copy(alpha = 0.93f)
+                                .shadow(6.dp, RoundedCornerShape(18.dp))
+                                .border(1.dp, borderCol, RoundedCornerShape(18.dp)),
+                            shape = RoundedCornerShape(18.dp),
+                            color = panelColor.copy(alpha = 0.94f)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            Column(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
-                                KomaDrawTool.entries.forEach { kd ->
-                                    val isSel = activeKomaDrawTool == kd
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (toolMode == MangaToolMode.PANEL_DRAW) {
+                                        KomaDrawTool.entries.forEach { kd ->
+                                            val isSel = activeKomaDrawTool == kd
+                                            Surface(
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .clickable { activeKomaDrawTool = kd },
+                                                color = if (isSel) OrangeAccent else Color.Transparent
+                                            ) {
+                                                Text(
+                                                    text = kd.labelPt,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (isSel) Color.Black else textColor.copy(alpha = 0.85f),
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        Text(
+                                            text = "Arraste vértices ou corte",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = OrangeAccent,
+                                            modifier = Modifier.padding(horizontal = 6.dp)
+                                        )
+                                    }
                                     Surface(
                                         modifier = Modifier
+                                            .minimumInteractiveComponentSize()
                                             .clip(RoundedCornerShape(999.dp))
-                                            .clickable { activeKomaDrawTool = kd },
-                                        color = if (isSel) OrangeAccent else Color.Transparent
+                                            .clickable { showPanelsSheet = true }
+                                            .testTag("manga_ribbon_open_panels_dialog"),
+                                        color = accentColor.copy(alpha = 0.18f),
+                                        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.55f))
                                     ) {
                                         Text(
-                                            text = kd.labelPt,
-                                            fontSize = 9.5.sp,
+                                            text = "Quadros",
+                                            fontSize = 10.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = if (isSel) Color.Black else textColor.copy(alpha = 0.85f),
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            color = accentColor,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                                         )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Janela ${defaultKomaBorderWidth.roundToInt()}px",
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = textColor
+                                    )
+                                    Slider(
+                                        value = defaultKomaBorderWidth.coerceIn(1f, 32f),
+                                        onValueChange = { defaultKomaBorderWidth = it },
+                                        valueRange = 1f..32f,
+                                        colors = SliderDefaults.colors(thumbColor = OrangeAccent, activeTrackColor = OrangeAccent),
+                                        modifier = Modifier
+                                            .width(96.dp)
+                                            .height(24.dp)
+                                            .testTag("manga_ribbon_border_slider")
+                                    )
+                                    listOf(2f, 5f, 10f, 16f).forEach { px ->
+                                        val isSel = abs(defaultKomaBorderWidth - px) < 0.8f
+                                        Surface(
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable { defaultKomaBorderWidth = px },
+                                            color = if (isSel) OrangeAccent.copy(alpha = 0.28f) else textColor.copy(alpha = 0.08f)
+                                        ) {
+                                            Text(
+                                                text = "${px.toInt()}",
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isSel) OrangeAccent else textColor,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                    if (page.panels.isNotEmpty()) {
+                                        Surface(
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable {
+                                                    viewModel.applyBorderStyleToAllMangaPanels(defaultKomaBorderWidth, defaultKomaBorderColor)
+                                                    Toast.makeText(context, "Grossura aplicada a todos os quadros!", Toast.LENGTH_SHORT).show()
+                                                }
+                                                .testTag("manga_ribbon_apply_all_borders"),
+                                            color = OrangeAccent.copy(alpha = 0.16f),
+                                            border = BorderStroke(1.dp, OrangeAccent.copy(alpha = 0.55f))
+                                        ) {
+                                            Text(
+                                                text = "Todos",
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = OrangeAccent,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                     MangaToolMode.BUCKET -> {
+                        val bCfg = uiState.bucketConfig
                         Surface(
                             modifier = Modifier
                                 .shadow(6.dp, RoundedCornerShape(999.dp))
                                 .border(1.dp, borderCol, RoundedCornerShape(999.dp)),
                             shape = RoundedCornerShape(999.dp),
-                            color = panelColor.copy(alpha = 0.93f)
+                            color = panelColor.copy(alpha = 0.94f)
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Tol: $bucketTolerance",
+                                    text = "Tol ${bCfg.tolerance} • Exp ${bCfg.expandPixels}px • Fresta ${bCfg.closeGapsPixels}px",
                                     fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = textColor
                                 )
                                 Surface(
                                     modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable { bucketTolerance = (bucketTolerance - 8).coerceIn(8, 96) },
-                                    color = textColor.copy(alpha = 0.12f)
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable { viewModel.toggleBucketConfig() }
+                                        .testTag("manga_bucket_config_btn"),
+                                    color = if (uiState.showBucketConfig) accentColor else accentColor.copy(alpha = 0.18f),
+                                    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.7f))
                                 ) {
-                                    Text(" − ", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = textColor, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                                    Text(
+                                        text = if (uiState.showBucketConfig) "Fechar Config" else "Config Balde",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (uiState.showBucketConfig) bgColor else accentColor,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
                                 }
-                                Surface(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable { bucketTolerance = (bucketTolerance + 8).coerceIn(8, 96) },
-                                    color = textColor.copy(alpha = 0.12f)
-                                ) {
-                                    Text(" + ", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = textColor, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
-                                }
-                                Text(
-                                    text = "Fresta: ${bucketCloseGaps}px",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = accentColor,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable { bucketCloseGaps = (bucketCloseGaps + 1) % 7 }
-                                        .padding(horizontal = 4.dp, vertical = 1.dp)
-                                )
                             }
                         }
                     }
@@ -2034,11 +2410,49 @@ fun MangaEditorScreen(
             }
 
             // Selected Lasso / Selection Arrow Contextual Pill
-            val hasMangaSelection = uiState.mangaSelectedStrokeIds.isNotEmpty() ||
+            val hasStrokeOrTextSelection = uiState.mangaSelectedStrokeIds.isNotEmpty() ||
                 uiState.mangaSelectedBalloonId != null ||
                 uiState.mangaSelectedLooseTextId != null ||
                 uiState.mangaLassoPoints.size >= 3
-            if (hasMangaSelection && (toolMode == MangaToolMode.LASSO || toolMode == MangaToolMode.SELECTION_ARROW)) {
+            val selectedPanelObj = page.panels.firstOrNull { it.id == uiState.mangaSelectedPanelId }
+            if (selectedPanelObj != null && !hasStrokeOrTextSelection &&
+                (toolMode == MangaToolMode.SELECTION_ARROW || toolMode == MangaToolMode.PANEL_KNIFE || toolMode == MangaToolMode.PANEL_DRAW)
+            ) {
+                MangaPanelSelectionPill(
+                    panel = selectedPanelObj,
+                    panelColor = panelColor,
+                    accentColor = accentColor,
+                    textColor = textColor,
+                    borderColors = KOMA_BORDER_COLORS,
+                    onChangeBorderWidth = { bw ->
+                        defaultKomaBorderWidth = bw
+                        viewModel.updateMangaPanel(selectedPanelObj.copy(borderWidth = bw), recordUndo = false)
+                    },
+                    onChangeBorderColor = { col ->
+                        defaultKomaBorderColor = col
+                        viewModel.updateMangaPanel(selectedPanelObj.copy(borderColor = col))
+                    },
+                    onApplyBorderToAll = {
+                        viewModel.applyBorderStyleToAllMangaPanels(selectedPanelObj.borderWidth, selectedPanelObj.borderColor)
+                        Toast.makeText(context, "Estilo aplicado a todos os quadros!", Toast.LENGTH_SHORT).show()
+                    },
+                    onToggleOpaque = { viewModel.toggleMangaPanelOpaqueBackground(selectedPanelObj.id) },
+                    onBringToFront = { viewModel.bringMangaPanelToFront(selectedPanelObj.id) },
+                    onBringForward = { viewModel.bringMangaPanelForward(selectedPanelObj.id) },
+                    onSendBackward = { viewModel.sendMangaPanelBackward(selectedPanelObj.id) },
+                    onSendToBack = { viewModel.sendMangaPanelToBack(selectedPanelObj.id) },
+                    onToggleLock = { viewModel.updateMangaPanel(selectedPanelObj.copy(isLocked = !selectedPanelObj.isLocked)) },
+                    onEnterEditInside = {
+                        viewModel.enterMangaPanelMaskMode(selectedPanelObj.id)
+                        toolMode = MangaToolMode.INK_BRUSH
+                    },
+                    onClearContent = { viewModel.clearMangaPanelContent(selectedPanelObj.id) },
+                    onDeleteFullPanel = { viewModel.deleteMangaPanelFull(selectedPanelObj.id) },
+                    onDismiss = { viewModel.clearMangaSelection() },
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                )
+            }
+            if (hasStrokeOrTextSelection && (toolMode == MangaToolMode.LASSO || toolMode == MangaToolMode.SELECTION_ARROW)) {
                 Surface(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -2685,6 +3099,52 @@ fun MangaEditorScreen(
             modifier = Modifier.align(Alignment.CenterStart).padding(start = 58.dp)
         )
 
+        if (uiState.showBucketConfig && !uiState.isZenModeActive) {
+            BucketConfigPopover(
+                config = uiState.bucketConfig,
+                frameLayers = page.layers,
+                localLayers = emptyList(),
+                panelColor = panelColor,
+                accentColor = accentColor,
+                textColor = textColor,
+                onUpdateConfig = { viewModel.updateBucketConfig(it) },
+                onToggleTimelineLayerReference = { viewModel.toggleMangaLayerBucketReference(it) },
+                onToggleLocalLayerReference = {},
+                onCreateBucketLayer = { viewModel.addMangaBucketLayer() },
+                onSelectBucketTargetLayer = { viewModel.setActiveBucketTargetLayer(it) },
+                onDismiss = { viewModel.closeBucketConfig() },
+                currentBrushColor = uiState.currentColor,
+                recentColors = uiState.recentColors,
+                onPickTextureImage = {
+                    bucketTexturePicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                onSaveGradientPreset = { name -> viewModel.addBucketGradientPreset(name) },
+                onApplyGradientPreset = { preset -> viewModel.applyBucketGradientPreset(preset.id) },
+                onOpenTextureMeshEditor = { viewModel.toggleTextureMeshEditMode(true) },
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 58.dp)
+            )
+        }
+
+        if (uiState.bucketConfig.isTextureMeshEditActive && !uiState.isZenModeActive) {
+            TextureMeshWarpToolbar(
+                config = uiState.bucketConfig,
+                panelColor = panelColor,
+                accentColor = accentColor,
+                textColor = textColor,
+                onSelectGridDensity = { viewModel.setTextureMeshGridDensity(it) },
+                onResetMesh = { viewModel.resetTextureMesh() },
+                onDone = { viewModel.toggleTextureMeshEditMode(false) },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 14.dp)
+            )
+        }
+
         if (uiState.isQuickPaletteOpen && !uiState.isZenModeActive) {
             QuickPaletteFloatingWindow(
                 swatches = uiState.preferences.colorPalette.swatches,
@@ -2706,11 +3166,11 @@ fun MangaEditorScreen(
     QuickCopyPasteGestureMenu(
         visible = uiState.isQuickGestureMenuOpen,
         theme = currentTheme,
-        hasActiveSelection = false,
+        hasActiveSelection = uiState.mangaSelectedStrokeIds.isNotEmpty(),
         onDismiss = { viewModel.closeQuickGestureMenu() },
-        onCopySelection = {},
-        onCutSelection = {},
-        onPasteSelection = {},
+        onCopySelection = { viewModel.copySelectedMangaElements() },
+        onCutSelection = { viewModel.cutSelectedMangaElements() },
+        onPasteSelection = { viewModel.pasteMangaClipboardElements() },
         onClearLayer = { viewModel.clearActiveMangaLayer() },
         onUndo = { viewModel.mangaUndo() },
         onRedo = { viewModel.mangaRedo() }
@@ -2779,7 +3239,18 @@ fun MangaEditorScreen(
             onQuickSplitPanel = { preset, gutterPx ->
                 viewModel.quickSplitActiveMangaPanel(preset, gutterPx)
             },
-            hasAnyPanels = page.panels.isNotEmpty()
+            hasAnyPanels = page.panels.isNotEmpty(),
+            defaultBorderWidth = defaultKomaBorderWidth,
+            onChangeDefaultBorderWidth = { defaultKomaBorderWidth = it },
+            onApplyBorderToAll = { bw, color ->
+                viewModel.applyBorderStyleToAllMangaPanels(bw, color)
+                Toast.makeText(context, "Grossura aplicada a todos os quadros!", Toast.LENGTH_SHORT).show()
+            },
+            onClearPanelContent = { pid -> viewModel.clearMangaPanelContent(pid) },
+            onDeletePanelFull = { pid ->
+                viewModel.deleteMangaPanelFull(pid)
+                showPanelsSheet = false
+            }
         )
     }
 
@@ -2871,6 +3342,8 @@ fun MangaEditorScreen(
             onMoveLayer = { from, to -> viewModel.moveMangaLayer(from, to) },
             onDeleteLayer = { viewModel.deleteMangaLayer(it) },
             onOpenPaperBackground = { showPaperBgDialog = true },
+            onToggleBucketReference = { viewModel.toggleMangaLayerBucketReference(it) },
+            onAddBucketLayer = { viewModel.addMangaBucketLayer() },
             onDismiss = { showLayersSheet = false }
         )
     }

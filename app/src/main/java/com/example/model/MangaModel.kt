@@ -290,7 +290,9 @@ data class VectorPanelFrame(
     val clipStrokesInside: Boolean = true,
     val name: String = "Quadro",
     val isLocked: Boolean = false,
-    val shapeKind: KomaShapeKind = KomaShapeKind.POLYGON
+    val shapeKind: KomaShapeKind = KomaShapeKind.POLYGON,
+    val zIndex: Int = 0,
+    val opaqueBackground: Boolean = true
 ) {
     val minX: Float get() = pointsX.minOrNull() ?: 0f
     val maxX: Float get() = pointsX.maxOrNull() ?: 0f
@@ -336,6 +338,8 @@ data class VectorPanelFrame(
         put("name", name)
         put("isLocked", isLocked)
         put("shapeKind", shapeKind.id)
+        put("zIndex", zIndex)
+        put("opaqueBackground", opaqueBackground)
     }
 
     companion object {
@@ -420,7 +424,9 @@ data class VectorPanelFrame(
                 clipStrokesInside = obj.optBoolean("clipStrokesInside", true),
                 name = obj.optString("name", "Quadro"),
                 isLocked = obj.optBoolean("isLocked", false),
-                shapeKind = KomaShapeKind.fromId(obj.optString("shapeKind"))
+                shapeKind = KomaShapeKind.fromId(obj.optString("shapeKind")),
+                zIndex = obj.optInt("zIndex", 0),
+                opaqueBackground = obj.optBoolean("opaqueBackground", true)
             )
         }
     }

@@ -143,8 +143,23 @@ import com.example.viewmodel.EditorDialog
 import com.example.viewmodel.EditorUiState
 import com.example.viewmodel.ExportState
 import com.example.viewmodel.KodanimaViewModel
+import androidx.compose.runtime.rememberCoroutineScope
+import com.example.engine.ProAnimationEngine
+import com.example.model.DeformToolSettings
+import com.example.model.LipSyncViseme
+import com.example.model.ProAnimationBundle
+import com.example.model.ProStudioTab
+import com.example.model.Symmetry2DMode
+import com.example.ui.components.ProAnimationStudioSheet
+import com.example.ui.components.ProCanvasLiveOverlay
+import com.example.ui.components.ProQuickSearchAndGuideDialog
 import java.io.BufferedReader
+import java.io.File
 import java.io.InputStreamReader
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -166,10 +181,29 @@ fun AnimationEditorScreen(
     val strings = LocalAppStrings.current
     var showProcreateBrushes by remember { mutableStateOf(false) }
     var showExtraToolsMenu by remember { mutableStateOf(false) }
+    var showWorkspaceThemeDialog by remember { mutableStateOf(false) }
     var showPaperBgDialog by remember { mutableStateOf(false) }
     var showAnimTextDialog by remember { mutableStateOf(false) }
     var pendingAnimTextCenter by remember {
         mutableStateOf(Pair(uiState.project.resolution.width * 0.5f, uiState.project.resolution.height * 0.35f))
+    }
+    val proScope = rememberCoroutineScope()
+    var proBundle by remember(uiState.project.id) { mutableStateOf(ProAnimationBundle()) }
+    var proAssets by remember { mutableStateOf(emptyList<com.example.model.ReusableAssetItem>()) }
+    var deformSettings by remember { mutableStateOf(DeformToolSettings()) }
+    var showProStudioSheet by remember { mutableStateOf(false) }
+    var proStudioInitialTab by remember { mutableStateOf(ProStudioTab.AUDIO_LIPSYNC) }
+    var showProQuickSearch by remember { mutableStateOf(false) }
+    LaunchedEffect(uiState.project.id) {
+        proBundle = withContext(Dispatchers.IO) { ProAnimationEngine.loadBundle(context, uiState.project.id) }
+        proAssets = withContext(Dispatchers.IO) { ProAnimationEngine.loadAssets(context) }
+    }
+    val activeProViseme = remember(proBundle.lipSyncCues, uiState.currentFrameIndex) {
+        proBundle.lipSyncCues
+            .filter { it.frameIndex <= uiState.currentFrameIndex }
+            .maxByOrNull { it.frameIndex }
+            ?.viseme
+            ?.takeIf { it != LipSyncViseme.SILENT }
     }
     val mobileFocusRequester = remember { FocusRequester() }
 
@@ -576,6 +610,27 @@ fun AnimationEditorScreen(
                 },
                 onStrokeCompleted = { stroke ->
                     viewModel.addStrokeToCurrentLayer(stroke)
+                    val sym = proBundle.symmetry
+                    if (sym.mode != Symmetry2DMode.OFF && stroke.tool != ToolType.LASSO && stroke.tool != ToolType.BUCKET && stroke.tool != ToolType.EYEDROPPER && stroke.tool != ToolType.MAGIC_WAND && stroke.tool != ToolType.SELECTION_ARROW && stroke.points.size >= 2) {
+                        val cx = uiState.project.resolution.width * sym.centerXNorm
+                        val cy = uiState.project.resolution.height * sym.centerYNorm
+                        val mirroredBranches = ProAnimationEngine.mirrorStrokePoints(
+                            points = stroke.points,
+                            mode = sym.mode,
+                            radialCount = sym.radialCount,
+                            centerX = cx,
+                            centerY = cy
+                        )
+                        if (mirroredBranches.isNotEmpty()) {
+                            val mirroredStrokes = mirroredBranches.map { pts ->
+                                stroke.copy(
+                                    id = UUID.randomUUID().toString(),
+                                    points = pts
+                                )
+                            }
+                            viewModel.addMultipleStrokesToCurrentLayer(mirroredStrokes)
+                        }
+                    }
                 },
                 onEyedropperColorPicked = { pickedColor ->
                     viewModel.completeEyedropperColorPick(pickedColor)
@@ -819,6 +874,16 @@ fun AnimationEditorScreen(
                 },
                 theme = currentTheme
             )
+
+            // Non-intercepting Pro live overlays (2D Symmetry guide axes, Post-FX vignette, active Lip-Sync viseme)
+            if (!uiState.isCameraTimelineOpen) {
+                ProCanvasLiveOverlay(
+                    symmetry = proBundle.symmetry,
+                    postFx = proBundle.postFx,
+                    activeViseme = activeProViseme,
+                    accentColor = accentColor
+                )
+            }
 
             // Unobstructed Top HUD Stack (Breadcrumbs + Collaborators + Procreate Brush Trigger — zero top bar clutter)
             Column(
@@ -1513,6 +1578,10 @@ fun AnimationEditorScreen(
                 onSelectCanvas3DRenderMode = { viewModel.setCanvas3DBackgroundRenderMode(it) },
                 symbolCount = uiState.project.symbols.size,
                 onOpenSymbolLibrary = { viewModel.setSymbolLibraryOpen(true) },
+                isProStudioActive = showProStudioSheet || proBundle.symmetry.mode != Symmetry2DMode.OFF,
+                onOpenProStudio = { showProStudioSheet = true },
+                onOpenProQuickSearch = { showProQuickSearch = true },
+                onOpenWorkspaceTheme = { showWorkspaceThemeDialog = true },
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .padding(start = 58.dp)
@@ -2132,6 +2201,213 @@ fun AnimationEditorScreen(
                 }
             } else null,
             onDismiss = { showAnimTextDialog = false }
+        )
+    }
+
+    if (showProStudioSheet) {
+        ProAnimationStudioSheet(
+            initialTab = proStudioInitialTab,
+            bundle = proBundle,
+            deformSettings = deformSettings,
+            currentFrameIndex = uiState.currentFrameIndex,
+            totalFrames = uiState.project.frames.size.coerceAtLeast(1),
+            fps = uiState.project.fps.coerceAtLeast(1),
+            assets = proAssets,
+            panelColor = panelColor,
+            accentColor = accentColor,
+            textColor = textColor,
+            onUpdateBundle = { updated ->
+                proBundle = updated
+                val pid = uiState.project.id
+                proScope.launch(Dispatchers.IO) {
+                    ProAnimationEngine.saveBundle(context, pid, updated)
+                }
+            },
+            onUpdateDeform = { deformSettings = it },
+            onApplyLiquifyDemoPass = { tool ->
+                val activeStrokes = viewModel.getActiveLayerStrokesForPro()
+                if (activeStrokes.isEmpty()) {
+                    Toast.makeText(context, "Desenhe traços na camada ativa antes de aplicar $tool.", Toast.LENGTH_SHORT).show()
+                } else {
+                    val cx = uiState.project.resolution.width * 0.5f
+                    val cy = uiState.project.resolution.height * 0.5f
+                    val dx = if (tool == com.example.model.CanvasDeformTool.LIQUIFY_PUSH || tool == com.example.model.CanvasDeformTool.SMUDGE) deformSettings.radiusPx * 0.35f else 0f
+                    val deformed = ProAnimationEngine.applyLiquifyToStrokes(
+                        strokes = activeStrokes,
+                        tool = tool,
+                        fromX = cx,
+                        fromY = cy,
+                        toX = cx + dx,
+                        toY = cy,
+                        radiusPx = deformSettings.radiusPx,
+                        strength = deformSettings.strength
+                    )
+                    viewModel.replaceActiveLayerStrokesForPro(deformed)
+                    Toast.makeText(context, "${tool.labelPt} aplicado na camada ativa (Desfazer disponível).", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onRecordedWavReady = { wavFile, cues ->
+                viewModel.importAudioFile(context, Uri.fromFile(wavFile))
+                val updated = proBundle.copy(lipSyncCues = cues)
+                proBundle = updated
+                val pid = uiState.project.id
+                proScope.launch(Dispatchers.IO) {
+                    ProAnimationEngine.saveBundle(context, pid, updated)
+                }
+                Toast.makeText(context, "Áudio gravado e ${cues.size} visemas aplicados!", Toast.LENGTH_SHORT).show()
+            },
+            onJumpToFrame = { idx ->
+                viewModel.goToFrame(idx.coerceIn(0, (uiState.project.frames.size - 1).coerceAtLeast(0)))
+            },
+            onSaveCurrentFrameAsAsset = { name, category ->
+                val strokes = viewModel.getActiveLayerStrokesForPro()
+                if (strokes.isEmpty()) {
+                    Toast.makeText(context, "A camada ativa não possui traços para salvar.", Toast.LENGTH_SHORT).show()
+                } else {
+                    proScope.launch(Dispatchers.IO) {
+                        val updated = ProAnimationEngine.saveAsset(context, name, category, strokes)
+                        withContext(Dispatchers.Main) {
+                            proAssets = updated
+                            Toast.makeText(context, "Asset '$name' salvo na biblioteca global!", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            },
+            onInsertAssetIntoFrame = { item ->
+                val strokes = ProAnimationEngine.deserializeStrokesCompact(item.strokesJson)
+                if (strokes.isNotEmpty()) {
+                    viewModel.addMultipleStrokesToCurrentLayer(strokes)
+                    Toast.makeText(context, "Asset '${item.name}' inserido (${strokes.size} traços).", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "Asset vazio ou inválido.", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDeleteAsset = { assetId ->
+                proScope.launch(Dispatchers.IO) {
+                    val updated = ProAnimationEngine.deleteAsset(context, assetId)
+                    withContext(Dispatchers.Main) {
+                        proAssets = updated
+                        Toast.makeText(context, "Asset removido.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onExportSvg = {
+                val proj = uiState.project
+                val frameIdx = uiState.currentFrameIndex
+                proScope.launch(Dispatchers.IO) {
+                    val exportDir = File(context.getExternalFilesDir(null) ?: context.filesDir, "exports").apply { mkdirs() }
+                    val safeName = proj.name.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "koda" }
+                    val outFile = File(exportDir, "${safeName}_f${frameIdx + 1}.svg")
+                    val ok = ProAnimationEngine.exportFrameToSvg(proj, frameIdx, outFile)
+                    withContext(Dispatchers.Main) {
+                        if (ok) {
+                            Toast.makeText(context, "SVG salvo: ${outFile.name}", Toast.LENGTH_LONG).show()
+                            viewModel.shareExportedFile(context, outFile.absolutePath, "image/svg+xml")
+                        } else {
+                            Toast.makeText(context, "Falha ao exportar SVG.", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            },
+            onExportApng = {
+                val proj = uiState.project
+                val totalCount = proj.frames.size.coerceAtMost(120)
+                val targetFps = proj.fps.coerceIn(1, 60)
+                Toast.makeText(context, "Gerando APNG ($totalCount quadros)...", Toast.LENGTH_SHORT).show()
+                proScope.launch(Dispatchers.IO) {
+                    val rendered = ArrayList<android.graphics.Bitmap>(totalCount)
+                    try {
+                        for (idx in 0 until totalCount) {
+                            viewModel.renderFrameForProExport(idx, maxDim = 960)?.let { rendered.add(it) }
+                        }
+                        val exportDir = File(context.getExternalFilesDir(null) ?: context.filesDir, "exports").apply { mkdirs() }
+                        val safeName = proj.name.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "koda" }
+                        val outFile = File(exportDir, "${safeName}.apng")
+                        val ok = ProAnimationEngine.exportFramesToApng(rendered, targetFps, outFile)
+                        withContext(Dispatchers.Main) {
+                            if (ok) {
+                                Toast.makeText(context, "APNG salvo: ${outFile.name}", Toast.LENGTH_LONG).show()
+                                viewModel.shareExportedFile(context, outFile.absolutePath, "image/apng")
+                            } else {
+                                Toast.makeText(context, "Falha ao exportar APNG.", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    } finally {
+                        rendered.forEach { bmp ->
+                            runCatching { com.example.engine.KodanimaBitmapPool.release(bmp) }
+                        }
+                    }
+                }
+            },
+            onExportBackupZip = {
+                val proj = uiState.project
+                val snapshot = proBundle
+                proScope.launch(Dispatchers.IO) {
+                    val exportDir = File(context.getExternalFilesDir(null) ?: context.filesDir, "exports").apply { mkdirs() }
+                    val safeName = proj.name.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "koda" }
+                    val outFile = File(exportDir, "${safeName}_backup_pro.zip")
+                    val ok = ProAnimationEngine.exportLocalBackupZip(
+                        context = context,
+                        projectName = proj.name,
+                        projectId = proj.id,
+                        bundle = snapshot,
+                        outFile = outFile
+                    )
+                    withContext(Dispatchers.Main) {
+                        if (ok) {
+                            Toast.makeText(context, "Backup ZIP salvo: ${outFile.name}", Toast.LENGTH_LONG).show()
+                            viewModel.shareExportedFile(context, outFile.absolutePath, "application/zip")
+                        } else {
+                            Toast.makeText(context, "Falha ao gerar backup ZIP.", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            },
+            onRestoreBackupZip = { uri ->
+                val pid = uiState.project.id
+                proScope.launch(Dispatchers.IO) {
+                    val restored = ProAnimationEngine.restoreLocalBackupZip(context, uri)
+                    val refreshedAssets = ProAnimationEngine.loadAssets(context)
+                    if (restored != null) {
+                        ProAnimationEngine.saveBundle(context, pid, restored)
+                    }
+                    withContext(Dispatchers.Main) {
+                        proAssets = refreshedAssets
+                        if (restored != null) {
+                            proBundle = restored
+                            Toast.makeText(context, "Backup ZIP restaurado com sucesso!", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, "Arquivo ZIP inválido ou sem dados Pro.", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            },
+            onOpenQuickSearch = {
+                showProStudioSheet = false
+                showProQuickSearch = true
+            },
+            onDismiss = { showProStudioSheet = false }
+        )
+    }
+
+    if (showProQuickSearch) {
+        ProQuickSearchAndGuideDialog(
+            panelColor = panelColor,
+            accentColor = accentColor,
+            textColor = textColor,
+            onJumpToTab = { tab ->
+                proStudioInitialTab = tab
+                showProStudioSheet = true
+            },
+            onDismiss = { showProQuickSearch = false }
+        )
+    }
+
+    if (showWorkspaceThemeDialog) {
+        com.example.ui.components.WorkspaceThemeSwitcherDialog(
+            currentTheme = uiState.preferences.workspaceUiTheme,
+            onSelectTheme = { viewModel.setWorkspaceUiTheme(it) },
+            onDismiss = { showWorkspaceThemeDialog = false }
         )
     }
 }

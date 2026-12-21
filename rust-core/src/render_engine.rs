@@ -1,4 +1,7 @@
 use crate::chunk_engine::{ChunkCommitPlan, ChunkEngine, WorldBounds};
+use crate::continuous_canvas::{
+    plan_continuous_viewport, ContinuousViewportPlan, TextureFilterConfig,
+};
 use crate::hardware_backend::{probe_hardware_report, HardwareCapabilitiesReport};
 use crate::power_perf::{PowerAndPerfManager, PowerPerfPolicySnapshot, PowerSubMode, ThermalGuardState};
 use serde::{Deserialize, Serialize};
@@ -94,6 +97,7 @@ pub struct EngineCore {
     pub hardware: HardwareCapabilitiesReport,
     pub power: PowerAndPerfManager,
     pub chunks: ChunkEngine,
+    pub continuous_filter: TextureFilterConfig,
     dirty_queue: VecDeque<DirtyRectEvent>,
     dirty_queue_cap: usize,
     stylus_ring: VecDeque<StylusSample>,
@@ -106,6 +110,7 @@ impl EngineCore {
             hardware: probe_hardware_report(supports_vulkan, gles_major, gpu_hint),
             power: PowerAndPerfManager::new(),
             chunks: ChunkEngine::new(1024),
+            continuous_filter: TextureFilterConfig::default(),
             dirty_queue: VecDeque::with_capacity(64),
             dirty_queue_cap: 64,
             stylus_ring: VecDeque::with_capacity(8),
@@ -202,6 +207,15 @@ impl EngineCore {
             brush_radius,
             overscan_world,
         )
+    }
+
+    pub fn plan_continuous(
+        &mut self,
+        requested_zoom: f32,
+        max_mip_levels: i32,
+    ) -> ContinuousViewportPlan {
+        self.generation_counter = self.generation_counter.saturating_add(1);
+        plan_continuous_viewport(requested_zoom, self.continuous_filter, max_mip_levels)
     }
 }
 

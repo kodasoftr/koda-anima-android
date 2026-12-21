@@ -100,27 +100,36 @@ pub fn flood_fill_canonical_rgba8(
     }
 
     let mut mask = Vec::new();
-    let mut normalized = Vec::with_capacity(total);
-    for &px in target_argb.iter().take(total) {
-        let [r, g, b, a] = if is_premultiplied_input {
-            unpremultiply_argb_to_canonical_rgba8(px)
-        } else {
-            argb_to_canonical_rgba8(px)
-        };
-        normalized.push(((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32));
-    }
-
-    let bounds = flood_fill_bounded(
-        &normalized,
-        width,
-        height,
-        seed_x,
-        seed_y,
-        tolerance,
-        0,
-        0,
-        &mut mask,
-    )?;
+    let bounds = if is_premultiplied_input {
+        let mut normalized = Vec::with_capacity(total);
+        for &px in target_argb.iter().take(total) {
+            let [r, g, b, a] = unpremultiply_argb_to_canonical_rgba8(px);
+            normalized.push(((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32));
+        }
+        flood_fill_bounded(
+            &normalized,
+            width,
+            height,
+            seed_x,
+            seed_y,
+            tolerance,
+            0,
+            0,
+            &mut mask,
+        )?
+    } else {
+        flood_fill_bounded(
+            target_argb,
+            width,
+            height,
+            seed_x,
+            seed_y,
+            tolerance,
+            0,
+            0,
+            &mut mask,
+        )?
+    };
 
     for (idx, &m) in mask.iter().enumerate().take(total) {
         if m != 0 {
@@ -199,7 +208,9 @@ pub fn flood_fill_bounded_ex(
     let seed_color = ref_argb.get(sy * width + sx).copied().unwrap_or(0);
 
     // Optional true morphological closing (dilate then erode) clamped strictly to [0..width, 0..height)
-    let gap_r = close_gaps_px.clamp(0, 8) as usize;
+    // Check cancellation per row and cap effective radius on very large canvases to prevent ANR.
+    let raw_gap_r = close_gaps_px.clamp(0, 8) as usize;
+    let gap_r = if total > 4_194_304 { raw_gap_r.min(2) } else { raw_gap_r };
     let mut barrier: Vec<u8> = if gap_r > 0 {
         let mut cur = vec![0u8; total];
         for (i, &px) in ref_argb.iter().take(total).enumerate() {
@@ -211,8 +222,14 @@ pub fn flood_fill_bounded_ex(
         }
         let mut tmp = vec![0u8; total];
         for _ in 0..gap_r {
+            if is_flood_fill_cancelled() {
+                return Err(CanvasToolsError::Cancelled);
+            }
             tmp.copy_from_slice(&cur);
             for y in 0..height {
+                if (y & 31) == 0 && is_flood_fill_cancelled() {
+                    return Err(CanvasToolsError::Cancelled);
+                }
                 let row = y * width;
                 let y0 = y.saturating_sub(1);
                 let y1 = (y + 1).min(height - 1);
@@ -242,8 +259,14 @@ pub fn flood_fill_bounded_ex(
             cur.copy_from_slice(&tmp);
         }
         for _ in 0..gap_r {
+            if is_flood_fill_cancelled() {
+                return Err(CanvasToolsError::Cancelled);
+            }
             tmp.copy_from_slice(&cur);
             for y in 0..height {
+                if (y & 31) == 0 && is_flood_fill_cancelled() {
+                    return Err(CanvasToolsError::Cancelled);
+                }
                 let row = y * width;
                 for x in 0..width {
                     if cur.get(row + x).copied().unwrap_or(0) == 0 {
@@ -284,7 +307,9 @@ pub fn flood_fill_bounded_ex(
     out_mask.clear();
     out_mask.resize(total, 0);
 
-    let mut stack: Vec<(usize, usize)> = Vec::with_capacity(2048);
+    let max_stack_len = (total / 2).clamp(4096, 524_288);
+    let max_flood_ops = total.saturating_mul(2).max(65_536);
+    let mut stack: Vec<(usize, usize)> = Vec::with_capacity(2048.min(max_stack_len));
     stack.push((sx, sy));
 
     let mut min_x = width - 1;
@@ -294,7 +319,10 @@ pub fn flood_fill_bounded_ex(
     let mut ops: usize = 0;
 
     while let Some((px, py)) = stack.pop() {
-        ops = ops.wrapping_add(1);
+        ops = ops.saturating_add(1);
+        if ops > max_flood_ops {
+            break;
+        }
         if (ops & 255) == 0 && is_flood_fill_cancelled() {
             out_mask.fill(0);
             return Err(CanvasToolsError::Cancelled);
@@ -371,7 +399,9 @@ pub fn flood_fill_bounded_ex(
                         && !blocked
                         && channel_diff_ok(ref_argb.get(n_row + x).copied().unwrap_or(0), seed_color, tol);
                     if ok && !in_span {
-                        stack.push((x, ny));
+                        if stack.len() < max_stack_len {
+                            stack.push((x, ny));
+                        }
                         in_span = true;
                     } else if !ok {
                         in_span = false;
@@ -390,29 +420,41 @@ pub fn flood_fill_bounded_ex(
         return Ok((0, 0, 0, 0));
     }
 
-    // Morphological expansion / erosion strictly clamped inside canvas bounds [0..width, 0..height)
+    // Morphological expansion / erosion using a compact bounding-box snapshot instead of cloning the full canvas.
     let exp = expand_px.clamp(-8, 24);
     if exp > 0 {
         let r = exp as usize;
-        let orig = out_mask.clone();
         let bx0 = min_x;
         let by0 = min_y;
         let bx1 = max_x;
         let by1 = max_y;
-        for y in by0..=by1 {
-            let row = y * width;
-            for x in bx0..=bx1 {
-                if orig.get(row + x).copied().unwrap_or(0) == 1 {
+        let bw = bx1 - bx0 + 1;
+        let bh = by1 - by0 + 1;
+        let mut orig_bbox = vec![0u8; bw.saturating_mul(bh)];
+        for (ry, y) in (by0..=by1).enumerate() {
+            let src_off = y * width + bx0;
+            let dst_off = ry * bw;
+            if let (Some(src_row), Some(dst_row)) = (
+                out_mask.get(src_off..src_off + bw),
+                orig_bbox.get_mut(dst_off..dst_off + bw),
+            ) {
+                dst_row.copy_from_slice(src_row);
+            }
+        }
+        for (ry, y) in (by0..=by1).enumerate() {
+            if (ry & 63) == 0 && is_flood_fill_cancelled() {
+                break;
+            }
+            for (rx, x) in (bx0..=bx1).enumerate() {
+                if orig_bbox.get(ry * bw + rx).copied().unwrap_or(0) == 1 {
                     let x0 = x.saturating_sub(r);
                     let x1 = (x + r).min(width - 1);
                     let y0 = y.saturating_sub(r);
                     let y1 = (y + r).min(height - 1);
                     for yy in y0..=y1 {
                         let drow = yy * width;
-                        for xx in x0..=x1 {
-                            if let Some(slot) = out_mask.get_mut(drow + xx) {
-                                *slot = 1;
-                            }
+                        if let Some(slice) = out_mask.get_mut(drow + x0..=drow + x1) {
+                            slice.fill(1);
                         }
                     }
                 }
@@ -424,11 +466,29 @@ pub fn flood_fill_bounded_ex(
         max_y = (max_y + r).min(height - 1);
     } else if exp < 0 {
         let r = (-exp) as usize;
-        let orig = out_mask.clone();
-        for y in min_y..=max_y {
-            for x in min_x..=max_x {
-                let idx = y * width + x;
-                if orig.get(idx).copied().unwrap_or(0) == 0 {
+        let bx0 = min_x;
+        let by0 = min_y;
+        let bx1 = max_x;
+        let by1 = max_y;
+        let bw = bx1 - bx0 + 1;
+        let bh = by1 - by0 + 1;
+        let mut orig_bbox = vec![0u8; bw.saturating_mul(bh)];
+        for (ry, y) in (by0..=by1).enumerate() {
+            let src_off = y * width + bx0;
+            let dst_off = ry * bw;
+            if let (Some(src_row), Some(dst_row)) = (
+                out_mask.get(src_off..src_off + bw),
+                orig_bbox.get_mut(dst_off..dst_off + bw),
+            ) {
+                dst_row.copy_from_slice(src_row);
+            }
+        }
+        for (ry, y) in (by0..=by1).enumerate() {
+            if (ry & 63) == 0 && is_flood_fill_cancelled() {
+                break;
+            }
+            for (rx, x) in (bx0..=bx1).enumerate() {
+                if orig_bbox.get(ry * bw + rx).copied().unwrap_or(0) == 0 {
                     continue;
                 }
                 let mut erode = false;
@@ -438,14 +498,18 @@ pub fn flood_fill_bounded_ex(
                 let y1 = (y + r).min(height - 1);
                 'check: for yy in y0..=y1 {
                     for xx in x0..=x1 {
-                        if orig.get(yy * width + xx).copied().unwrap_or(0) == 0 {
+                        if yy < by0 || yy > by1 || xx < bx0 || xx > bx1 {
+                            erode = true;
+                            break 'check;
+                        }
+                        if orig_bbox.get((yy - by0) * bw + (xx - bx0)).copied().unwrap_or(0) == 0 {
                             erode = true;
                             break 'check;
                         }
                     }
                 }
                 if erode {
-                    if let Some(slot) = out_mask.get_mut(idx) {
+                    if let Some(slot) = out_mask.get_mut(y * width + x) {
                         *slot = 0;
                     }
                 }
@@ -453,25 +517,37 @@ pub fn flood_fill_bounded_ex(
         }
     }
 
-    // Optional anti-aliasing edge feathering: absorbs 1px semi-transparent anti-aliased fringe
+    // Optional anti-aliasing edge feathering using a compact bounding-box snapshot
     if aa_feather && !is_flood_fill_cancelled() {
-        let orig = out_mask.clone();
         let seed_alpha = ((seed_color >> 24) & 0xFF) as i32;
         let x0 = min_x.saturating_sub(1);
         let x1 = (max_x + 1).min(width - 1);
         let y0 = min_y.saturating_sub(1);
         let y1 = (max_y + 1).min(height - 1);
-        for y in y0..=y1 {
+        let bw = x1 - x0 + 1;
+        let bh = y1 - y0 + 1;
+        let mut orig_bbox = vec![0u8; bw.saturating_mul(bh)];
+        for (ry, y) in (y0..=y1).enumerate() {
+            let src_off = y * width + x0;
+            let dst_off = ry * bw;
+            if let (Some(src_row), Some(dst_row)) = (
+                out_mask.get(src_off..src_off + bw),
+                orig_bbox.get_mut(dst_off..dst_off + bw),
+            ) {
+                dst_row.copy_from_slice(src_row);
+            }
+        }
+        for (ry, y) in (y0..=y1).enumerate() {
             let row = y * width;
-            for x in x0..=x1 {
+            for (rx, x) in (x0..=x1).enumerate() {
                 let idx = row + x;
-                if orig.get(idx).copied().unwrap_or(0) != 0 {
+                if orig_bbox.get(ry * bw + rx).copied().unwrap_or(0) != 0 {
                     continue;
                 }
-                let has_neighbor = (x > 0 && orig.get(idx - 1).copied().unwrap_or(0) == 1)
-                    || (x + 1 < width && orig.get(idx + 1).copied().unwrap_or(0) == 1)
-                    || (y > 0 && orig.get(idx - width).copied().unwrap_or(0) == 1)
-                    || (y + 1 < height && orig.get(idx + width).copied().unwrap_or(0) == 1);
+                let has_neighbor = (rx > 0 && orig_bbox.get(ry * bw + rx - 1).copied().unwrap_or(0) == 1)
+                    || (rx + 1 < bw && orig_bbox.get(ry * bw + rx + 1).copied().unwrap_or(0) == 1)
+                    || (ry > 0 && orig_bbox.get((ry - 1) * bw + rx).copied().unwrap_or(0) == 1)
+                    || (ry + 1 < bh && orig_bbox.get((ry + 1) * bw + rx).copied().unwrap_or(0) == 1);
                 if !has_neighbor {
                     continue;
                 }

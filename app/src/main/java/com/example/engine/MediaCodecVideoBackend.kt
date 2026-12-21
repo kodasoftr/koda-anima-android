@@ -204,10 +204,12 @@ object MediaCodecVideoBackend : VideoEncoderBackend {
                 val audioInfo = MediaCodec.BufferInfo()
                 val pendingAudioSamples = ArrayList<Pair<ByteArray, MediaCodec.BufferInfo>>()
                 val pendingVideoSamples = ArrayList<Pair<ByteArray, MediaCodec.BufferInfo>>()
+                var pendingSampleBytes = 0L
+                val maxPendingSampleBytes = 24L * 1024L * 1024L
 
                 fun maybeStartMuxer() {
                     val mx = muxer ?: return
-                    if (!muxerStarted && videoFormatReady && audioFormatReady) {
+                    if (!muxerStarted && videoFormatReady && audioFormatReady && videoTrackIndex >= 0) {
                         mx.start()
                         muxerStarted = true
                         for ((bytes, info) in pendingVideoSamples) {
@@ -220,6 +222,7 @@ object MediaCodecVideoBackend : VideoEncoderBackend {
                             }
                         }
                         pendingAudioSamples.clear()
+                        pendingSampleBytes = 0L
                     }
                 }
 
@@ -264,7 +267,10 @@ object MediaCodecVideoBackend : VideoEncoderBackend {
                             if ((videoInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
                                 videoInfo.size = 0
                             }
-                            if (buf != null && videoInfo.size > 0) {
+                            if (buf != null && videoInfo.size > 0 &&
+                                videoInfo.offset >= 0 &&
+                                videoInfo.offset + videoInfo.size <= buf.capacity()
+                            ) {
                                 val expectedPts = submittedVideoPtsQueue.removeFirstOrNull()
                                     ?: videoInfo.presentationTimeUs
                                 val monoPts = clampMonotonicSamplePtsUs(expectedPts, lastMuxedVideoPtsUs)
@@ -273,7 +279,7 @@ object MediaCodecVideoBackend : VideoEncoderBackend {
 
                                 buf.position(videoInfo.offset)
                                 buf.limit(videoInfo.offset + videoInfo.size)
-                                if (muxerStarted) {
+                                if (muxerStarted && videoTrackIndex >= 0) {
                                     mx.writeSampleData(videoTrackIndex, buf, videoInfo)
                                 } else {
                                     val copy = ByteArray(videoInfo.size)
@@ -282,6 +288,10 @@ object MediaCodecVideoBackend : VideoEncoderBackend {
                                         set(0, copy.size, monoPts, videoInfo.flags)
                                     }
                                     pendingVideoSamples.add(copy to cloneInfo)
+                                    pendingSampleBytes += copy.size.toLong()
+                                    if (pendingSampleBytes > maxPendingSampleBytes && !audioFormatReady) {
+                                        abortAudioTrackGracefully()
+                                    }
                                 }
                             }
                             activeEncoder.releaseOutputBuffer(status, false)
@@ -325,7 +335,10 @@ object MediaCodecVideoBackend : VideoEncoderBackend {
                             if ((audioInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
                                 audioInfo.size = 0
                             }
-                            if (buf != null && audioInfo.size > 0) {
+                            if (buf != null && audioInfo.size > 0 &&
+                                audioInfo.offset >= 0 &&
+                                audioInfo.offset + audioInfo.size <= buf.capacity()
+                            ) {
                                 val monoAudioPts = clampMonotonicSamplePtsUs(audioInfo.presentationTimeUs, lastMuxedAudioPtsUs)
                                 lastMuxedAudioPtsUs = monoAudioPts
                                 audioInfo.presentationTimeUs = monoAudioPts
@@ -334,13 +347,14 @@ object MediaCodecVideoBackend : VideoEncoderBackend {
                                 buf.limit(audioInfo.offset + audioInfo.size)
                                 if (muxerStarted && audioTrackIndex >= 0) {
                                     mx.writeSampleData(audioTrackIndex, buf, audioInfo)
-                                } else {
+                                } else if (pendingSampleBytes + audioInfo.size <= maxPendingSampleBytes) {
                                     val copy = ByteArray(audioInfo.size)
                                     buf.get(copy)
                                     val cloneInfo = MediaCodec.BufferInfo().apply {
                                         set(0, copy.size, monoAudioPts, audioInfo.flags)
                                     }
                                     pendingAudioSamples.add(copy to cloneInfo)
+                                    pendingSampleBytes += copy.size.toLong()
                                 }
                             }
                             aEnc.releaseOutputBuffer(status, false)

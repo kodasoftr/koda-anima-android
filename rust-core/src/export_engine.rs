@@ -57,52 +57,68 @@ fn arena_lock() -> &'static Mutex<ExportArena> {
 
 #[no_mangle]
 pub extern "C" fn rust_export_init() -> i32 {
-    let cur = EXPORT_STATE.load(Ordering::Acquire);
-    if cur == ExportLifecycleState::Unloaded as i32 {
-        EXPORT_STATE.store(ExportLifecycleState::IdleSleep as i32, Ordering::Release);
-    }
-    EXPORT_STATE.load(Ordering::Acquire)
+    std::panic::catch_unwind(|| {
+        let cur = EXPORT_STATE.load(Ordering::Acquire);
+        if cur == ExportLifecycleState::Unloaded as i32 {
+            EXPORT_STATE.store(ExportLifecycleState::IdleSleep as i32, Ordering::Release);
+        }
+        EXPORT_STATE.load(Ordering::Acquire)
+    })
+    .unwrap_or(ExportLifecycleState::Unloaded as i32)
 }
 
 #[no_mangle]
 pub extern "C" fn rust_export_wake() -> i32 {
-    EXPORT_CANCEL_FLAG.store(false, Ordering::Release);
-    EXPORT_STATE.store(ExportLifecycleState::Active as i32, Ordering::Release);
-    let _ = module_orchestrator::set_module_enabled(RustModuleId::VideoExport, true);
-    ExportLifecycleState::Active as i32
+    std::panic::catch_unwind(|| {
+        EXPORT_CANCEL_FLAG.store(false, Ordering::Release);
+        EXPORT_STATE.store(ExportLifecycleState::Active as i32, Ordering::Release);
+        let _ = module_orchestrator::set_module_enabled(RustModuleId::VideoExport, true);
+        ExportLifecycleState::Active as i32
+    })
+    .unwrap_or(ExportLifecycleState::IdleSleep as i32)
 }
 
 #[no_mangle]
 pub extern "C" fn rust_export_begin_drain() -> i32 {
-    EXPORT_STATE.store(ExportLifecycleState::Draining as i32, Ordering::Release);
-    ExportLifecycleState::Draining as i32
+    std::panic::catch_unwind(|| {
+        EXPORT_STATE.store(ExportLifecycleState::Draining as i32, Ordering::Release);
+        ExportLifecycleState::Draining as i32
+    })
+    .unwrap_or(ExportLifecycleState::Draining as i32)
 }
 
 #[no_mangle]
 pub extern "C" fn rust_export_enter_sleep() -> i32 {
-    let _ = module_orchestrator::set_module_enabled(RustModuleId::VideoExport, false);
-    let _ = module_orchestrator::set_module_enabled(RustModuleId::AudioSynth, false);
-    if let Ok(mut arena) = arena_lock().lock() {
-        arena.clear_and_shrink();
-    }
-    if let Ok(mut gifs) = gif_sessions_lock().lock() {
-        gifs.clear();
-    }
-    EXPORT_CANCEL_FLAG.store(false, Ordering::Release);
-    EXPORT_STATE.store(ExportLifecycleState::IdleSleep as i32, Ordering::Release);
-    ExportLifecycleState::IdleSleep as i32
+    std::panic::catch_unwind(|| {
+        let _ = module_orchestrator::set_module_enabled(RustModuleId::VideoExport, false);
+        let _ = module_orchestrator::set_module_enabled(RustModuleId::AudioSynth, false);
+        if let Ok(mut arena) = arena_lock().lock() {
+            arena.clear_and_shrink();
+        }
+        if let Ok(mut gifs) = gif_sessions_lock().lock() {
+            gifs.clear();
+        }
+        EXPORT_CANCEL_FLAG.store(false, Ordering::Release);
+        EXPORT_STATE.store(ExportLifecycleState::IdleSleep as i32, Ordering::Release);
+        ExportLifecycleState::IdleSleep as i32
+    })
+    .unwrap_or(ExportLifecycleState::IdleSleep as i32)
 }
 
 #[no_mangle]
 pub extern "C" fn rust_export_release() -> i32 {
-    let _ = rust_export_enter_sleep();
-    EXPORT_STATE.store(ExportLifecycleState::Unloaded as i32, Ordering::Release);
-    ExportLifecycleState::Unloaded as i32
+    std::panic::catch_unwind(|| {
+        let _ = rust_export_enter_sleep();
+        EXPORT_STATE.store(ExportLifecycleState::Unloaded as i32, Ordering::Release);
+        ExportLifecycleState::Unloaded as i32
+    })
+    .unwrap_or(ExportLifecycleState::Unloaded as i32)
 }
 
 #[no_mangle]
 pub extern "C" fn rust_export_status() -> i32 {
-    EXPORT_STATE.load(Ordering::Acquire)
+    std::panic::catch_unwind(|| EXPORT_STATE.load(Ordering::Acquire))
+        .unwrap_or(ExportLifecycleState::Unloaded as i32)
 }
 
 pub fn request_export_cancel() {

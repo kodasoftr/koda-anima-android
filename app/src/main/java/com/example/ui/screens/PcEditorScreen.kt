@@ -286,6 +286,7 @@ fun PcEditorScreen(
     }
 
     var showExtraToolsMenu by remember { mutableStateOf(false) }
+    var showWorkspaceThemeDialog by remember { mutableStateOf(false) }
     var isShiftHeld by remember { mutableStateOf(false) }
     var canvasContextMenuPos by remember { mutableStateOf<Offset?>(null) }
 
@@ -1352,10 +1353,19 @@ fun PcEditorScreen(
                 onSelectCanvas3DRenderMode = { viewModel.setCanvas3DBackgroundRenderMode(it) },
                 symbolCount = uiState.project.symbols.size,
                 onOpenSymbolLibrary = { viewModel.setSymbolLibraryOpen(true) },
+                onOpenWorkspaceTheme = { showWorkspaceThemeDialog = true },
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .padding(start = 62.dp)
             )
+
+            if (showWorkspaceThemeDialog) {
+                com.example.ui.components.WorkspaceThemeSwitcherDialog(
+                    currentTheme = uiState.preferences.workspaceUiTheme,
+                    onSelectTheme = { viewModel.setWorkspaceUiTheme(it) },
+                    onDismiss = { showWorkspaceThemeDialog = false }
+                )
+            }
 
             // Popover Config. Balde (Expandir px + Pintar por baixo + Camadas Referência)
             if (!uiState.isCameraTimelineOpen && uiState.showBucketConfig && !uiState.isZenModeActive) {

@@ -85,7 +85,7 @@ object MangaPanelEngine {
                     VectorPanelFrame(pointsX = botX, pointsY = botY, gutterX = gx, gutterY = gy, name = "Ação 2")
                 )
             }
-        }
+        }.mapIndexed { idx, p -> p.copy(zIndex = idx) }
     }
 
     fun buildFreeformPanelFromGesture(
@@ -239,7 +239,12 @@ object MangaPanelEngine {
                 borderColor = panel.borderColor,
                 name = panel.name,
                 isLocked = panel.isLocked
-            ).copy(id = panel.id, clipStrokesInside = panel.clipStrokesInside)
+            ).copy(
+                id = panel.id,
+                clipStrokesInside = panel.clipStrokesInside,
+                zIndex = panel.zIndex,
+                opaqueBackground = panel.opaqueBackground
+            )
         }
         if (vertexIndex !in panel.pointsX.indices || vertexIndex !in panel.pointsY.indices) return panel
         val nx = panel.pointsX.toMutableList()
@@ -336,14 +341,16 @@ object MangaPanelEngine {
             name = "${panel.name} A",
             shapeKind = KomaShapeKind.POLYGON,
             pointsX = polyPos.map { it.first },
-            pointsY = polyPos.map { it.second }
+            pointsY = polyPos.map { it.second },
+            zIndex = panel.zIndex
         )
         val second = panel.copy(
             id = UUID.randomUUID().toString(),
             name = "${panel.name} B",
             shapeKind = KomaShapeKind.POLYGON,
             pointsX = polyNeg.map { it.first },
-            pointsY = polyNeg.map { it.second }
+            pointsY = polyNeg.map { it.second },
+            zIndex = panel.zIndex + 1
         )
         return first to second
     }

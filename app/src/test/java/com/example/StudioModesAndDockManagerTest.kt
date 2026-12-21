@@ -1,0 +1,256 @@
+package com.example
+
+import com.example.engine.NativeRustBridge
+import com.example.engine.WorkspaceDockController
+import com.example.model.DockRegion
+import com.example.model.WorkspaceUiTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class StudioModesAndDockManagerTest {
+
+    @Test
+    fun factoryProfiles_areStrictlyIsolated_noClipPanelsLeaked() {
+        val tony = WorkspaceDockController.parseLayout(
+            "TONY_MODE",
+            NativeRustBridge.defaultDockLayoutJson("TONY_MODE", 1280f, 720f)
+        )
+        val clip = WorkspaceDockController.parseLayout(
+            "CLIP_MODE",
+            NativeRustBridge.defaultDockLayoutJson("CLIP_MODE", 1280f, 720f)
+        )
+        val neo = WorkspaceDockController.parseLayout(
+            "CLIP_NEX",
+            NativeRustBridge.defaultDockLayoutJson("CLIP_NEX", 800f, 420f)
+        )
+        val flax = WorkspaceDockController.parseLayout(
+            "FLAX_NEO",
+            NativeRustBridge.defaultDockLayoutJson("FLAX_NEO", 1280f, 720f)
+        )
+
+        val clipIds = clip.panels.map { it.id }.toSet()
+        assertTrue(tony.panels.none { it.id in clipIds })
+        assertTrue(neo.panels.none { it.id in clipIds })
+        assertTrue(flax.panels.none { it.id in clipIds })
+
+        assertTrue(tony.panels.any { it.id == "tony_node_view" })
+        assertTrue(clip.panels.any { it.id == "clip_layer_prop" })
+        assertTrue(neo.panels.any { it.id == "neo_frames_viewer" })
+        assertTrue(neo.panel("neo_layers_drawer")?.collapsed == true)
+        assertTrue(flax.panels.any { it.id == "flax_properties" })
+        assertEquals("Clip Neo", WorkspaceUiTheme.CLIP_NEX.labelPt)
+    }
+
+    @Test
+    fun dockClamping_respectsPhoneTabletAndDesktopBounds() {
+        listOf(360f to 640f, 800f to 600f, 1280f to 720f).forEach { (vw, vh) ->
+            listOf("TONY_MODE", "CLIP_MODE", "CLIP_NEX", "FLAX_NEO").forEach { pid ->
+                val raw = NativeRustBridge.defaultDockLayoutJson(pid, vw, vh)
+                val layout = WorkspaceDockController.parseLayout(pid, raw)
+                assertTrue("$pid left=${layout.leftDockDp} vw=$vw", layout.leftDockDp <= vw * 0.5f)
+                assertTrue("$pid right=${layout.rightDockDp} vw=$vw", layout.rightDockDp <= vw * 0.5f)
+                assertTrue("$pid bottom=${layout.bottomDockDp} vh=$vh", layout.bottomDockDp <= vh * 0.5f)
+                layout.panels.forEach { p ->
+                    assertTrue(p.floatX >= 4f)
+                    assertTrue(p.floatY >= 4f)
+                    assertTrue(p.floatW >= 140f)
+                    assertTrue(p.floatH >= 120f)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun dockMutations_collapseFloatResizeAndResetFactory() {
+        val initialJson = NativeRustBridge.defaultDockLayoutJson("TONY_MODE", 1000f, 600f)
+
+        val collapsedJson = NativeRustBridge.dispatchDockActionJson(
+            "TONY_MODE", initialJson, "TOGGLE_COLLAPSE", "tony_node_view", "", 0f, 0f, 1000f, 600f
+        )
+        val collapsed = WorkspaceDockController.parseLayout("TONY_MODE", collapsedJson)
+        assertTrue(collapsed.panel("tony_node_view")?.collapsed == true)
+        assertEquals(DockRegion.COLLAPSED_EDGE, collapsed.panel("tony_node_view")?.region)
+
+        val restoredJson = NativeRustBridge.dispatchDockActionJson(
+            "TONY_MODE", collapsedJson, "TOGGLE_COLLAPSE", "tony_node_view", "", 0f, 0f, 1000f, 600f
+        )
+        val restored = WorkspaceDockController.parseLayout("TONY_MODE", restoredJson)
+        assertFalse(restored.panel("tony_node_view")?.collapsed == true)
+        assertEquals(DockRegion.RIGHT, restored.panel("tony_node_view")?.region)
+
+        val floatedJson = NativeRustBridge.dispatchDockActionJson(
+            "TONY_MODE", restoredJson, "MOVE_REGION", "tony_node_view", "FLOATING", 0f, 0f, 1000f, 600f
+        )
+        val movedFloatJson = NativeRustBridge.dispatchDockActionJson(
+            "TONY_MODE", floatedJson, "MOVE_FLOATING", "tony_node_view", "FLOATING", 40f, 25f, 1000f, 600f
+        )
+        val resizedJson = NativeRustBridge.dispatchDockActionJson(
+            "TONY_MODE", movedFloatJson, "RESIZE_RIGHT_DOCK", "", "RIGHT", 30f, 0f, 1000f, 600f
+        )
+        val resized = WorkspaceDockController.parseLayout("TONY_MODE", resizedJson)
+        assertEquals(DockRegion.FLOATING, resized.panel("tony_node_view")?.region)
+        assertTrue(resized.rightDockDp > restored.rightDockDp)
+
+        val resetJson = NativeRustBridge.dispatchDockActionJson(
+            "TONY_MODE", resizedJson, "RESET_FACTORY", "", "", 0f, 0f, 1000f, 600f
+        )
+        val reset = WorkspaceDockController.parseLayout("TONY_MODE", resetJson)
+        assertEquals(DockRegion.RIGHT, reset.panel("tony_node_view")?.region)
+    }
+
+    @Test
+    fun themeTokens_produceAccessibleContrastForLightAndDarkThemes() {
+        val brightAccentTokens = NativeRustBridge.resolveThemeTokens(
+            bg = 0xFF14161AL,
+            panel = 0xFF22252BL,
+            accent = 0xFFFFD166L,
+            text = 0xFFF2F2F7L,
+            isLight = false
+        )
+        assertEquals(0xFF101216L, brightAccentTokens.accentFg)
+
+        val darkAccentLightTheme = NativeRustBridge.resolveThemeTokens(
+            bg = 0xFFF0F2F5L,
+            panel = 0xFFFFFFFFL,
+            accent = 0xFF1E3A8AL,
+            text = 0xFF14161AL,
+            isLight = true
+        )
+        assertEquals(0xFFFFFFFFL, darkAccentLightTheme.accentFg)
+        assertNotEquals(darkAccentLightTheme.bg, darkAccentLightTheme.panel)
+    }
+
+    @Test
+    fun modeEngines_linkedSwatchScreentoneCloseGapFlaxEffectsAndTweens() {
+        // 1. Linked palette preserves alpha while replacing matching RGB
+        val colors = intArrayOf(0x803E6BA8.toInt(), 0xFF141418.toInt())
+        val updated = NativeRustBridge.propagateLinkedSwatchArgb(
+            strokeColors = colors,
+            oldArgb = 0xFF3E6BA8.toInt(),
+            newArgb = 0xFFE5484D.toInt()
+        )
+        assertEquals(0x80E5484D.toInt(), updated[0])
+        assertEquals(0xFF141418.toInt(), updated[1])
+
+        // 2. Screentone dot mask respects density bounds
+        assertFalse(NativeRustBridge.evalScreentoneDotMask(10f, 10f, 60f, 45f, 0f))
+        assertTrue(NativeRustBridge.evalScreentoneDotMask(10f, 10f, 60f, 45f, 1f))
+        assertFalse(NativeRustBridge.evalScreentoneDotMask(Float.NaN, 10f, 60f, 45f, 0.5f))
+
+        // 3. Close gap mapping monotonically clamped
+        assertEquals(0, NativeRustBridge.closeGapLevelToPx(-3))
+        assertEquals(0, NativeRustBridge.closeGapLevelToPx(0))
+        assertTrue(NativeRustBridge.closeGapLevelToPx(5) > NativeRustBridge.closeGapLevelToPx(2))
+
+        // 4. Flax Color Effects (Alpha / Tint / Brightness) & Tween easing safety
+        val alphaFx = NativeRustBridge.applyFlaxColorEffectArgb(0xFFFF0000.toInt(), 1, 0.5f, 0xFF0000FF.toInt())
+        assertEquals(0x80, (alphaFx ushr 24) and 0xFF)
+        val tintFx = NativeRustBridge.applyFlaxColorEffectArgb(0xFFFF0000.toInt(), 2, 1f, 0xFF00FF00.toInt())
+        assertEquals(0x00FF00, tintFx and 0x00FFFFFF)
+        val ease = NativeRustBridge.evalFlaxTweenProgress(0.5f, 2, 0.2f)
+        assertTrue(ease in 0f..1f)
+        assertEquals(0f, NativeRustBridge.evalFlaxTweenProgress(Float.NaN, 1, 0f), 1e-4f)
+    }
+
+    @Test
+    fun rapidModeSwitchCycle_withCorruptMismatchedAndZeroViewports_neverFails() {
+        val sequence = listOf("TONY_MODE", "CLIP_MODE", "CLIP_NEX", "FLAX_NEO", "KODANIMA_MOD", "TONY_MODE")
+        val clipFactoryJson = NativeRustBridge.defaultDockLayoutJson("CLIP_MODE", 1280f, 720f)
+        val badInputs = listOf(
+            "",
+            "{not-valid-json",
+            """{"profile":"TONY_MODE","panels":[]}""",
+            """{"profile":"TONY_MODE","panels":[{"id":"x","size_dp":-5,"min_size_dp":0,"max_size_dp":100}]}""",
+            clipFactoryJson // profile mismatch when switching to non-CLIP_MODE
+        )
+        val viewports = listOf(0f to 0f, -10f to -20f, Float.NaN to 400f, 360f to 640f, 1280f to 720f)
+
+        repeat(5) { round ->
+            sequence.forEachIndexed { idx, pid ->
+                val raw = badInputs[(round + idx) % badInputs.size]
+                val (vw, vh) = viewports[(round + idx) % viewports.size]
+                val respJson = NativeRustBridge.switchWorkspaceProfileJson(pid, raw, vw, vh)
+                val resp = org.json.JSONObject(respJson)
+                assertTrue("ok must be true for $pid", resp.optBoolean("ok"))
+                val layoutObj = resp.getJSONObject("layout")
+                val layout = WorkspaceDockController.parseLayout(pid, layoutObj.toString())
+                assertTrue("panels must be non-empty for $pid", layout.panels.isNotEmpty())
+                if (raw == clipFactoryJson && pid != "CLIP_MODE") {
+                    assertTrue("mismatched profile must fallback for $pid", resp.optBoolean("used_fallback"))
+                    assertTrue("must not leak clip panels into $pid", layout.panels.none { it.id.startsWith("clip_") })
+                }
+                if (raw.startsWith("{not") || raw.contains("panels\":[]") || raw.contains("size_dp\":-5")) {
+                    assertTrue("corrupt JSON must fallback for $pid", resp.optBoolean("used_fallback"))
+                }
+                // Theme tokens remain finite/valid during every switch
+                val tokens = NativeRustBridge.resolveThemeTokens(0xFF1A1C20L, 0xFF262930L, 0xFF4FA3FFL, 0xFFF2F2F7L, false)
+                assertNotEquals(tokens.bg, tokens.accent)
+            }
+        }
+    }
+
+    @Test
+    fun compactViewport_enforcesCombinedSideDockSumCap() {
+        val vw = 360f
+        val vh = 640f
+        listOf(
+            "TONY_MODE" to 34f,
+            "CLIP_MODE" to 30f,
+            "FLAX_NEO" to 54f
+        ).forEach { (pid, railReserve) ->
+            val inflatedJson = NativeRustBridge.dispatchDockActionJson(
+                pid,
+                NativeRustBridge.defaultDockLayoutJson(pid, vw, vh),
+                "RESIZE_RIGHT_DOCK",
+                "",
+                "RIGHT",
+                500f,
+                0f,
+                vw,
+                vh
+            )
+            val layout = WorkspaceDockController.parseLayout(pid, inflatedJson)
+            val remainingCanvas = vw - layout.leftDockDp - layout.rightDockDp - railReserve
+            assertTrue(
+                "$pid remainingCanvas=$remainingCanvas (left=${layout.leftDockDp}, right=${layout.rightDockDp})",
+                remainingCanvas >= 80f
+            )
+        }
+    }
+
+    @Test
+    fun canonicalTools_areUniquePerProfile_andMapToRealToolTypes() {
+        val validBaseTools = com.example.model.ToolType.entries.map { it.name }.toSet()
+        listOf("TONY_MODE", "CLIP_MODE", "CLIP_NEX", "FLAX_NEO").forEach { pid ->
+            val catalog = NativeRustBridge.getToolCatalog(pid)
+            assertTrue("$pid catalog non-empty", catalog.isNotEmpty())
+            assertEquals("$pid tool ids must be unique", catalog.size, catalog.map { it.id }.toSet().size)
+            catalog.forEach { entry ->
+                assertTrue("$pid/${entry.id} -> ${entry.baseTool} missing in ToolType", entry.baseTool in validBaseTools)
+                val setJson = org.json.JSONObject(NativeRustBridge.setActiveToolJson(pid, entry.id))
+                assertTrue(setJson.optBoolean("ok"))
+                assertEquals(entry.id, setJson.optString("id"))
+                assertEquals(entry.id, NativeRustBridge.getActiveToolId(pid))
+            }
+            // Invalid foreign tool falls back cleanly to a tool in this profile
+            val fb = org.json.JSONObject(NativeRustBridge.setActiveToolJson(pid, "nonexistent_foreign_tool"))
+            assertTrue(fb.optString("id") in catalog.map { it.id }.toSet())
+        }
+
+        // Verify per-profile isolation: setting Flax's "oval" does not affect Clip Mode or Tony Mode
+        NativeRustBridge.setActiveToolJson("CLIP_MODE", "fill")
+        NativeRustBridge.setActiveToolJson("TONY_MODE", "contour")
+        NativeRustBridge.setActiveToolJson("FLAX_NEO", "oval")
+        assertEquals("fill", NativeRustBridge.getActiveToolId("CLIP_MODE"))
+        assertEquals("contour", NativeRustBridge.getActiveToolId("TONY_MODE"))
+        assertEquals("oval", NativeRustBridge.getActiveToolId("FLAX_NEO"))
+    }
+}

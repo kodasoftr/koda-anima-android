@@ -187,16 +187,17 @@ fun Studio3DThreeWheelsSheet(
             .widthIn(max = 560.dp)
             .navigationBarsPadding()
             .testTag("studio3d_three_wheels_sheet"),
-        color = bgColor.copy(alpha = 0.96f),
-        shape = RoundedCornerShape(18.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, OrangeAccent.copy(alpha = 0.6f)),
-        shadowElevation = 14.dp
+        color = bgColor.copy(alpha = 0.97f),
+        shape = RoundedCornerShape(22.dp),
+        tonalElevation = 8.dp,
+        border = androidx.compose.foundation.BorderStroke(1.dp, textColor.copy(alpha = 0.16f)),
+        shadowElevation = 18.dp
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // Header
             Row(
@@ -206,19 +207,19 @@ fun Studio3DThreeWheelsSheet(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = OrangeAccent, modifier = Modifier.size(18.dp))
                     Text(
                         text = "Estúdio 3D • 3 Rodas",
-                        fontSize = 13.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = textColor
                     )
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     StudioPill(
                         label = "Importar 3D",
@@ -241,7 +242,6 @@ fun Studio3DThreeWheelsSheet(
                     IconButton(
                         onClick = onClose,
                         modifier = Modifier
-                            .size(36.dp)
                             .minimumInteractiveComponentSize()
                             .testTag("wheels_close_btn")
                     ) {
@@ -250,15 +250,18 @@ fun Studio3DThreeWheelsSheet(
                 }
             }
 
-            // 4 Modos de Visualização do Blender + Ocultar Grade do Chão
+            // Grouped Shading Modes + Floor Grid Strip
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(textColor.copy(alpha = 0.05f))
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Visão:", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = textColor.copy(alpha = 0.78f))
+                Text("Visão:", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = textColor.copy(alpha = 0.72f))
                 StageShadingMode.entries.forEach { mode ->
                     StudioPill(
                         label = mode.labelPt,

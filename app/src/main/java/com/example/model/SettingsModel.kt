@@ -543,6 +543,7 @@ enum class RustPowerSubMode(
 
 data class AppPreferences(
     val uiMode: AppUiMode = AppUiMode.MOBILE,
+    val workspaceUiTheme: WorkspaceUiTheme = WorkspaceUiTheme.KODANIMA_MOD,
     val theme: KodanimaTheme = KodanimaTheme.ROXO_BLACK,
     val timelineLayoutMode: TimelineLayoutMode = TimelineLayoutMode.HERITAGE_PROFISSIONAL,
     val tabletSettings: TabletDriverSettings = TabletDriverSettings(),
