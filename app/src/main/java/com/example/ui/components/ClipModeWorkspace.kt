@@ -56,6 +56,7 @@ import com.example.model.BrushPreset
 import com.example.model.ClipBorderMode
 import com.example.model.ClipExpressionColor
 import com.example.model.ClipModeState
+import com.example.model.ClipSelectionSubTool
 import com.example.model.ClipVectorEraserMode
 import com.example.model.DockLayoutState
 import com.example.model.DockRegion
@@ -132,6 +133,20 @@ fun ClipModeWorkspace(
     onToggleOnion: () -> Unit,
     onToggleLightTable: () -> Unit,
     onDockAction: (action: String, panelId: String, region: DockRegion, da: Float, db: Float) -> Unit,
+    hasActiveSelection: Boolean = false,
+    onToggleClippingMask: (Int) -> Unit = {},
+    onSelDeselect: () -> Unit = {},
+    onSelInvert: () -> Unit = {},
+    onSelExpand: () -> Unit = {},
+    onSelShrink: () -> Unit = {},
+    onSelCut: () -> Unit = {},
+    onSelCopy: () -> Unit = {},
+    onSelPasteInPlace: () -> Unit = {},
+    onSelFill: () -> Unit = {},
+    onSelFlipH: () -> Unit = {},
+    onSelRotate90: () -> Unit = {},
+    onSelNewLayer: () -> Unit = {},
+    onSelDelete: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = tokens.toWorkspacePalette()
@@ -325,6 +340,33 @@ fun ClipModeWorkspace(
                                 0f..5f,
                                 tokens
                             ) { onUpdateClip(clipState.copy(closeGapLevel = it.toInt())) }
+                            ClipSliderRow(
+                                "Area Scaling",
+                                "${NativeRustBridge.clipEffectiveFillExpandPx(clipState.areaScalingPx)}px",
+                                clipState.areaScalingPx.toFloat(),
+                                -8f..12f,
+                                tokens
+                            ) { onUpdateClip(clipState.copy(areaScalingPx = it.toInt())) }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                ClipSelectionSubTool.entries.forEach { st ->
+                                    val sel = clipState.selectionSubTool == st
+                                    Box(
+                                        Modifier
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(if (sel) Color(tokens.accent) else Color(tokens.panelAlt))
+                                            .clickable {
+                                                onUpdateClip(clipState.copy(selectionSubTool = st))
+                                                val mapped = if (st == ClipSelectionSubTool.WAND) ToolType.MAGIC_WAND else ToolType.LASSO
+                                                onSelectCanonicalTool(if (st == ClipSelectionSubTool.WAND) "wand" else "lasso", mapped)
+                                            }
+                                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                                            .testTag("clip_sel_sub_${st.id}")
+                                    ) { Text(st.labelPt, color = if (sel) tokens.accentFgColor else Color(tokens.textDim), fontSize = 6.2.sp, fontWeight = FontWeight.Bold) }
+                                }
+                            }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text("Vec Eraser", color = Color(tokens.textDim), fontSize = 7.sp)
                                 Box(
@@ -409,7 +451,30 @@ fun ClipModeWorkspace(
                     Spacer(Modifier.weight(1f))
                     Text("${project.resolution.width}×${project.resolution.height}px", color = Color(tokens.textDim), fontSize = 7.2.sp)
                 }
-                canvasStage(Modifier.weight(1f).fillMaxWidth().clipToBounds())
+                Box(modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+                    canvasStage(Modifier.fillMaxSize().clipToBounds())
+                    if (hasActiveSelection) {
+                        SelectionLauncherBar(
+                            tokens = tokens,
+                            onDeselect = onSelDeselect,
+                            onInvert = onSelInvert,
+                            onExpand = onSelExpand,
+                            onShrink = onSelShrink,
+                            onCut = onSelCut,
+                            onCopy = onSelCopy,
+                            onPasteInPlace = onSelPasteInPlace,
+                            onFill = onSelFill,
+                            onFlipH = onSelFlipH,
+                            onRotate90 = onSelRotate90,
+                            onNewLayerFromSelection = onSelNewLayer,
+                            onDelete = onSelDelete,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 8.dp, start = 6.dp, end = 6.dp)
+                                .zIndex(6f)
+                        )
+                    }
+                }
                 DesktopCanvasStatusBar(
                     zoom = zoom,
                     rotation = rotation,
@@ -486,11 +551,11 @@ fun ClipModeWorkspace(
                                 onUpdateClip(clipState.copy(borderThicknessPx = it))
                             }
                         }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 Modifier.clip(RoundedCornerShape(2.dp)).background(if (clipState.toneEnabled) Color(tokens.accent) else Color(tokens.panelAlt))
                                     .clickable { onUpdateClip(clipState.copy(toneEnabled = !clipState.toneEnabled)) }.padding(horizontal = 5.dp, vertical = 2.dp)
-                            ) { Text("Tone (Retícula)", color = if (clipState.toneEnabled) tokens.accentFgColor else Color(tokens.text), fontSize = 6.8.sp, fontWeight = FontWeight.Bold) }
+                            ) { Text("Tone", color = if (clipState.toneEnabled) tokens.accentFgColor else Color(tokens.text), fontSize = 6.6.sp, fontWeight = FontWeight.Bold) }
                             val isRef = activeLayerIndex in clipState.referenceLayerIndices
                             Row(
                                 Modifier.clip(RoundedCornerShape(2.dp)).background(if (isRef) tokens.warningColor.copy(0.28f) else Color(tokens.panelAlt))
@@ -502,8 +567,23 @@ fun ClipModeWorkspace(
                                 horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Icon(Icons.Default.Star, contentDescription = "Reference Layer", tint = if (isRef) tokens.warningColor else Color(tokens.textDim), modifier = Modifier.size(9.dp))
-                                Text("Ref", color = Color(tokens.text), fontSize = 6.6.sp, fontWeight = FontWeight.Bold)
+                                Text("Ref", color = Color(tokens.text), fontSize = 6.4.sp, fontWeight = FontWeight.Bold)
                             }
+                            val isMasked = activeLayerIndex in clipState.maskedLayerIndices
+                            Box(
+                                Modifier.clip(RoundedCornerShape(2.dp)).background(if (isMasked) Color(tokens.accent).copy(0.26f) else Color(tokens.panelAlt))
+                                    .clickable {
+                                        val next = if (isMasked) clipState.maskedLayerIndices - activeLayerIndex else clipState.maskedLayerIndices + activeLayerIndex
+                                        onUpdateClip(clipState.copy(maskedLayerIndices = next))
+                                    }.padding(horizontal = 4.dp, vertical = 2.dp)
+                                    .testTag("clip_layer_mask_toggle")
+                            ) { Text("Mask", color = if (isMasked) Color(tokens.accent) else Color(tokens.text), fontSize = 6.4.sp, fontWeight = FontWeight.Bold) }
+                            Box(
+                                Modifier.clip(RoundedCornerShape(2.dp)).background(Color(tokens.panelAlt))
+                                    .clickable { onToggleClippingMask(activeLayerIndex) }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                                    .testTag("clip_layer_clip_below")
+                            ) { Text("Clip", color = Color(tokens.accent), fontSize = 6.4.sp, fontWeight = FontWeight.Bold) }
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text("Expr.", color = Color(tokens.textDim), fontSize = 6.8.sp)

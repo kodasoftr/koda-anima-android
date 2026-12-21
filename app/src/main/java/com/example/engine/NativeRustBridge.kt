@@ -860,6 +860,49 @@ object NativeRustBridge {
     @JvmStatic
     external fun nativeGetToolCatalogJson(profileId: String): String?
 
+    @JvmStatic
+    external fun nativeResolveKeymapActionJson(profileId: String, keyCombo: String): String?
+
+    @JvmStatic
+    external fun nativeGetKeymapCatalogJson(profileId: String): String?
+
+    @JvmStatic
+    external fun nativeBuildSelectionShapePolygon(
+        shapeId: String,
+        x0: Float,
+        y0: Float,
+        x1: Float,
+        y1: Float,
+        segments: Int
+    ): FloatArray?
+
+    @JvmStatic
+    external fun nativeExpandShrinkSelectionPolygon(pointsXy: FloatArray, deltaPx: Float): FloatArray?
+
+    @JvmStatic
+    external fun nativeFlipSelectionPolygon(
+        pointsXy: FloatArray,
+        flipX: Boolean,
+        pivotX: Float,
+        pivotY: Float
+    ): FloatArray?
+
+    @JvmStatic
+    external fun nativeApplySelectionActionJson(
+        stateJson: String,
+        action: String,
+        argA: Float,
+        argB: Float,
+        argC: Float,
+        argD: Float
+    ): String?
+
+    @JvmStatic
+    external fun nativeTonyPaintModeApplies(paintModeId: Int, dstAlpha: Int): Boolean
+
+    @JvmStatic
+    external fun nativeClipEffectiveFillExpandPx(areaScalingPx: Int): Int
+
     /**
      * Task 1: Sutherland-Hodgman 3D near-plane clipper (`camZ >= nearZ`) across Rust JNI or pure-Kotlin math.
      * Prevents perspective sign-flips, bow-tie homographies, and duplicate ghost layers when zooming close.
@@ -4952,4 +4995,238 @@ object NativeRustBridge {
         }
         return clampDockLayoutFallbackJson(obj.toString(), profileId, viewportWDp, viewportHDp)
     }
+
+    // --- KeymapManager & Unified SelectionEngine (1:1 Kotlin mirrors of rust-core) ---
+
+    data class KeymapBinding(
+        val combo: String,
+        val actionId: String,
+        val kind: String,
+        val label: String
+    )
+
+    data class KeymapMatch(
+        val ok: Boolean,
+        val profile: String,
+        val actionId: String,
+        val kind: String,
+        val label: String
+    )
+
+    fun getKeymapCatalog(profileId: String): List<KeymapBinding> = when (normProfileKey(profileId)) {
+        "TONY_MODE" -> listOf(
+            KeymapBinding("ALT+T", "cutter", "tool", "Cutter"),
+            KeymapBinding("ALT+Q", "contour", "tool", "Contour Editor"),
+            KeymapBinding("ALT+I", "paint", "tool", "Paint"),
+            KeymapBinding("ALT+R", "paint_mode_repaint", "command", "Repaint Mode"),
+            KeymapBinding("ALT+U", "paint_mode_unpaint", "command", "Unpaint Mode"),
+            KeymapBinding("L", "toggle_art_layer", "view", "Line/Colour Art"),
+            KeymapBinding("SHIFT+M", "reset_view", "view", "Reset View"),
+            KeymapBinding("B", "brush", "tool", "Brush"),
+            KeymapBinding("E", "eraser", "tool", "Eraser"),
+            KeymapBinding("I", "dropper", "tool", "Dropper"),
+            KeymapBinding("SPACE", "play_pause", "timeline", "Play/Pause")
+        )
+        "CLIP_MODE" -> listOf(
+            KeymapBinding("K", "operation", "tool", "Operation"),
+            KeymapBinding("M", "lasso", "tool", "Selection Area"),
+            KeymapBinding("W", "wand", "tool", "Auto Select"),
+            KeymapBinding("I", "eyedropper", "tool", "Eyedropper"),
+            KeymapBinding("P", "pen", "tool", "Pen"),
+            KeymapBinding("B", "brush", "tool", "Brush"),
+            KeymapBinding("E", "eraser", "tool", "Eraser"),
+            KeymapBinding("G", "fill", "tool", "Fill"),
+            KeymapBinding("T", "text", "tool", "Text"),
+            KeymapBinding("CTRL+D", "deselect", "command", "Deselect"),
+            KeymapBinding("CTRL+SHIFT+I", "invert_selection", "command", "Invert Selection"),
+            KeymapBinding("CTRL+Z", "undo", "command", "Undo"),
+            KeymapBinding("CTRL+Y", "redo", "command", "Redo")
+        )
+        "CLIP_NEO" -> listOf(
+            KeymapBinding("B", "brush", "tool", "Pincel"),
+            KeymapBinding("E", "eraser", "tool", "Borracha"),
+            KeymapBinding("L", "lasso", "tool", "Laço"),
+            KeymapBinding("G", "bucket", "tool", "Balde"),
+            KeymapBinding("T", "text", "tool", "Texto"),
+            KeymapBinding("SPACE", "play_pause", "timeline", "Play/Pause"),
+            KeymapBinding("CTRL+Z", "undo", "command", "Desfazer"),
+            KeymapBinding("CTRL+Y", "redo", "command", "Refazer")
+        )
+        "FLAX_NEO" -> listOf(
+            KeymapBinding("V", "selection", "tool", "Selection (V)"),
+            KeymapBinding("A", "subselection", "tool", "Subselection (A)"),
+            KeymapBinding("L", "lasso", "tool", "Lasso (L)"),
+            KeymapBinding("Q", "free_transform", "tool", "Free Transform (Q)"),
+            KeymapBinding("P", "pen", "tool", "Pen (P)"),
+            KeymapBinding("B", "brush", "tool", "Brush (B)"),
+            KeymapBinding("R", "rectangle", "tool", "Rectangle (R)"),
+            KeymapBinding("O", "oval", "tool", "Oval (O)"),
+            KeymapBinding("K", "paint_bucket", "tool", "Paint Bucket (K)"),
+            KeymapBinding("I", "eyedropper", "tool", "Eyedropper (I)"),
+            KeymapBinding("E", "eraser", "tool", "Eraser (E)"),
+            KeymapBinding("T", "text", "tool", "Text (T)"),
+            KeymapBinding("M", "bone", "tool", "Bone (M)"),
+            KeymapBinding("N", "line", "tool", "Line (N)"),
+            KeymapBinding("F5", "extend_frame", "timeline", "Insert Frame (F5)"),
+            KeymapBinding("F6", "insert_keyframe", "timeline", "Insert Keyframe (F6)"),
+            KeymapBinding("F7", "insert_blank_keyframe", "timeline", "Insert Blank Keyframe (F7)"),
+            KeymapBinding("CTRL+L", "toggle_library", "view", "Library (Ctrl+L)"),
+            KeymapBinding("ENTER", "play_pause", "timeline", "Play/Pause")
+        )
+        else -> listOf(
+            KeymapBinding("P", "pen", "tool", "Caneta"),
+            KeymapBinding("B", "brush", "tool", "Pincel"),
+            KeymapBinding("E", "eraser", "tool", "Borracha"),
+            KeymapBinding("G", "bucket", "tool", "Balde"),
+            KeymapBinding("L", "lasso", "tool", "Laço"),
+            KeymapBinding("CTRL+Z", "undo", "command", "Desfazer"),
+            KeymapBinding("CTRL+Y", "redo", "command", "Refazer")
+        )
+    }
+
+    fun resolveKeymapAction(profileId: String, keyCombo: String): KeymapMatch {
+        val norm = normProfileKey(profileId)
+        val needle = keyCombo.trim().uppercase().replace(" ", "")
+        if (isNativeAvailable()) {
+            try {
+                nativeResolveKeymapActionJson(norm, needle)?.takeIf { it.isNotBlank() }?.let { json ->
+                    val o = org.json.JSONObject(json)
+                    return KeymapMatch(
+                        ok = o.optBoolean("ok", false),
+                        profile = o.optString("profile", norm),
+                        actionId = o.optString("action_id", ""),
+                        kind = o.optString("kind", ""),
+                        label = o.optString("label", "")
+                    )
+                }
+            } catch (_: Throwable) {}
+        }
+        val hit = getKeymapCatalog(norm).firstOrNull { it.combo == needle }
+        return if (hit != null) {
+            KeymapMatch(true, norm, hit.actionId, hit.kind, hit.label)
+        } else {
+            KeymapMatch(false, norm, "", "", "")
+        }
+    }
+
+    fun buildSelectionShapePolygon(
+        shapeId: String,
+        x0: Float,
+        y0: Float,
+        x1: Float,
+        y1: Float,
+        segments: Int = 32
+    ): FloatArray {
+        if (isNativeAvailable()) {
+            try {
+                nativeBuildSelectionShapePolygon(shapeId, x0, y0, x1, y1, segments)?.let { return it }
+            } catch (_: Throwable) {}
+        }
+        if (!x0.isFinite() || !y0.isFinite() || !x1.isFinite() || !y1.isFinite()) return FloatArray(0)
+        val ax = minOf(x0, x1); val bx = maxOf(x0, x1)
+        val ay = minOf(y0, y1); val by = maxOf(y0, y1)
+        if (kotlin.math.abs(bx - ax) < 0.5f || kotlin.math.abs(by - ay) < 0.5f) return FloatArray(0)
+        return when (shapeId.trim().uppercase()) {
+            "ELLIPSE", "MARQUEE_ELLIPSE", "CIRCLE", "OVAL" -> {
+                val n = segments.coerceIn(12, 96)
+                val cx = (ax + bx) * 0.5f; val cy = (ay + by) * 0.5f
+                val rx = (bx - ax) * 0.5f; val ry = (by - ay) * 0.5f
+                val out = FloatArray((n + 1) * 2)
+                for (i in 0..n) {
+                    val t = (i.toFloat() / n.toFloat()) * (Math.PI.toFloat() * 2f)
+                    out[i * 2] = cx + cos(t) * rx
+                    out[i * 2 + 1] = cy + sin(t) * ry
+                }
+                out
+            }
+            else -> floatArrayOf(ax, ay, bx, ay, bx, by, ax, by, ax, ay)
+        }
+    }
+
+    fun expandShrinkSelectionPolygon(pointsXy: FloatArray, deltaPx: Float): FloatArray {
+        if (pointsXy.size < 6) return pointsXy
+        if (isNativeAvailable()) {
+            try {
+                nativeExpandShrinkSelectionPolygon(pointsXy, deltaPx)?.takeIf { it.size == pointsXy.size }?.let { return it }
+            } catch (_: Throwable) {}
+        }
+        val d = (if (deltaPx.isFinite()) deltaPx else 0f).coerceIn(-200f, 200f)
+        if (kotlin.math.abs(d) < 0.01f) return pointsXy
+        var minX = Float.POSITIVE_INFINITY; var minY = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY; var maxY = Float.NEGATIVE_INFINITY
+        var i = 0
+        while (i + 1 < pointsXy.size) {
+            val x = pointsXy[i]; val y = pointsXy[i + 1]
+            if (x.isFinite() && y.isFinite()) {
+                if (x < minX) minX = x; if (x > maxX) maxX = x
+                if (y < minY) minY = y; if (y > maxY) maxY = y
+            }
+            i += 2
+        }
+        if (!minX.isFinite() || !minY.isFinite()) return pointsXy
+        val cx = (minX + maxX) * 0.5f; val cy = (minY + maxY) * 0.5f
+        val out = FloatArray(pointsXy.size)
+        i = 0
+        while (i + 1 < pointsXy.size) {
+            val vx = (if (pointsXy[i].isFinite()) pointsXy[i] else cx) - cx
+            val vy = (if (pointsXy[i + 1].isFinite()) pointsXy[i + 1] else cy) - cy
+            val len = kotlin.math.sqrt(vx * vx + vy * vy)
+            if (len < 0.001f) {
+                out[i] = cx; out[i + 1] = cy
+            } else {
+                val scale = (len + d).coerceAtLeast(1f) / len
+                out[i] = cx + vx * scale
+                out[i + 1] = cy + vy * scale
+            }
+            i += 2
+        }
+        return out
+    }
+
+    fun flipSelectionPolygon(pointsXy: FloatArray, flipX: Boolean, pivotX: Float, pivotY: Float): FloatArray {
+        if (pointsXy.size < 2) return pointsXy
+        if (isNativeAvailable()) {
+            try {
+                nativeFlipSelectionPolygon(pointsXy, flipX, pivotX, pivotY)?.takeIf { it.size == pointsXy.size }?.let { return it }
+            } catch (_: Throwable) {}
+        }
+        val px = if (pivotX.isFinite()) pivotX else 0f
+        val py = if (pivotY.isFinite()) pivotY else 0f
+        val out = FloatArray(pointsXy.size)
+        var i = 0
+        while (i + 1 < pointsXy.size) {
+            val x = if (pointsXy[i].isFinite()) pointsXy[i] else px
+            val y = if (pointsXy[i + 1].isFinite()) pointsXy[i + 1] else py
+            if (flipX) {
+                out[i] = 2f * px - x; out[i + 1] = y
+            } else {
+                out[i] = x; out[i + 1] = 2f * py - y
+            }
+            i += 2
+        }
+        return out
+    }
+
+    fun tonyPaintModeApplies(paintModeId: Int, dstAlpha: Int): Boolean {
+        if (isNativeAvailable()) {
+            try {
+                return nativeTonyPaintModeApplies(paintModeId, dstAlpha)
+            } catch (_: Throwable) {}
+        }
+        val a = dstAlpha.coerceIn(0, 255)
+        return when (paintModeId) {
+            1, 2 -> a > 12 // Repaint / Unpaint only modify already-painted pixels
+            else -> true   // Paint fills any zone
+        }
+    }
+
+    fun clipEffectiveFillExpandPx(areaScalingPx: Int): Int {
+        if (isNativeAvailable()) {
+            try {
+                return nativeClipEffectiveFillExpandPx(areaScalingPx)
+            } catch (_: Throwable) {}
+        }
+        return areaScalingPx.coerceIn(-8, 12)
+    }
 }
+

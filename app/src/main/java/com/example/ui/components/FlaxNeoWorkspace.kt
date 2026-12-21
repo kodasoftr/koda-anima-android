@@ -254,6 +254,7 @@ fun FlaxNeoWorkspace(
                                 val next = all[(all.indexOf(flaxState.tweenMode) + 1) % all.size]
                                 onUpdateFlax(flaxState.copy(tweenMode = next))
                             },
+                            onSelectShortcutTool = onSelectCanonicalTool,
                             modifier = Modifier.weight(1f).fillMaxWidth()
                         )
                     } else {
@@ -400,6 +401,36 @@ fun FlaxNeoWorkspace(
                         }
                     } else {
                         FlaxSectionLabel("LIBRARY (${flaxState.customSymbols.size + project.symbols.size})", tokens)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            com.example.model.FlaxSymbolKind.entries.forEach { sk ->
+                                Box(
+                                    Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(Color(tokens.panelAlt))
+                                        .border(0.5.dp, Color(tokens.accent).copy(0.6f), RoundedCornerShape(2.dp))
+                                        .clickable {
+                                            val id = "sym_${flaxState.customSymbols.size + 1}"
+                                            val entry = com.example.model.FlaxSymbolEntry(
+                                                id = id,
+                                                name = "${sk.labelPt.replace(" ", "_")}_${flaxState.customSymbols.size + 1}",
+                                                kind = sk
+                                            )
+                                            onUpdateFlax(
+                                                flaxState.copy(
+                                                    customSymbols = flaxState.customSymbols + entry,
+                                                    outputLog = flaxState.outputLog + "Symbol created: ${entry.name} (${sk.labelPt})"
+                                                )
+                                            )
+                                        }
+                                        .padding(vertical = 3.dp)
+                                        .testTag("flax_add_sym_${sk.name.lowercase()}"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("+ ${sk.labelPt.take(5)}", color = Color(tokens.accent), fontSize = 6.3.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
                         Box(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(3.dp)).background(Color(tokens.accent))
                                 .clickable(onClick = onOpenSymbolLibrary).padding(vertical = 4.dp),
@@ -532,6 +563,7 @@ private fun FlaxRichTimeline(
     onNextFrame: () -> Unit,
     onToggleOnion: () -> Unit,
     onCycleTween: () -> Unit,
+    onSelectShortcutTool: (rawId: String, mappedTool: ToolType) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val activeFrame = project.frames.getOrNull(currentFrameIndex)
@@ -676,6 +708,35 @@ private fun FlaxRichTimeline(
                 modifier = Modifier.clickable(onClick = onToggleOnion).padding(horizontal = 4.dp)
             )
             Text("${currentFrameIndex + 1} / ${project.frames.size}  •  ${project.fps} fps", color = Color(tokens.textDim), fontSize = 7.4.sp)
+            Box(Modifier.width(1.dp).height(12.dp).background(Color(tokens.border)))
+            listOf("V", "A", "Q", "P", "B", "K", "M").forEach { key ->
+                val resolved = NativeRustBridge.resolveKeymapAction("FLAX_NEO", key)
+                if (resolved.ok) {
+                    Text(
+                        key,
+                        color = Color(tokens.accent),
+                        fontSize = 7.2.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color(tokens.panelAlt))
+                            .clickable {
+                                val tool = when (resolved.actionId) {
+                                    "selection", "free_transform" -> ToolType.SELECTION_ARROW
+                                    "subselection" -> ToolType.BEZIER_PEN
+                                    "pen" -> ToolType.PEN
+                                    "brush" -> ToolType.BRUSH
+                                    "paint_bucket" -> ToolType.BUCKET
+                                    "bone" -> ToolType.RIG_BONES
+                                    else -> ToolType.SELECTION_ARROW
+                                }
+                                onSelectShortcutTool(resolved.actionId, tool)
+                            }
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                            .testTag("flax_key_$key")
+                    )
+                }
+            }
         }
     }
 }

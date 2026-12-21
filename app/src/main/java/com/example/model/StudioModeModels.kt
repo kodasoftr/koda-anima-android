@@ -140,11 +140,18 @@ data class LinkedColourSwatch(
     val argb: Long
 )
 
+enum class TonyPaintMode(val id: Int, val labelPt: String) {
+    PAINT(0, "Paint"),
+    REPAINT(1, "Repaint"),
+    UNPAINT(2, "Unpaint")
+}
+
 data class TonyModeState(
     val viewTab: Int = 0, // 0 = Camera, 1 = Drawing
     val activeArtLayer: TonyArtLayer = TonyArtLayer.LINE_ART,
     val visibleArtLayers: Set<TonyArtLayer> = TonyArtLayer.entries.toSet(),
     val activeToolId: String = "transform",
+    val paintMode: TonyPaintMode = TonyPaintMode.PAINT,
     val linkedPalette: List<LinkedColourSwatch> = listOf(
         LinkedColourSwatch("sw_ink", "Line Black", 0xFF141418L),
         LinkedColourSwatch("sw_skin", "Skin Base", 0xFFF2C6A0L),
@@ -180,8 +187,17 @@ enum class ClipVectorEraserMode(val labelPt: String) {
     WHOLE("Whole Line")
 }
 
+enum class ClipSelectionSubTool(val id: String, val labelPt: String) {
+    LASSO("lasso", "Lasso"),
+    RECT("marquee_rect", "Rect"),
+    ELLIPSE("marquee_ellipse", "Ellipse"),
+    POLYLINE("polyline", "Polyline"),
+    WAND("wand", "Auto Select")
+}
+
 data class ClipModeState(
     val toolCategory: String = "Pen",
+    val selectionSubTool: ClipSelectionSubTool = ClipSelectionSubTool.LASSO,
     val borderMode: ClipBorderMode = ClipBorderMode.NONE,
     val borderThicknessPx: Float = 4f,
     val borderColorArgb: Long = 0xFFFFFFFFL,
@@ -222,10 +238,12 @@ data class ClipNeoState(
     val chromeHidden: Boolean = false,
     val bgMode: ClipNeoBgMode = ClipNeoBgMode.SOLID,
     val bgColorArgb: Long = 0xFFFFFFFFL,
+    val bgImageLabel: String = "",
     val rulerMode: ClipNeoRulerMode = ClipNeoRulerMode.NONE,
     val onionBefore: Int = 1,
     val onionAfter: Int = 1,
     val onionAlpha: Float = 0.35f,
+    val layerBlendLabels: Map<Int, String> = emptyMap(),
     val moreMenuExpanded: Boolean = false
 )
 

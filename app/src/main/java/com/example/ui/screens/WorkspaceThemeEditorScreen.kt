@@ -705,6 +705,20 @@ fun WorkspaceThemeEditorScreen(
                     onToggleOnion = { viewModel.toggleOnionSkin() },
                     onToggleLightTable = { updateHarmony(harmonyState.copy(lightTableEnabled = !harmonyState.lightTableEnabled)) },
                     onDockAction = onDockAction,
+                    hasActiveSelection = uiState.activeSelection.isActive,
+                    onToggleClippingMask = { viewModel.toggleLayerClippingMask(it) },
+                    onSelDeselect = { viewModel.clearSelection() },
+                    onSelInvert = { viewModel.invertSelection() },
+                    onSelExpand = { viewModel.expandOrShrinkActiveSelection(4f) },
+                    onSelShrink = { viewModel.expandOrShrinkActiveSelection(-4f) },
+                    onSelCut = { viewModel.copySelection(); viewModel.deleteSelection() },
+                    onSelCopy = { viewModel.copySelection() },
+                    onSelPasteInPlace = { viewModel.pasteSelectionInPlace() },
+                    onSelFill = { viewModel.fillActiveSelection() },
+                    onSelFlipH = { viewModel.flipSelectionH() },
+                    onSelRotate90 = { viewModel.rotateSelection(90f) },
+                    onSelNewLayer = { viewModel.promoteSelectionToNewLayer() },
+                    onSelDelete = { viewModel.deleteSelection() },
                     modifier = Modifier.weight(1f).fillMaxWidth()
                 )
 
@@ -762,6 +776,9 @@ fun WorkspaceThemeEditorScreen(
                     onOpenExport = { viewModel.openDialog(EditorDialog.EXPORT) },
                     onOpenColorTheme = { showColorThemePicker = true },
                     onOpenLayoutSwitcher = { showThemeSwitcher = true },
+                    onMoveLayerUp = { viewModel.moveLayerUp(it) },
+                    onMoveLayerDown = { viewModel.moveLayerDown(it) },
+                    audioTrackCount = uiState.project.mediaAssets.count { it.type == "audio" },
                     modifier = Modifier.weight(1f).fillMaxWidth()
                 )
 

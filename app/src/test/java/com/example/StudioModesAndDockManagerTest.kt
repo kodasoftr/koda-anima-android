@@ -253,4 +253,90 @@ class StudioModesAndDockManagerTest {
         assertEquals("contour", NativeRustBridge.getActiveToolId("TONY_MODE"))
         assertEquals("oval", NativeRustBridge.getActiveToolId("FLAX_NEO"))
     }
+
+    @Test
+    fun keymapManager_isIsolatedPerProfile_andMatchesOfficialShortcuts() {
+        val tonyCutter = NativeRustBridge.resolveKeymapAction("TONY_MODE", "ALT+T")
+        assertTrue(tonyCutter.ok)
+        assertEquals("cutter", tonyCutter.actionId)
+
+        val tonyForeign = NativeRustBridge.resolveKeymapAction("TONY_MODE", "F6")
+        assertFalse("F6 must not leak into TONY_MODE", tonyForeign.ok)
+
+        val clipDeselect = NativeRustBridge.resolveKeymapAction("CLIP_MODE", "CTRL+D")
+        assertTrue(clipDeselect.ok)
+        assertEquals("deselect", clipDeselect.actionId)
+
+        val clipInvert = NativeRustBridge.resolveKeymapAction("CLIP_MODE", "CTRL+SHIFT+I")
+        assertTrue(clipInvert.ok)
+        assertEquals("invert_selection", clipInvert.actionId)
+
+        val neoPlay = NativeRustBridge.resolveKeymapAction("CLIP_NEX", "SPACE")
+        assertTrue(neoPlay.ok)
+        assertEquals("play_pause", neoPlay.actionId)
+
+        val flaxF5 = NativeRustBridge.resolveKeymapAction("FLAX_NEO", "F5")
+        val flaxF6 = NativeRustBridge.resolveKeymapAction("FLAX_NEO", "F6")
+        val flaxF7 = NativeRustBridge.resolveKeymapAction("FLAX_NEO", "F7")
+        val flaxQ = NativeRustBridge.resolveKeymapAction("FLAX_NEO", "Q")
+        val flaxM = NativeRustBridge.resolveKeymapAction("FLAX_NEO", "M")
+        assertTrue(flaxF5.ok)
+        assertTrue(flaxF6.ok)
+        assertTrue(flaxF7.ok)
+        assertTrue(flaxQ.ok)
+        assertTrue(flaxM.ok)
+        assertFalse("CTRL+SHIFT+I must not leak into CLIP_NEX", NativeRustBridge.resolveKeymapAction("CLIP_NEX", "CTRL+SHIFT+I").ok)
+    }
+
+    @Test
+    fun selectionEngine_shapesExpandShrinkFlipAndNanSafety() {
+        val rect = NativeRustBridge.buildSelectionShapePolygon("RECT", 10f, 20f, 110f, 80f, 12)
+        assertEquals(10, rect.size) // closed 4-vertex rect + closing vertex * (x, y)
+
+        val ellipse = NativeRustBridge.buildSelectionShapePolygon("ELLIPSE", 0f, 0f, 100f, 60f, 16)
+        assertEquals(34, ellipse.size) // closed 16-segment ellipse (17 * 2)
+
+        // Degenerate zero-size and NaN inputs return empty safely
+        assertEquals(0, NativeRustBridge.buildSelectionShapePolygon("RECT", 10f, 10f, 10f, 10f, 8).size)
+        assertEquals(0, NativeRustBridge.buildSelectionShapePolygon("ELLIPSE", Float.NaN, 0f, 50f, 50f, 12).size)
+
+        // Expand increases span, shrink decreases span without collapsing below 1px radius
+        val spanX = { pts: FloatArray ->
+            val xs = (pts.indices step 2).map { pts[it] }
+            (xs.maxOrNull() ?: 0f) - (xs.minOrNull() ?: 0f)
+        }
+        val origSpan = spanX(rect)
+        val expanded = NativeRustBridge.expandShrinkSelectionPolygon(rect, 6f)
+        assertTrue("expanded span must exceed original", spanX(expanded) > origSpan + 5f)
+        val shrunk = NativeRustBridge.expandShrinkSelectionPolygon(rect, -8f)
+        assertTrue("shrunk span must be smaller than original", spanX(shrunk) < origSpan - 5f)
+        val ultraShrunk = NativeRustBridge.expandShrinkSelectionPolygon(rect, -500f)
+        assertTrue("ultra-shrunk polygon must keep non-zero radius", spanX(ultraShrunk) >= 1.5f)
+
+        // Flip H & V preserve symmetry around centroid (60, 50)
+        val flippedH = NativeRustBridge.flipSelectionPolygon(rect, flipX = true, pivotX = 60f, pivotY = 50f)
+        assertEquals(rect[0], flippedH[2], 0.01f)
+        assertEquals(rect[2], flippedH[0], 0.01f)
+        val flippedV = NativeRustBridge.flipSelectionPolygon(rect, flipX = false, pivotX = 60f, pivotY = 50f)
+        assertEquals(rect[1], flippedV[5], 0.01f)
+        assertEquals(rect[5], flippedV[1], 0.01f)
+    }
+
+    @Test
+    fun modeEngineHelpers_tonyPaintModesAndClipAreaScaling() {
+        // Tony Paint (0) applies always; Repaint (1) and Unpaint (2) require existing fill alpha > 12
+        assertTrue(NativeRustBridge.tonyPaintModeApplies(0, 0))
+        assertTrue(NativeRustBridge.tonyPaintModeApplies(0, 255))
+        assertFalse(NativeRustBridge.tonyPaintModeApplies(1, 0))
+        assertFalse(NativeRustBridge.tonyPaintModeApplies(1, 12))
+        assertTrue(NativeRustBridge.tonyPaintModeApplies(1, 13))
+        assertFalse(NativeRustBridge.tonyPaintModeApplies(2, 5))
+        assertTrue(NativeRustBridge.tonyPaintModeApplies(2, 200))
+
+        // Clip Area Scaling clamped to [-8, 12]
+        assertEquals(-8, NativeRustBridge.clipEffectiveFillExpandPx(-25))
+        assertEquals(0, NativeRustBridge.clipEffectiveFillExpandPx(0))
+        assertEquals(4, NativeRustBridge.clipEffectiveFillExpandPx(4))
+        assertEquals(12, NativeRustBridge.clipEffectiveFillExpandPx(99))
+    }
 }

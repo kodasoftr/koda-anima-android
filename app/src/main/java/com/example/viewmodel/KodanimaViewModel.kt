@@ -4790,6 +4790,138 @@ class KodanimaViewModel : ViewModel() {
         }
     }
 
+    fun expandOrShrinkActiveSelection(deltaPx: Float) {
+        val state = _uiState.value
+        val sel = state.activeSelection
+        if (!sel.isActive || sel.points.size < 3) return
+        val flat = FloatArray(sel.points.size * 2)
+        sel.points.forEachIndexed { i, p ->
+            flat[i * 2] = p.x
+            flat[i * 2 + 1] = p.y
+        }
+        val outFlat = com.example.engine.NativeRustBridge.expandShrinkSelectionPolygon(flat, deltaPx)
+        val newPts = ArrayList<StrokePoint>(outFlat.size / 2)
+        var i = 0
+        while (i + 1 < outFlat.size) {
+            newPts.add(StrokePoint(outFlat[i], outFlat[i + 1]))
+            i += 2
+        }
+        if (newPts.size < 3) return
+        val minX = newPts.minOf { it.x }
+        val minY = newPts.minOf { it.y }
+        val maxX = newPts.maxOf { it.x }
+        val maxY = newPts.maxOf { it.y }
+        _uiState.update {
+            it.copy(
+                activeSelection = sel.copy(
+                    points = newPts,
+                    minX = minX,
+                    minY = minY,
+                    maxX = maxX,
+                    maxY = maxY
+                ),
+                statusMessage = if (deltaPx >= 0f) "Seleção expandida (+${deltaPx.toInt()}px)" else "Seleção reduzida (${deltaPx.toInt()}px)"
+            )
+        }
+    }
+
+    fun pasteSelectionInPlace() {
+        if (clipboardStrokes.isEmpty()) return
+        val stateBefore = _uiState.value
+        val frameIdx = resolveActiveTargetFrameIndex(stateBefore)
+        val currFrameBefore = stateBefore.project.frames.getOrNull(frameIdx) ?: return
+        val useLocal = isUsingLocalLayer(stateBefore, currFrameBefore)
+        val targetListBefore = if (useLocal) currFrameBefore.localLayers else currFrameBefore.layers
+        if (targetListBefore.isEmpty()) return
+        val myId = stateBefore.userAccount.id
+        val pasted = clipboardStrokes.map { stroke ->
+            SelectionGeometryHelper.withRecomputedBounds(
+                stroke.copy(id = UUID.randomUUID().toString(), authorId = myId)
+            )
+        }
+        var appliedLayerIdx = 0
+        _uiState.update { state ->
+            val currFrame = state.project.frames.getOrNull(frameIdx) ?: return@update state
+            val updatedFrame = if (useLocal && currFrame.localLayers.isNotEmpty()) {
+                val validIdx = state.activeLocalLayerIndex.coerceIn(0, currFrame.localLayers.lastIndex)
+                appliedLayerIdx = validIdx
+                val updatedLayers = currFrame.localLayers.toMutableList()
+                updatedLayers[validIdx] = updatedLayers[validIdx].copy(strokes = updatedLayers[validIdx].strokes + pasted)
+                currFrame.copy(localLayers = updatedLayers)
+            } else if (currFrame.layers.isNotEmpty()) {
+                val validIdx = state.activeLayerIndex.coerceIn(0, currFrame.layers.lastIndex)
+                appliedLayerIdx = validIdx
+                val updatedLayers = currFrame.layers.toMutableList()
+                updatedLayers[validIdx] = updatedLayers[validIdx].copy(strokes = updatedLayers[validIdx].strokes + pasted)
+                currFrame.copy(layers = updatedLayers)
+            } else return@update state
+            val updatedFrames = state.project.frames.toMutableList()
+            updatedFrames[frameIdx] = updatedFrame
+            val minX = pasted.flatMap { it.points }.minOfOrNull { it.x } ?: 0f
+            val minY = pasted.flatMap { it.points }.minOfOrNull { it.y } ?: 0f
+            val maxX = pasted.flatMap { it.points }.maxOfOrNull { it.x } ?: 100f
+            val maxY = pasted.flatMap { it.points }.maxOfOrNull { it.y } ?: 100f
+            val box = listOf(
+                StrokePoint(minX, minY), StrokePoint(maxX, minY),
+                StrokePoint(maxX, maxY), StrokePoint(minX, maxY), StrokePoint(minX, minY)
+            )
+            val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
+            multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
+            state.copy(
+                project = updatedProj,
+                activeSelection = SelectionRegion(
+                    isActive = true, points = box,
+                    minX = minX, minY = minY, maxX = maxX, maxY = maxY,
+                    capturedStrokes = pasted, hiddenSourceStrokeIds = emptySet(),
+                    outsideReplacementStrokes = emptyList()
+                ),
+                statusMessage = "Colado no lugar (${pasted.size} traço(s))"
+            )
+        }
+        pasted.forEach { s ->
+            pushUndoOp(CanvasOp.AddStroke(myId, currFrameBefore.id, appliedLayerIdx, s, isLocalLayer = useLocal))
+        }
+        updateUndoRedoAvailability()
+    }
+
+    fun promoteSelectionToNewLayer() {
+        val stateBefore = _uiState.value
+        val sel = ensureSelectionCaptured(stateBefore)
+        if (!sel.isActive || sel.capturedStrokes.isEmpty()) return
+        pushCurrentFrameToUndo()
+        val frameIdx = resolveActiveTargetFrameIndex(stateBefore)
+        val myId = stateBefore.userAccount.id
+        val promoted = sel.capturedStrokes.map { s ->
+            SelectionGeometryHelper.withRecomputedBounds(
+                s.copy(id = UUID.randomUUID().toString(), authorId = myId)
+            )
+        }
+        _uiState.update { state ->
+            val currFrame = state.project.frames.getOrNull(frameIdx) ?: return@update state
+            val newLayerName = "Seleção ${currFrame.layers.size + 1}"
+            val newLayer = Layer(name = newLayerName, strokes = promoted)
+            val updatedLayers = currFrame.layers.toMutableList()
+            val insertAt = (state.activeLayerIndex + 1).coerceIn(0, updatedLayers.size)
+            updatedLayers.add(insertAt, newLayer)
+            val updatedFrames = state.project.frames.toMutableList()
+            updatedFrames[frameIdx] = currFrame.copy(layers = updatedLayers)
+            val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
+            state.copy(
+                project = updatedProj,
+                activeLayerIndex = insertAt,
+                activeSelection = SelectionRegion(isActive = false),
+                statusMessage = "Camada criada da seleção: $newLayerName"
+            )
+        }
+        updateUndoRedoAvailability()
+    }
+
+    fun fillActiveSelection() {
+        val sel = _uiState.value.activeSelection
+        if (!sel.isActive) return
+        performBucketFill(sel.centerX + sel.offsetX, sel.centerY + sel.offsetY)
+    }
+
     fun nextFrame() {
         val nextIdx = (_uiState.value.currentFrameIndex + 1) % _uiState.value.project.frames.size
         goToFrame(nextIdx)

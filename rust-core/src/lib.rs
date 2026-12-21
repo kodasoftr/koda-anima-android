@@ -30,7 +30,9 @@ pub mod studio3d_paint;
 pub mod texture_decoder;
 pub mod timeline_symbol;
 pub mod dock_manager;
+pub mod keymap_manager;
 pub mod mode_engines;
+pub mod selection_engine;
 pub mod workspace_studio;
 
 use jni::objects::{JByteArray, JByteBuffer, JClass, JFloatArray, JIntArray, JObject, JString};
@@ -1998,5 +2000,151 @@ pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeGetToolCat
     })
 }
 
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeResolveKeymapActionJson<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    profile_id: JString<'local>,
+    key_combo: JString<'local>,
+) -> JString<'local> {
+    jni_catch(JString::default(), || {
+        let profile: String = env.get_string(&profile_id).map(|s| s.into()).unwrap_or_default();
+        let combo: String = env.get_string(&key_combo).map(|s| s.into()).unwrap_or_default();
+        let json = keymap_manager::resolve_keymap_action_json(&profile, &combo);
+        env.new_string(json).unwrap_or_default()
+    })
+}
 
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeGetKeymapCatalogJson<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    profile_id: JString<'local>,
+) -> JString<'local> {
+    jni_catch(JString::default(), || {
+        let profile: String = env.get_string(&profile_id).map(|s| s.into()).unwrap_or_default();
+        let json = keymap_manager::keymap_catalog_json(&profile);
+        env.new_string(json).unwrap_or_default()
+    })
+}
 
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeBuildSelectionShapePolygon<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    shape_id: JString<'local>,
+    x0: jfloat,
+    y0: jfloat,
+    x1: jfloat,
+    y1: jfloat,
+    segments: jint,
+) -> JFloatArray<'local> {
+    jni_catch(JFloatArray::default(), || {
+        let shape_str: String = env.get_string(&shape_id).map(|s| s.into()).unwrap_or_default();
+        let shape = selection_engine::SelectionShape::from_id(&shape_str);
+        let pts = selection_engine::build_shape_polygon(shape, x0, y0, x1, y1, segments.max(4) as usize);
+        let Ok(out) = env.new_float_array(pts.len() as i32) else {
+            return JFloatArray::default();
+        };
+        if !pts.is_empty() && env.set_float_array_region(&out, 0, &pts).is_err() {
+            return JFloatArray::default();
+        }
+        out
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeExpandShrinkSelectionPolygon<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    points_xy: JFloatArray<'local>,
+    delta_px: jfloat,
+) -> JFloatArray<'local> {
+    jni_catch(JFloatArray::default(), || {
+        let len = env.get_array_length(&points_xy).unwrap_or(0).max(0) as usize;
+        if len < 6 {
+            return points_xy;
+        }
+        let mut buf = vec![0.0f32; len];
+        if env.get_float_array_region(&points_xy, 0, &mut buf).is_err() {
+            return JFloatArray::default();
+        }
+        let res = selection_engine::expand_shrink_polygon(&buf, delta_px);
+        let Ok(out) = env.new_float_array(res.len() as i32) else {
+            return JFloatArray::default();
+        };
+        if env.set_float_array_region(&out, 0, &res).is_err() {
+            return JFloatArray::default();
+        }
+        out
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeFlipSelectionPolygon<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    points_xy: JFloatArray<'local>,
+    flip_x: jboolean,
+    pivot_x: jfloat,
+    pivot_y: jfloat,
+) -> JFloatArray<'local> {
+    jni_catch(JFloatArray::default(), || {
+        let len = env.get_array_length(&points_xy).unwrap_or(0).max(0) as usize;
+        if len < 2 {
+            return points_xy;
+        }
+        let mut buf = vec![0.0f32; len];
+        if env.get_float_array_region(&points_xy, 0, &mut buf).is_err() {
+            return JFloatArray::default();
+        }
+        let res = selection_engine::flip_polygon(&buf, flip_x != JNI_FALSE, pivot_x, pivot_y);
+        let Ok(out) = env.new_float_array(res.len() as i32) else {
+            return JFloatArray::default();
+        };
+        if env.set_float_array_region(&out, 0, &res).is_err() {
+            return JFloatArray::default();
+        }
+        out
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeApplySelectionActionJson<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    state_json: JString<'local>,
+    action: JString<'local>,
+    arg_a: jfloat,
+    arg_b: jfloat,
+    arg_c: jfloat,
+    arg_d: jfloat,
+) -> JString<'local> {
+    jni_catch(JString::default(), || {
+        let s: String = env.get_string(&state_json).map(|x| x.into()).unwrap_or_default();
+        let a: String = env.get_string(&action).map(|x| x.into()).unwrap_or_default();
+        let json = selection_engine::apply_selection_action_json(&s, &a, arg_a, arg_b, arg_c, arg_d);
+        env.new_string(json).unwrap_or_default()
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeTonyPaintModeApplies(
+    _env: JNIEnv,
+    _cls: JClass,
+    paint_mode_id: jint,
+    dst_alpha: jint,
+) -> jboolean {
+    jni_catch(JNI_FALSE, || {
+        if mode_engines::tony_paint_mode_applies(paint_mode_id, dst_alpha) { JNI_TRUE } else { JNI_FALSE }
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeClipEffectiveFillExpandPx(
+    _env: JNIEnv,
+    _cls: JClass,
+    area_scaling_px: jint,
+) -> jint {
+    jni_catch(0, || mode_engines::clip_effective_fill_expand_px(area_scaling_px))
+}

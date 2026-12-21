@@ -196,6 +196,9 @@ enum class HarmonyNodeType(val id: String, val shortLabel: String, val colorArgb
     COLOUR_CARD("colour_card", "CARD", 0xFFE86C8D),
     EFFECT_GLOW("effect_glow", "GLOW", 0xFFFFD166),
     EFFECT_BLUR("effect_blur", "BLUR", 0xFF7FD1B9),
+    EFFECT_SHADOW("effect_shadow", "SHDW", 0xFF6B7280),
+    COLOUR_SCALE("colour_scale", "CSCL", 0xFFD97706),
+    TRANSPARENCY("transparency", "TRNP", 0xFF93C5FD),
     DISPLAY("display", "DISP", 0xFF5AD469),
     WRITE("write", "WRITE", 0xFFFF6B6B);
 

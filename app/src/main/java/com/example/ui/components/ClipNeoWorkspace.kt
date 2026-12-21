@@ -134,6 +134,9 @@ fun ClipNeoWorkspace(
     onOpenExport: () -> Unit,
     onOpenColorTheme: () -> Unit,
     onOpenLayoutSwitcher: () -> Unit,
+    onMoveLayerUp: (Int) -> Unit = {},
+    onMoveLayerDown: (Int) -> Unit = {},
+    audioTrackCount: Int = 0,
     modifier: Modifier = Modifier
 ) {
     var topOverflowOpen by remember { mutableStateOf(false) }
@@ -398,6 +401,30 @@ fun ClipNeoWorkspace(
                                                 )
                                             }
                                             if (sel) {
+                                                val blends = listOf("Normal", "Multiply", "Screen", "Overlay")
+                                                val curBlend = neoState.layerBlendLabels[idx] ?: "Normal"
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Box(
+                                                        Modifier
+                                                            .clip(RoundedCornerShape(4.dp))
+                                                            .background(Color(tokens.panel))
+                                                            .border(0.4.dp, Color(tokens.border), RoundedCornerShape(4.dp))
+                                                            .clickable {
+                                                                val next = blends[(blends.indexOf(curBlend) + 1) % blends.size]
+                                                                onUpdateNeo(neoState.copy(layerBlendLabels = neoState.layerBlendLabels + (idx to next)))
+                                                            }
+                                                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                                                    ) { Text(curBlend, color = Color(tokens.accent), fontSize = 8.sp, fontWeight = FontWeight.Bold) }
+                                                    Spacer(Modifier.weight(1f))
+                                                    Text("↑", color = Color(tokens.text), fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.clip(RoundedCornerShape(4.dp)).clickable { onMoveLayerUp(idx) }.padding(horizontal = 5.dp, vertical = 1.dp))
+                                                    Text("↓", color = Color(tokens.text), fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.clip(RoundedCornerShape(4.dp)).clickable { onMoveLayerDown(idx) }.padding(horizontal = 5.dp, vertical = 1.dp))
+                                                }
                                                 Slider(
                                                     value = layer.opacity.coerceIn(0.05f, 1f),
                                                     onValueChange = { onChangeLayerOpacity(idx, it) },
@@ -408,7 +435,34 @@ fun ClipNeoWorkspace(
                                             }
                                         }
                                     }
-                                    Text("Fundo: ${neoState.bgMode.labelPt}", color = Color(tokens.textDim), fontSize = 9.sp)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        ClipNeoBgMode.entries.forEach { bgm ->
+                                            val sel = neoState.bgMode == bgm
+                                            Box(
+                                                Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(5.dp))
+                                                    .background(if (sel) Color(tokens.accent) else Color(tokens.panelAlt))
+                                                    .clickable { onUpdateNeo(neoState.copy(bgMode = bgm)) }
+                                                    .padding(vertical = 3.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    when (bgm) {
+                                                        ClipNeoBgMode.SOLID -> "Cor"
+                                                        ClipNeoBgMode.PAPER -> "Papel"
+                                                        ClipNeoBgMode.IMAGE -> "Img"
+                                                    },
+                                                    color = if (sel) tokens.accentFgColor else Color(tokens.textDim),
+                                                    fontSize = 8.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -501,6 +555,32 @@ fun ClipNeoWorkspace(
                     NeoBottomAction(Icons.Default.Layers, "${layers.size}", true, tokens) {
                         onUpdateNeo(neoState.copy(drawerExpanded = !neoState.drawerExpanded))
                     }
+                }
+                // Synchronized compact Audio Track strip right below Frames Viewer
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(22.dp)
+                        .zIndex(3f)
+                        .background(Color(tokens.panel))
+                        .border(0.4.dp, Color(tokens.border))
+                        .clickable(onClick = onOpenAudio)
+                        .padding(horizontal = 8.dp)
+                        .testTag("clip_neo_audio_strip"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Default.VolumeUp, contentDescription = "Faixas de Áudio", tint = Color(tokens.accent), modifier = Modifier.size(12.dp))
+                    Text(
+                        if (audioTrackCount > 0) "Áudio sincronizado • $audioTrackCount faixa(s)" else "Toque para adicionar faixa de áudio",
+                        color = if (audioTrackCount > 0) Color(tokens.text) else Color(tokens.textDim),
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text("+ Faixa", color = Color(tokens.accent), fontSize = 7.8.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }

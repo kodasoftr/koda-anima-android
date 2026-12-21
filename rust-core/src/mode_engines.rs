@@ -460,3 +460,73 @@ pub fn tool_catalog_json(profile_id: &str) -> String {
     serde_json::to_string(tool_catalog(profile_id)).unwrap_or_else(|_| "[]".to_string())
 }
 
+// ----------------------------------------------------------------------------
+// 6. MODE-SPECIFIC MECHANICS (Paint/Repaint/Unpaint, Area Scaling, Flax Frames)
+// ----------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TonyPaintMode {
+    Paint,
+    Repaint,
+    Unpaint,
+}
+
+impl TonyPaintMode {
+    pub fn from_id(id: i32) -> Self {
+        match id {
+            1 => Self::Repaint,
+            2 => Self::Unpaint,
+            _ => Self::Paint,
+        }
+    }
+}
+
+/// Evaluates whether a Tony Mode Paint tool operation modifies a pixel with `dst_alpha` (`0..=255`).
+/// - `Paint` (`0`): fills any zone
+/// - `Repaint` (`1`): only repaints already-filled zones (`dst_alpha > 12`)
+/// - `Unpaint` (`2`): only clears already-filled zones (`dst_alpha > 12`)
+pub fn tony_paint_mode_applies(paint_mode_id: i32, dst_alpha: i32) -> bool {
+    let a = dst_alpha.clamp(0, 255);
+    match TonyPaintMode::from_id(paint_mode_id) {
+        TonyPaintMode::Paint => true,
+        TonyPaintMode::Repaint => a > 12,
+        TonyPaintMode::Unpaint => a > 12,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TonyNodeEffectKind {
+    Composite,
+    Blur,
+    Glow,
+    Shadow,
+    ColourScale,
+    Transparency,
+    Cutter,
+}
+
+/// Clamps Clip Mode `Area Scaling` (`-8..+12` px) safely for flood-fill boundary expansion.
+pub fn clip_effective_fill_expand_px(area_scaling_px: i32) -> i32 {
+    area_scaling_px.clamp(-8, 12)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FlaxFrameKind {
+    Empty,
+    Keyframe,
+    BlankKeyframe,
+    Span,
+}
+
+pub fn flax_classify_frame(has_frame: bool, is_start_key: bool, has_art: bool) -> FlaxFrameKind {
+    if !has_frame {
+        FlaxFrameKind::Empty
+    } else if !is_start_key {
+        FlaxFrameKind::Span
+    } else if has_art {
+        FlaxFrameKind::Keyframe
+    } else {
+        FlaxFrameKind::BlankKeyframe
+    }
+}
+

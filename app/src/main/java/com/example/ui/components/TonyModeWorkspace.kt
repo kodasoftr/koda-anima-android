@@ -62,6 +62,7 @@ import com.example.model.RustThemeTokens
 import com.example.model.ToolType
 import com.example.model.TonyArtLayer
 import com.example.model.TonyModeState
+import com.example.model.TonyPaintMode
 
 /**
  * Dedicated **Tony Mode** workspace (reference: node/cut-out vector studio).
@@ -319,21 +320,38 @@ fun TonyModeWorkspace(
                         TonyArtLayer.entries.forEach { al ->
                             val isAct = tonyState.activeArtLayer == al
                             val isVis = al in tonyState.visibleArtLayers
-                            Box(
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .clip(RoundedCornerShape(3.dp))
-                                    .background(if (isAct) Color(tokens.accent) else if (isVis) Color(tokens.panelAlt) else Color.Transparent)
-                                    .border(0.6.dp, if (isAct) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(3.dp))
-                                    .clickable { onUpdateTony(tonyState.copy(activeArtLayer = al)) }
-                                    .testTag("tony_art_layer_${al.code}"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    al.code,
-                                    color = if (isAct) tokens.accentFgColor else Color(tokens.text),
-                                    fontSize = 8.sp,
-                                    fontWeight = FontWeight.Bold
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(if (isAct) Color(tokens.accent) else if (isVis) Color(tokens.panelAlt) else Color.Transparent)
+                                        .border(0.6.dp, if (isAct) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(3.dp))
+                                        .clickable { onUpdateTony(tonyState.copy(activeArtLayer = al, visibleArtLayers = tonyState.visibleArtLayers + al)) }
+                                        .testTag("tony_art_layer_${al.code}"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        al.code,
+                                        color = if (isAct) tokens.accentFgColor else if (isVis) Color(tokens.text) else Color(tokens.textDim),
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isVis) Color(tokens.accent) else Color(tokens.border))
+                                        .clickable {
+                                            val next = if (isVis && tonyState.visibleArtLayers.size > 1) {
+                                                tonyState.visibleArtLayers - al
+                                            } else {
+                                                tonyState.visibleArtLayers + al
+                                            }
+                                            onUpdateTony(tonyState.copy(visibleArtLayers = next))
+                                        }
+                                        .testTag("tony_art_vis_${al.code}")
                                 )
                             }
                         }
@@ -454,26 +472,61 @@ fun TonyModeWorkspace(
                                     modifier = Modifier.height(16.dp),
                                     colors = SliderDefaults.colors(thumbColor = Color(tokens.accent), activeTrackColor = Color(tokens.accent))
                                 )
-                                Text("Art Layer: ${tonyState.activeArtLayer.labelPt}", color = Color(tokens.textDim), fontSize = 7.8.sp)
-                                Text("Efeitos: Cutter • Blur • Glow • Shadow • Colour-Scale • Transparency", color = Color(tokens.textDim), fontSize = 7.2.sp, lineHeight = 9.5.sp)
-                                Box(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(3.dp))
-                                        .background(Color(tokens.panelAlt))
-                                        .border(0.6.dp, Color(tokens.accent), RoundedCornerShape(3.dp))
-                                        .clickable {
-                                            val node = com.example.model.HarmonyNode(
-                                                label = "Cutter",
-                                                type = HarmonyNodeType.CUTTER,
-                                                x = 0.5f,
-                                                y = 0.5f
-                                            )
-                                            onUpdateHarmony(harmonyState.copy(nodes = harmonyState.nodes + node))
+                                Text("Paint Mode", color = Color(tokens.textDim), fontSize = 7.4.sp, fontWeight = FontWeight.Bold)
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    TonyPaintMode.entries.forEach { pm ->
+                                        val sel = tonyState.paintMode == pm
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(3.dp))
+                                                .background(if (sel) Color(tokens.accent) else Color(tokens.panelAlt))
+                                                .border(0.5.dp, if (sel) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(3.dp))
+                                                .clickable { onUpdateTony(tonyState.copy(paintMode = pm)) }
+                                                .padding(vertical = 3.dp)
+                                                .testTag("tony_paint_mode_${pm.name.lowercase()}"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(pm.labelPt, color = if (sel) tokens.accentFgColor else Color(tokens.text), fontSize = 6.8.sp, fontWeight = FontWeight.Bold)
                                         }
-                                        .padding(vertical = 4.dp),
-                                    contentAlignment = Alignment.Center
-                                ) { Text("+ Cutter Node", color = Color(tokens.accent), fontSize = 7.8.sp, fontWeight = FontWeight.Bold) }
+                                    }
+                                }
+                                Text("Art Layer: ${tonyState.activeArtLayer.labelPt}", color = Color(tokens.textDim), fontSize = 7.6.sp)
+                                Text("Adicionar Nó de Efeito:", color = Color(tokens.textDim), fontSize = 7.2.sp, fontWeight = FontWeight.Bold)
+                                val effectPresets = listOf(
+                                    "Cutter" to HarmonyNodeType.CUTTER,
+                                    "Composite" to HarmonyNodeType.COMPOSITE,
+                                    "Blur" to HarmonyNodeType.EFFECT_BLUR,
+                                    "Glow" to HarmonyNodeType.EFFECT_GLOW,
+                                    "Shadow" to HarmonyNodeType.EFFECT_SHADOW,
+                                    "Colour-Scale" to HarmonyNodeType.COLOUR_SCALE,
+                                    "Transp." to HarmonyNodeType.TRANSPARENCY
+                                )
+                                effectPresets.chunked(2).forEach { pair ->
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        pair.forEach { (label, nodeType) ->
+                                            Box(
+                                                Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(3.dp))
+                                                    .background(Color(tokens.panelAlt))
+                                                    .border(0.5.dp, Color(tokens.accent).copy(0.7f), RoundedCornerShape(3.dp))
+                                                    .clickable {
+                                                        val node = com.example.model.HarmonyNode(
+                                                            label = label,
+                                                            type = nodeType,
+                                                            x = 0.5f,
+                                                            y = 0.5f
+                                                        )
+                                                        onUpdateHarmony(harmonyState.copy(nodes = harmonyState.nodes + node))
+                                                    }
+                                                    .padding(vertical = 3.dp)
+                                                    .testTag("tony_add_node_${label.lowercase()}"),
+                                                contentAlignment = Alignment.Center
+                                            ) { Text("+ $label", color = Color(tokens.accent), fontSize = 6.8.sp, fontWeight = FontWeight.Bold, maxLines = 1) }
+                                        }
+                                    }
+                                }
                             }
                             2 -> HarmonyPegsAndDeformersPanel(harmonyState, Color(tokens.panel), Color(tokens.accent), Color(tokens.text), onUpdateHarmony)
                             else -> HarmonySubstitutionsAndMasterPanel(harmonyState, Color(tokens.panel), Color(tokens.accent), Color(tokens.text), onUpdateHarmony)
