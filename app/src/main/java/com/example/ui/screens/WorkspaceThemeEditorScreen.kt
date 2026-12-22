@@ -81,8 +81,11 @@ import com.example.ui.components.DesktopCommandBar
 import com.example.ui.components.DesktopDocumentTitleBar
 import com.example.ui.components.DesktopStudioParams
 import com.example.ui.components.DesktopWindowsMenuBar
+import com.example.ui.components.ActiveDockDrag
 import com.example.ui.components.DockCollapsedStrip
+import com.example.ui.components.DockSnapPreviewOverlay
 import com.example.ui.components.ExportDialog
+import com.example.ui.components.ExtraToolsFloatingMenu
 import com.example.ui.components.FlaxNeoWorkspace
 import com.example.ui.components.HarmonyAuthenticTimeline
 import com.example.ui.components.HarmonyNodeViewPanel
@@ -94,9 +97,10 @@ import com.example.ui.components.ProAnimationStudioSheet
 import com.example.ui.components.ProCanvasLiveOverlay
 import com.example.ui.components.ProQuickSearchAndGuideDialog
 import com.example.ui.components.ProjectSettingsDialog
-import com.example.ui.components.QuickColorThemePickerDialog
 import com.example.ui.components.StudioFloatingDockWindow
 import com.example.ui.components.SymbolLibrarySheet
+import com.example.ui.components.ThreeWheelCustomTheme
+import com.example.ui.components.ThreeWheelThemePickerDialog
 import com.example.ui.components.TonyModeWorkspace
 import com.example.ui.components.WorkspaceThemeSwitcherDialog
 import com.example.ui.components.buildDesktopMenusForTheme
@@ -129,16 +133,27 @@ fun WorkspaceThemeEditorScreen(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current.density.coerceAtLeast(1f)
 
-    // Resolve all 16 semantic color tokens via Rust (`mode_engines::resolve_theme_tokens`)
+    // Resolve all 16 semantic color tokens via Rust (`mode_engines::resolve_theme_tokens` or 3-wheel custom theme)
     val baseTheme = uiState.preferences.theme
-    val tokens = remember(baseTheme) {
-        NativeRustBridge.resolveThemeTokens(
-            bg = baseTheme.bg,
-            panel = baseTheme.panel,
-            accent = baseTheme.accent,
-            text = baseTheme.text,
-            isLight = baseTheme.isLight
-        )
+    var customThreeWheelTheme by remember {
+        mutableStateOf(WorkspaceDockController.loadCustomTheme(context, baseTheme))
+    }
+    val tokens = remember(baseTheme, customThreeWheelTheme) {
+        if (customThreeWheelTheme.enabled) {
+            NativeRustBridge.resolveThreeWheelThemeTokens(
+                bgArgb = customThreeWheelTheme.bgArgb,
+                panelArgb = customThreeWheelTheme.panelArgb,
+                accentArgb = customThreeWheelTheme.accentArgb
+            )
+        } else {
+            NativeRustBridge.resolveThemeTokens(
+                bg = baseTheme.bg,
+                panel = baseTheme.panel,
+                accent = baseTheme.accent,
+                text = baseTheme.text,
+                isLight = baseTheme.isLight
+            )
+        }
     }
     val palette = remember(tokens) { tokens.toWorkspacePalette() }
 
@@ -155,6 +170,7 @@ fun WorkspaceThemeEditorScreen(
 
     var showThemeSwitcher by remember { mutableStateOf(false) }
     var showColorThemePicker by remember { mutableStateOf(false) }
+    var showThreeWheelsMenu by remember { mutableStateOf(false) }
     var showProStudioSheet by remember { mutableStateOf(false) }
     var proStudioInitialTab by remember { mutableStateOf(ProStudioTab.AUDIO_LIPSYNC) }
     var showProQuickSearch by remember { mutableStateOf(false) }
@@ -467,6 +483,23 @@ fun WorkspaceThemeEditorScreen(
             )
         }
 
+        // Unified magnetic snap-zone drag state shared by all 4 studio modes
+        var activeDockDrag by remember { mutableStateOf<ActiveDockDrag?>(null) }
+        val onHeaderDragStart: (String, String, Float, Float) -> Unit = { panelId, title, rx, ry ->
+            val preview = NativeRustBridge.computeDockSnapZone(workspaceTheme.id, panelId, rx, ry, vpW, vpH)
+            activeDockDrag = ActiveDockDrag(panelId, title, rx, ry, preview)
+        }
+        val onHeaderDragMove: (String, Float, Float) -> Unit = { panelId, rx, ry ->
+            val curTitle = activeDockDrag?.title ?: dockLayout.panel(panelId)?.title ?: panelId
+            val preview = NativeRustBridge.computeDockSnapZone(workspaceTheme.id, panelId, rx, ry, vpW, vpH)
+            activeDockDrag = ActiveDockDrag(panelId, curTitle, rx, ry, preview)
+        }
+        val onHeaderDragEnd: (String, Float, Float) -> Unit = { panelId, rx, ry ->
+            onDockAction("SNAP_DROP", panelId, DockRegion.FLOATING, rx, ry)
+            activeDockDrag = null
+        }
+        val onHeaderDragCancel: () -> Unit = { activeDockDrag = null }
+
         val desktopMenus = remember(
             workspaceTheme, studioParams, uiState.onionSkinEnabled, harmonyState.lightTableEnabled,
             uiState.mirrorCanvasHorizontal, uiState.gridRulerSettings.isEnabled, harmonyState.flaxTimelineOnTop,
@@ -568,7 +601,8 @@ fun WorkspaceThemeEditorScreen(
                         palette = palette,
                         onBack = { viewModel.navigateTo(AppScreen.HOME) },
                         onSwitchLayout = { showThemeSwitcher = true },
-                        onSwitchColorTheme = { showColorThemePicker = true }
+                        onSwitchColorTheme = { showColorThemePicker = true },
+                        onOpenThreeWheels = { showThreeWheelsMenu = true }
                     )
                     DesktopWindowsMenuBar(menus = desktopMenus, palette = palette)
                     // Command Bar belongs exclusively to Clip Mode
@@ -645,6 +679,10 @@ fun WorkspaceThemeEditorScreen(
                     onSetHold = { fi, h -> viewModel.setFrameHoldDuration(fi, h) },
                     onChangeFps = { viewModel.setFps(it) },
                     onDockAction = onDockAction,
+                    onHeaderDragStart = onHeaderDragStart,
+                    onHeaderDragMove = onHeaderDragMove,
+                    onHeaderDragEnd = onHeaderDragEnd,
+                    onHeaderDragCancel = onHeaderDragCancel,
                     modifier = Modifier.weight(1f).fillMaxWidth()
                 )
 
@@ -719,6 +757,10 @@ fun WorkspaceThemeEditorScreen(
                     onSelRotate90 = { viewModel.rotateSelection(90f) },
                     onSelNewLayer = { viewModel.promoteSelectionToNewLayer() },
                     onSelDelete = { viewModel.deleteSelection() },
+                    onHeaderDragStart = onHeaderDragStart,
+                    onHeaderDragMove = onHeaderDragMove,
+                    onHeaderDragEnd = onHeaderDragEnd,
+                    onHeaderDragCancel = onHeaderDragCancel,
                     modifier = Modifier.weight(1f).fillMaxWidth()
                 )
 
@@ -779,6 +821,12 @@ fun WorkspaceThemeEditorScreen(
                     onMoveLayerUp = { viewModel.moveLayerUp(it) },
                     onMoveLayerDown = { viewModel.moveLayerDown(it) },
                     audioTrackCount = uiState.project.mediaAssets.count { it.type == "audio" },
+                    onOpenThreeWheels = { showThreeWheelsMenu = true },
+                    onDockAction = onDockAction,
+                    onHeaderDragStart = onHeaderDragStart,
+                    onHeaderDragMove = onHeaderDragMove,
+                    onHeaderDragEnd = onHeaderDragEnd,
+                    onHeaderDragCancel = onHeaderDragCancel,
                     modifier = Modifier.weight(1f).fillMaxWidth()
                 )
 
@@ -818,16 +866,26 @@ fun WorkspaceThemeEditorScreen(
                     onSetZoom = setZoomAbsolute,
                     onOpenSymbolLibrary = { viewModel.setSymbolLibraryOpen(true) },
                     onDockAction = onDockAction,
+                    onHeaderDragStart = onHeaderDragStart,
+                    onHeaderDragMove = onHeaderDragMove,
+                    onHeaderDragEnd = onHeaderDragEnd,
+                    onHeaderDragCancel = onHeaderDragCancel,
                     modifier = Modifier.weight(1f).fillMaxWidth()
                 )
 
                 WorkspaceUiTheme.KODANIMA_MOD -> Unit
             }
 
-            // Collapsed panel restore strip (desktop modes only — keeps Clip Neo ultra clean)
-            if (workspaceTheme != WorkspaceUiTheme.CLIP_NEX && workspaceTheme != WorkspaceUiTheme.KODANIMA_MOD) {
+            // Collapsed panel restore strip across ALL 4 modes (in Clip Neo, skip default drawer unless user collapsed more)
+            val collapsedPanels = dockLayout.collapsedPanels()
+            val showCollapsedStrip = when (workspaceTheme) {
+                WorkspaceUiTheme.CLIP_NEX -> collapsedPanels.any { it.id != "neo_layers_drawer" }
+                WorkspaceUiTheme.KODANIMA_MOD -> false
+                else -> collapsedPanels.isNotEmpty()
+            }
+            if (showCollapsedStrip) {
                 DockCollapsedStrip(
-                    collapsedPanels = dockLayout.collapsedPanels(),
+                    collapsedPanels = collapsedPanels,
                     tokens = tokens,
                     onRestorePanel = { pid -> onDockAction("TOGGLE_COLLAPSE", pid, DockRegion.RIGHT, 0f, 0f) },
                     onResetLayout = { onDockAction("RESET_FACTORY", "", DockRegion.RIGHT, 0f, 0f) },
@@ -836,25 +894,32 @@ fun WorkspaceThemeEditorScreen(
             }
         }
 
-        // Draggable / resizable floating dock windows managed by Rust DockManager
-        if (workspaceTheme != WorkspaceUiTheme.CLIP_NEX) {
-            dockLayout.floatingPanels().forEach { panel ->
-                StudioFloatingDockWindow(
-                    panel = panel,
-                    density = density,
-                    tokens = tokens,
-                    onMoveDeltaDp = { dx, dy -> onDockAction("MOVE_FLOATING", panel.id, DockRegion.FLOATING, dx, dy) },
-                    onResizeDeltaDp = { dw, dh -> onDockAction("RESIZE_FLOATING", panel.id, DockRegion.FLOATING, dw, dh) },
-                    onDockBack = {
-                        val target = when {
-                            panel.id.contains("timeline") -> DockRegion.BOTTOM
-                            panel.id.contains("sub_tool") || panel.id.contains("tool_prop") || panel.id.contains("color_wheel") -> DockRegion.LEFT
-                            else -> DockRegion.RIGHT
-                        }
-                        onDockAction("MOVE_REGION", panel.id, target, 0f, 0f)
-                    },
-                    onCloseCollapse = { onDockAction("TOGGLE_COLLAPSE", panel.id, DockRegion.COLLAPSED_EDGE, 0f, 0f) }
-                ) {
+        // Translucent magnetic snap-zone overlay computed in Rust (active theme accent)
+        activeDockDrag?.let { drag ->
+            DockSnapPreviewOverlay(drag = drag, tokens = tokens)
+        }
+
+        // Draggable / resizable floating dock windows managed by Rust DockManager across ALL 4 modes
+        dockLayout.floatingPanels().forEach { panel ->
+            StudioFloatingDockWindow(
+                panel = panel,
+                density = density,
+                tokens = tokens,
+                onMoveDeltaDp = { dx, dy -> onDockAction("MOVE_FLOATING", panel.id, DockRegion.FLOATING, dx, dy) },
+                onResizeDeltaDp = { dw, dh -> onDockAction("RESIZE_FLOATING", panel.id, DockRegion.FLOATING, dw, dh) },
+                onDockBack = {
+                    val target = when {
+                        panel.id.contains("timeline") -> DockRegion.BOTTOM
+                        panel.id.contains("sub_tool") || panel.id.contains("tool_prop") || panel.id.contains("color_wheel") -> DockRegion.LEFT
+                        else -> DockRegion.RIGHT
+                    }
+                    onDockAction("MOVE_REGION", panel.id, target, 0f, 0f)
+                },
+                onCloseCollapse = { onDockAction("TOGGLE_COLLAPSE", panel.id, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
+                onFloatDragMove = { cx, cy -> onHeaderDragMove(panel.id, cx, cy) },
+                onFloatDragEnd = { cx, cy -> onHeaderDragEnd(panel.id, cx, cy) },
+                onFloatDragCancel = onHeaderDragCancel
+            ) {
                     RenderFloatingPanelContent(
                         panel = panel,
                         workspaceTheme = workspaceTheme,
@@ -911,7 +976,49 @@ fun WorkspaceThemeEditorScreen(
                         onSetHold = { fi, h -> viewModel.setFrameHoldDuration(fi, h) },
                         onChangeFps = { viewModel.setFps(it) }
                     )
-                }
+            }
+        }
+
+        // Floating 3-Wheels ("Mais Ferramentas") extras menu accessible in ALL 4 modes
+        if (showThreeWheelsMenu) {
+            Box(
+                modifier = Modifier
+                    .align(androidx.compose.ui.Alignment.TopEnd)
+                    .padding(top = 56.dp, end = 8.dp)
+                    .zIndex(50f)
+            ) {
+                ExtraToolsFloatingMenu(
+                    visible = true,
+                    onionSkinEnabled = uiState.onionSkinEnabled,
+                    mirrorHorizontal = uiState.mirrorCanvasHorizontal,
+                    isStylusOnlyMode = uiState.isStylusOnlyMode,
+                    theme = baseTheme,
+                    onDismiss = { showThreeWheelsMenu = false },
+                    onOpenLayers = { viewModel.openDialog(EditorDialog.LAYERS) },
+                    onToggleOnionSkin = { viewModel.toggleOnionSkin() },
+                    onToggleMirror = { viewModel.toggleMirrorCanvasHorizontal() },
+                    onPickReferenceImage = {
+                        showThreeWheelsMenu = false
+                        Toast.makeText(context, "Use o menu Camadas para importar imagem de referência.", Toast.LENGTH_SHORT).show()
+                    },
+                    onCopySelection = { viewModel.copySelection() },
+                    onPasteSelection = { viewModel.pasteSelection() },
+                    onToggleStylusOnly = { viewModel.setStylusOnlyMode(!uiState.isStylusOnlyMode) },
+                    onResetCamera = { viewModel.resetCanvasTransform() },
+                    onClearFrame = { viewModel.clearCurrentFrame() },
+                    onOpenProjectSettings = { viewModel.openDialog(EditorDialog.PROJECT_SETTINGS) },
+                    onSaveProject = {
+                        viewModel.saveCurrentProject(context)
+                        Toast.makeText(context, "Projeto salvo!", Toast.LENGTH_SHORT).show()
+                    },
+                    onExportProject = { viewModel.openDialog(EditorDialog.EXPORT) },
+                    onNavigateBackHome = { viewModel.navigateTo(AppScreen.HOME) },
+                    onOpenProStudio = { showProStudioSheet = true },
+                    onOpenProQuickSearch = { showProQuickSearch = true },
+                    onOpenWorkspaceTheme = { showColorThemePicker = true },
+                    onSwitchUiMode = { showThemeSwitcher = true },
+                    switchUiModeLabel = "Trocar Modo de Interface (${workspaceTheme.labelPt})"
+                )
             }
         }
     }
@@ -926,10 +1033,26 @@ fun WorkspaceThemeEditorScreen(
     }
 
     if (showColorThemePicker) {
-        QuickColorThemePickerDialog(
+        ThreeWheelThemePickerDialog(
             currentTheme = baseTheme,
+            customTheme = customThreeWheelTheme,
             palette = palette,
-            onSelectTheme = { viewModel.setTheme(it) },
+            onSelectPreset = { preset ->
+                viewModel.setTheme(preset)
+                val synced = ThreeWheelCustomTheme(false, preset.bg, preset.panel, preset.accent)
+                customThreeWheelTheme = synced
+                WorkspaceDockController.saveCustomTheme(context, synced)
+            },
+            onApplyThreeWheels = { custom ->
+                customThreeWheelTheme = custom
+                WorkspaceDockController.saveCustomTheme(context, custom)
+            },
+            onResetDefault = {
+                val reset = ThreeWheelCustomTheme(false, baseTheme.bg, baseTheme.panel, baseTheme.accent)
+                customThreeWheelTheme = reset
+                WorkspaceDockController.saveCustomTheme(context, reset)
+            },
+            onOpenThreeWheelsExtras = { showThreeWheelsMenu = true },
             onDismiss = { showColorThemePicker = false }
         )
     }

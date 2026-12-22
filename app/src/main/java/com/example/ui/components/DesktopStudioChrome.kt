@@ -150,7 +150,8 @@ fun DesktopDocumentTitleBar(
     palette: WorkspacePalette,
     onBack: () -> Unit,
     onSwitchLayout: () -> Unit,
-    onSwitchColorTheme: () -> Unit
+    onSwitchColorTheme: () -> Unit,
+    onOpenThreeWheels: (() -> Unit)? = null
 ) {
     val zoomPct = ((zoom * 100f).coerceIn(1f, 3200f)).let { "%.1f%%".format(it) }
     Row(
@@ -181,6 +182,17 @@ fun DesktopDocumentTitleBar(
             modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
         )
         Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (onOpenThreeWheels != null) {
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clickable(onClick = onOpenThreeWheels)
+                        .testTag("ws_title_three_wheels_btn"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    ThreeWheelsIcon(tint = palette.text, accentColor = palette.accent, size = 14.dp)
+                }
+            }
             Box(
                 modifier = Modifier
                     .size(20.dp)
@@ -188,7 +200,7 @@ fun DesktopDocumentTitleBar(
                     .testTag("ws_title_color_btn"),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Default.Palette, contentDescription = "Tema de Cores", tint = palette.accent, modifier = Modifier.size(12.dp))
+                Icon(Icons.Default.Palette, contentDescription = "Tema de Cores / 3 Rodas", tint = palette.accent, modifier = Modifier.size(12.dp))
             }
             Box(
                 modifier = Modifier

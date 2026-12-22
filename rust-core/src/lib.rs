@@ -1,6 +1,7 @@
 pub mod archive_batch;
 pub mod archive_relink;
 pub mod audio_mixer;
+pub mod brush_tip_cache;
 pub mod camera_physics;
 pub mod canvas_tools;
 pub mod chunk_engine;
@@ -2148,3 +2149,68 @@ pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeClipEffect
 ) -> jint {
     jni_catch(0, || mode_engines::clip_effective_fill_expand_px(area_scaling_px))
 }
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeComputeDockSnapZoneJson<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    profile_id: JString<'local>,
+    panel_id: JString<'local>,
+    cursor_x_dp: jfloat,
+    cursor_y_dp: jfloat,
+    viewport_w_dp: jfloat,
+    viewport_h_dp: jfloat,
+) -> JString<'local> {
+    jni_catch(JString::default(), || {
+        let p: String = env.get_string(&profile_id).map(|x| x.into()).unwrap_or_default();
+        let pid: String = env.get_string(&panel_id).map(|x| x.into()).unwrap_or_default();
+        let json = dock_manager::compute_snap_zone_json(&p, &pid, cursor_x_dp, cursor_y_dp, viewport_w_dp, viewport_h_dp);
+        env.new_string(json).unwrap_or_default()
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeResolveThreeWheelThemeTokensJson(
+    env: JNIEnv,
+    _cls: JClass,
+    bg_argb: jint,
+    panel_argb: jint,
+    accent_argb: jint,
+) -> jni::sys::jstring {
+    jni_catch(std::ptr::null_mut(), || {
+        let json = mode_engines::resolve_three_wheel_theme_tokens_json(
+            bg_argb as u32,
+            panel_argb as u32,
+            accent_argb as u32,
+        );
+        env.new_string(json).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeComputeBrushDabSpacingPx(
+    _env: JNIEnv,
+    _cls: JClass,
+    radius_px: jfloat,
+    base_spacing_ratio: jfloat,
+) -> jfloat {
+    jni_catch(1.5, || brush_tip_cache::compute_dab_spacing_px(radius_px, base_spacing_ratio))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeBrushTipMask<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    radius_px: jfloat,
+    hardness: jfloat,
+    shape_id: jint,
+    angle_rad: jfloat,
+    out_side: JIntArray<'local>,
+) -> JByteArray<'local> {
+    jni_catch(JByteArray::default(), || {
+        let mask = brush_tip_cache::get_or_build_tip_mask(radius_px, hardness, shape_id.clamp(0, 2) as u8, angle_rad);
+        let _ = env.set_int_array_region(&out_side, 0, &[mask.side as jint]);
+        env.byte_array_from_slice(&mask.alpha).unwrap_or_default()
+    })
+}
+

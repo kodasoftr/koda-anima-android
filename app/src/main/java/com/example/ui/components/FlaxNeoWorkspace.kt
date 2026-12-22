@@ -122,15 +122,445 @@ fun FlaxNeoWorkspace(
     onSetZoom: (Float) -> Unit,
     onOpenSymbolLibrary: () -> Unit,
     onDockAction: (action: String, panelId: String, region: DockRegion, da: Float, db: Float) -> Unit,
+    onHeaderDragStart: ((panelId: String, title: String, rootXDp: Float, rootYDp: Float) -> Unit)? = null,
+    onHeaderDragMove: ((panelId: String, rootXDp: Float, rootYDp: Float) -> Unit)? = null,
+    onHeaderDragEnd: ((panelId: String, rootXDp: Float, rootYDp: Float) -> Unit)? = null,
+    onHeaderDragCancel: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val leftDockW = dockLayout.leftDockDp.coerceIn(110f, 300f)
     val rightDockW = dockLayout.rightDockDp.coerceIn(124f, 320f)
+    val topDockH = dockLayout.topDockDp.coerceIn(88f, 220f)
     val bottomDockH = dockLayout.bottomDockDp.coerceIn(88f, 260f)
-    val showRightInspector = dockLayout.panel("flax_properties")?.let { !it.collapsed && it.region == DockRegion.RIGHT } ?: true
-    val showTimeline = dockLayout.panel("flax_timeline")?.let { !it.collapsed && it.region == DockRegion.BOTTOM } ?: true
+
+    val propPanel = dockLayout.panel("flax_properties")
+    val timelinePanel = dockLayout.panel("flax_timeline")
+    val toolsPanel = dockLayout.panel("flax_tools")
+
+    val isPropActive = propPanel?.let { !it.collapsed } ?: true
+    val propRegion = propPanel?.region ?: DockRegion.RIGHT
+    val isTimelineActive = timelinePanel?.let { !it.collapsed } ?: true
+    val timelineRegion = timelinePanel?.region ?: DockRegion.BOTTOM
+    val isToolsActive = toolsPanel?.let { !it.collapsed } ?: true
+    val toolsRegion = toolsPanel?.region ?: DockRegion.RIGHT
+
+    val propOnLeft = isPropActive && propRegion == DockRegion.LEFT
+    val propOnRight = isPropActive && propRegion == DockRegion.RIGHT
+    val propOnTop = isPropActive && propRegion == DockRegion.TOP
+    val propOnBottom = isPropActive && propRegion == DockRegion.BOTTOM
+
+    val timelineOnBottom = isTimelineActive && timelineRegion == DockRegion.BOTTOM
+    val timelineOnTop = isTimelineActive && timelineRegion == DockRegion.TOP
+    val timelineOnLeft = isTimelineActive && timelineRegion == DockRegion.LEFT
+    val timelineOnRight = isTimelineActive && timelineRegion == DockRegion.RIGHT
+
+    val toolsOnLeft = isToolsActive && toolsRegion == DockRegion.LEFT
+    val toolsOnRight = isToolsActive && toolsRegion == DockRegion.RIGHT
+    val toolsOnTop = isToolsActive && toolsRegion == DockRegion.TOP
+    val toolsOnBottom = isToolsActive && toolsRegion == DockRegion.BOTTOM
+
+    val renderInspectorContent: @Composable (Modifier) -> Unit = { inspMod ->
+        Column(modifier = inspMod.background(Color(tokens.panel)).border(0.5.dp, Color(tokens.border))) {
+            StudioDockPanelHeader(
+                title = if (flaxState.rightInspectorTab == 0) "Properties" else "Library",
+                panelId = "flax_properties",
+                tokens = tokens,
+                onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
+                onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) },
+                onHeaderDragStart = onHeaderDragStart,
+                onHeaderDragMove = onHeaderDragMove,
+                onHeaderDragEnd = onHeaderDragEnd,
+                onHeaderDragCancel = onHeaderDragCancel
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().height(22.dp).background(Color(tokens.header)).border(0.4.dp, Color(tokens.border))
+            ) {
+                listOf("Properties", "Library").forEachIndexed { idx, lbl ->
+                    val sel = flaxState.rightInspectorTab == idx
+                    Box(
+                        Modifier.weight(1f).fillMaxHeight().background(if (sel) Color(tokens.panelAlt) else Color.Transparent)
+                            .border(0.5.dp, if (sel) Color(tokens.accent) else Color.Transparent)
+                            .clickable { onUpdateFlax(flaxState.copy(rightInspectorTab = idx)) }
+                            .testTag("flax_tab_${lbl.lowercase()}"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(lbl, color = if (sel) Color(tokens.accent) else Color(tokens.textDim), fontSize = 7.8.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(6.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                if (flaxState.rightInspectorTab == 0) {
+                    FlaxSectionLabel("ACTIVE TOOL", tokens)
+                    Text(
+                        text = NativeRustBridge.resolveCanonicalTool("FLAX_NEO", activeToolId).label,
+                        color = Color(tokens.text),
+                        fontSize = 8.2.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    FlaxSectionLabel("DOCUMENT / STAGE", tokens)
+                    Text("${project.name} (${project.resolution.width} × ${project.resolution.height}px)", color = Color(tokens.text), fontSize = 8.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        listOf(12, 24, 30).forEach { f ->
+                            val sel = project.fps == f
+                            Box(
+                                Modifier.clip(RoundedCornerShape(2.dp)).background(if (sel) Color(tokens.accent) else Color(tokens.panelAlt))
+                                    .clickable { onChangeFps(f) }.padding(horizontal = 5.dp, vertical = 2.dp)
+                            ) { Text("${f} fps", color = if (sel) tokens.accentFgColor else Color(tokens.text), fontSize = 7.2.sp, fontWeight = FontWeight.Bold) }
+                        }
+                    }
+
+                    FlaxSectionLabel("TWEENING", tokens)
+                    FlaxTweenMode.entries.forEach { tm ->
+                        val sel = flaxState.tweenMode == tm
+                        Box(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(2.dp))
+                                .background(if (sel) tokens.timelineSelectionColor else Color(tokens.panelAlt))
+                                .border(if (sel) 0.8.dp else 0.3.dp, if (sel) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(2.dp))
+                                .clickable { onUpdateFlax(flaxState.copy(tweenMode = tm)) }
+                                .padding(horizontal = 5.dp, vertical = 3.dp)
+                        ) {
+                            Text(tm.labelPt, color = Color(tokens.text), fontSize = 7.6.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal)
+                        }
+                    }
+                    Text("Ease: ${(flaxState.tweenEase * 100).toInt()}%", color = Color(tokens.textDim), fontSize = 7.sp)
+                    Slider(
+                        value = flaxState.tweenEase,
+                        onValueChange = { onUpdateFlax(flaxState.copy(tweenEase = it)) },
+                        valueRange = -1f..1f,
+                        modifier = Modifier.height(14.dp),
+                        colors = SliderDefaults.colors(thumbColor = Color(tokens.accent), activeTrackColor = Color(tokens.accent))
+                    )
+
+                    FlaxSectionLabel("COLOR EFFECTS", tokens)
+                    val previewTint = NativeRustBridge.applyFlaxColorEffectArgb(
+                        currentColor.toInt(),
+                        flaxState.colorEffectMode.id,
+                        flaxState.colorEffectAmount,
+                        tokens.accent.toInt()
+                    )
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box(Modifier.size(16.dp).background(Color(previewTint)).border(0.6.dp, Color(tokens.border)))
+                        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            FlaxColorEffectMode.entries.forEach { cem ->
+                                val sel = flaxState.colorEffectMode == cem
+                                Box(
+                                    Modifier.clip(RoundedCornerShape(2.dp)).background(if (sel) Color(tokens.accent) else Color(tokens.panelAlt))
+                                        .clickable { onUpdateFlax(flaxState.copy(colorEffectMode = cem)) }.padding(horizontal = 4.dp, vertical = 2.dp)
+                                ) { Text(cem.labelPt, color = if (sel) tokens.accentFgColor else Color(tokens.text), fontSize = 6.5.sp) }
+                            }
+                        }
+                    }
+                    if (flaxState.colorEffectMode != FlaxColorEffectMode.NONE) {
+                        Slider(
+                            value = flaxState.colorEffectAmount,
+                            onValueChange = { onUpdateFlax(flaxState.copy(colorEffectAmount = it)) },
+                            valueRange = -1f..1f,
+                            modifier = Modifier.height(14.dp),
+                            colors = SliderDefaults.colors(thumbColor = Color(tokens.accent), activeTrackColor = Color(tokens.accent))
+                        )
+                    }
+
+                    FlaxSectionLabel("FILTERS", tokens)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        FlaxFilterKind.entries.forEach { fk ->
+                            val active = fk in flaxState.activeFilters
+                            Box(
+                                Modifier.weight(1f).clip(RoundedCornerShape(2.dp))
+                                    .background(if (active) Color(tokens.accent) else Color(tokens.panelAlt))
+                                    .clickable {
+                                        val next = if (active) flaxState.activeFilters - fk else flaxState.activeFilters + fk
+                                        onUpdateFlax(flaxState.copy(activeFilters = next))
+                                    }.padding(vertical = 3.dp),
+                                contentAlignment = Alignment.Center
+                            ) { Text(fk.labelPt.take(6), color = if (active) tokens.accentFgColor else Color(tokens.text), fontSize = 6.6.sp, fontWeight = FontWeight.Bold) }
+                        }
+                    }
+                } else {
+                    FlaxSectionLabel("LIBRARY (${flaxState.customSymbols.size + project.symbols.size})", tokens)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        com.example.model.FlaxSymbolKind.entries.forEach { sk ->
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(Color(tokens.panelAlt))
+                                    .border(0.5.dp, Color(tokens.accent).copy(0.6f), RoundedCornerShape(2.dp))
+                                    .clickable {
+                                        val id = "sym_${flaxState.customSymbols.size + 1}"
+                                        val entry = com.example.model.FlaxSymbolEntry(
+                                            id = id,
+                                            name = "${sk.labelPt.replace(" ", "_")}_${flaxState.customSymbols.size + 1}",
+                                            kind = sk
+                                        )
+                                        onUpdateFlax(
+                                            flaxState.copy(
+                                                customSymbols = flaxState.customSymbols + entry,
+                                                outputLog = flaxState.outputLog + "Symbol created: ${entry.name} (${sk.labelPt})"
+                                            )
+                                        )
+                                    }
+                                    .padding(vertical = 3.dp)
+                                    .testTag("flax_add_sym_${sk.name.lowercase()}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("+ ${sk.labelPt.take(5)}", color = Color(tokens.accent), fontSize = 6.3.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    Box(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(3.dp)).background(Color(tokens.accent))
+                            .clickable(onClick = onOpenSymbolLibrary).padding(vertical = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) { Text("Abrir Biblioteca Completa", color = tokens.accentFgColor, fontSize = 7.6.sp, fontWeight = FontWeight.Bold) }
+                    flaxState.customSymbols.forEach { sym ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(3.dp)).background(Color(tokens.panelAlt)).border(0.4.dp, Color(tokens.border), RoundedCornerShape(3.dp))
+                                .clickable {
+                                    onUpdateFlax(flaxState.copy(sceneBreadcrumb = flaxState.sceneBreadcrumb + sym.name))
+                                }.padding(horizontal = 5.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(sym.name, color = Color(tokens.text), fontSize = 7.8.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(sym.kind.labelPt, color = Color(tokens.accent), fontSize = 6.4.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    project.symbols.forEach { s ->
+                        Text("▸ ${s.name}", color = Color(tokens.textDim), fontSize = 7.6.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+
+    val renderTimelineDock: @Composable (Modifier) -> Unit = { tlMod ->
+        Column(modifier = tlMod.clipToBounds()) {
+            StudioDockPanelHeader(
+                title = if (flaxState.bottomTab == 0) "Timeline" else "Output",
+                panelId = "flax_timeline",
+                tokens = tokens,
+                onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
+                onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) },
+                onHeaderDragStart = onHeaderDragStart,
+                onHeaderDragMove = onHeaderDragMove,
+                onHeaderDragEnd = onHeaderDragEnd,
+                onHeaderDragCancel = onHeaderDragCancel,
+                trailing = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        listOf("Timeline", "Output").forEachIndexed { idx, lbl ->
+                            Text(
+                                lbl,
+                                color = if (flaxState.bottomTab == idx) Color(tokens.accent) else Color(tokens.textDim),
+                                fontSize = 7.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clickable { onUpdateFlax(flaxState.copy(bottomTab = idx)) }.padding(horizontal = 4.dp)
+                            )
+                        }
+                    }
+                }
+            )
+            if (flaxState.bottomTab == 0) {
+                FlaxRichTimeline(
+                    project = project,
+                    currentFrameIndex = currentFrameIndex,
+                    activeLayerIndex = activeLayerIndex,
+                    isPlaying = isPlaying,
+                    onionSkinEnabled = onionSkinEnabled,
+                    flaxState = flaxState,
+                    tokens = tokens,
+                    onSelectFrame = onSelectFrame,
+                    onSelectLayer = onSelectLayer,
+                    onToggleLayerVis = onToggleLayerVis,
+                    onToggleLayerLock = onToggleLayerLock,
+                    onCycleLayerKind = { lIdx ->
+                        val cur = flaxState.layerMeta[lIdx] ?: FlaxLayerMeta()
+                        val all = FlaxLayerKind.entries
+                        val next = all[(all.indexOf(cur.kind) + 1) % all.size]
+                        onUpdateFlax(flaxState.copy(layerMeta = flaxState.layerMeta + (lIdx to cur.copy(kind = next))))
+                    },
+                    onInsertKeyframeF6 = onInsertKeyframeF6,
+                    onInsertBlankF7 = onInsertBlankF7,
+                    onExtendFrameF5 = onExtendFrameF5,
+                    onTogglePlay = onTogglePlay,
+                    onPrevFrame = onPrevFrame,
+                    onNextFrame = onNextFrame,
+                    onToggleOnion = onToggleOnion,
+                    onCycleTween = {
+                        val all = FlaxTweenMode.entries
+                        val next = all[(all.indexOf(flaxState.tweenMode) + 1) % all.size]
+                        onUpdateFlax(flaxState.copy(tweenMode = next))
+                    },
+                    onSelectShortcutTool = onSelectCanonicalTool,
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                )
+            } else {
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxWidth().background(Color(tokens.panel)).verticalScroll(rememberScrollState()).padding(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    flaxState.outputLog.forEach { line ->
+                        Text(line, color = Color(tokens.text), fontSize = 8.sp)
+                    }
+                }
+            }
+        }
+    }
+
+    val gridTools = listOf(
+        Triple("selection", Icons.Default.NearMe, ToolType.SELECTION_ARROW),
+        Triple("subselection", Icons.Default.Timeline, ToolType.BEZIER_PEN),
+        Triple("lasso", Icons.Default.SelectAll, ToolType.LASSO),
+        Triple("free_transform", Icons.Default.OpenWith, ToolType.SELECTION_ARROW),
+        Triple("pen", Icons.Default.Create, ToolType.PEN),
+        Triple("brush", Icons.Default.Brush, ToolType.BRUSH),
+        Triple("rectangle", Icons.Default.CropSquare, ToolType.RECTANGLE),
+        Triple("oval", Icons.Default.Circle, ToolType.CIRCLE),
+        Triple("paint_bucket", Icons.Default.FormatColorFill, ToolType.BUCKET),
+        Triple("eyedropper", Icons.Default.Colorize, ToolType.EYEDROPPER),
+        Triple("eraser", Icons.Default.Gesture, ToolType.ERASER),
+        Triple("text", Icons.Default.TextFields, ToolType.TEXT),
+        Triple("bone", Icons.Default.Hub, ToolType.RIG_BONES),
+        Triple("line", Icons.Default.HorizontalRule, ToolType.LINE)
+    )
+
+    val renderToolsVertical: @Composable () -> Unit = {
+        Column(
+            modifier = Modifier
+                .width(64.dp)
+                .fillMaxHeight()
+                .zIndex(8f)
+                .clipToBounds()
+                .background(Color(tokens.panelAlt))
+                .border(0.5.dp, Color(tokens.border)),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            StudioDockPanelHeader(
+                title = "Tools",
+                panelId = "flax_tools",
+                tokens = tokens,
+                onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
+                onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) },
+                onHeaderDragStart = onHeaderDragStart,
+                onHeaderDragMove = onHeaderDragMove,
+                onHeaderDragEnd = onHeaderDragEnd,
+                onHeaderDragCancel = onHeaderDragCancel
+            )
+            Column(
+                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 3.dp, horizontal = 3.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                gridTools.chunked(2).forEach { pair ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        pair.forEach { (id, icon, tool) ->
+                            val active = activeToolId.equals(id, ignoreCase = true)
+                            Box(
+                                Modifier
+                                    .size(26.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(if (active) Color(tokens.accent) else Color(tokens.panel))
+                                    .border(if (active) 1.dp else 0.4.dp, if (active) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(3.dp))
+                                    .clickable { onSelectCanonicalTool(id, tool) }
+                                    .testTag("flax_tool_$id"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    icon,
+                                    contentDescription = tool.labelPt,
+                                    tint = if (active) tokens.accentFgColor else tokens.iconColor,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Column(
+                modifier = Modifier.padding(vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Box(Modifier.size(28.dp).clickable { onSelectColor(flaxState.strokeColorArgb) }) {
+                    Box(Modifier.size(16.dp).align(Alignment.BottomEnd).background(Color(currentColor)).border(0.9.dp, Color(tokens.text)))
+                    Box(Modifier.size(16.dp).align(Alignment.TopStart).background(Color.Transparent).border(2.5.dp, Color(flaxState.strokeColorArgb)))
+                }
+            }
+        }
+    }
+
+    val renderToolsHorizontal: @Composable () -> Unit = {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .zIndex(8f)
+                .background(Color(tokens.panelAlt))
+                .border(0.5.dp, Color(tokens.border))
+        ) {
+            StudioDockPanelHeader(
+                title = "Tools",
+                panelId = "flax_tools",
+                tokens = tokens,
+                onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
+                onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) },
+                onHeaderDragStart = onHeaderDragStart,
+                onHeaderDragMove = onHeaderDragMove,
+                onHeaderDragEnd = onHeaderDragEnd,
+                onHeaderDragCancel = onHeaderDragCancel
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                gridTools.forEach { (id, icon, tool) ->
+                    val active = activeToolId.equals(id, ignoreCase = true)
+                    Box(
+                        Modifier
+                            .size(26.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(if (active) Color(tokens.accent) else Color(tokens.panel))
+                            .border(if (active) 1.dp else 0.4.dp, if (active) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(3.dp))
+                            .clickable { onSelectCanonicalTool(id, tool) }
+                            .testTag("flax_tool_$id"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            icon,
+                            contentDescription = tool.labelPt,
+                            tint = if (active) tokens.accentFgColor else tokens.iconColor,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
 
     Row(modifier = modifier.fillMaxSize().background(Color(tokens.bg))) {
-        // Left + Center area: Document/Scene Bar + Pasteboard/Stage + Timeline/Output
+        // Dynamic LEFT slot (Tools / Properties / Timeline when snapped left)
+        if (toolsOnLeft) {
+            renderToolsVertical()
+        }
+        if (propOnLeft || timelineOnLeft) {
+            Column(
+                modifier = Modifier
+                    .width(leftDockW.dp)
+                    .fillMaxHeight()
+                    .zIndex(2f)
+                    .clipToBounds()
+            ) {
+                if (propOnLeft) renderInspectorContent(Modifier.weight(1f).fillMaxWidth())
+                if (timelineOnLeft) renderTimelineDock(Modifier.weight(1f).fillMaxWidth())
+            }
+            DockSplitterVertical(Color(tokens.border), Color(tokens.accent)) { dx ->
+                onDockAction("RESIZE_LEFT_DOCK", "", DockRegion.LEFT, dx / density, 0f)
+            }
+        }
+
+        // Center area: Document/Scene Bar + optional TOP dock + Pasteboard/Stage + optional BOTTOM dock
         Column(modifier = Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
             // Scene Breadcrumb bar (Scene 1 › Symbol...) + Stage zoom selector
             Row(
@@ -175,6 +605,18 @@ fun FlaxNeoWorkspace(
                 }
             }
 
+            // Dynamic TOP slot (Tools / Timeline / Properties when snapped to Top)
+            if (toolsOnTop) renderToolsHorizontal()
+            if (timelineOnTop || propOnTop) {
+                Column(modifier = Modifier.fillMaxWidth().height(topDockH.dp).zIndex(2f).clipToBounds()) {
+                    if (timelineOnTop) renderTimelineDock(Modifier.weight(1f).fillMaxWidth())
+                    if (propOnTop) renderInspectorContent(Modifier.weight(1f).fillMaxWidth())
+                }
+                DockSplitterHorizontal(Color(tokens.border), Color(tokens.accent)) { dy ->
+                    onDockAction("RESIZE_TOP_DOCK", "", DockRegion.TOP, 0f, dy / density)
+                }
+            }
+
             // Pasteboard surrounding framed Stage (matches reference image #4!)
             Box(
                 modifier = Modifier
@@ -197,82 +639,21 @@ fun FlaxNeoWorkspace(
                 }
             }
 
-            // Bottom-left Timeline | Output (exact reference image #4!)
-            if (showTimeline) {
+            // Dynamic BOTTOM slot (Timeline / Output / Properties / Tools when snapped to Bottom)
+            if (timelineOnBottom || propOnBottom) {
                 DockSplitterHorizontal(Color(tokens.border), Color(tokens.accent)) { dy ->
                     onDockAction("RESIZE_BOTTOM_DOCK", "", DockRegion.BOTTOM, 0f, -dy / density)
                 }
                 Column(modifier = Modifier.fillMaxWidth().height(bottomDockH.dp).zIndex(2f).clipToBounds()) {
-                    StudioDockPanelHeader(
-                        title = if (flaxState.bottomTab == 0) "Timeline" else "Output",
-                        panelId = "flax_timeline",
-                        tokens = tokens,
-                        onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
-                        onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) },
-                        trailing = {
-                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                listOf("Timeline", "Output").forEachIndexed { idx, lbl ->
-                                    Text(
-                                        lbl,
-                                        color = if (flaxState.bottomTab == idx) Color(tokens.accent) else Color(tokens.textDim),
-                                        fontSize = 7.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.clickable { onUpdateFlax(flaxState.copy(bottomTab = idx)) }.padding(horizontal = 4.dp)
-                                    )
-                                }
-                            }
-                        }
-                    )
-                    if (flaxState.bottomTab == 0) {
-                        FlaxRichTimeline(
-                            project = project,
-                            currentFrameIndex = currentFrameIndex,
-                            activeLayerIndex = activeLayerIndex,
-                            isPlaying = isPlaying,
-                            onionSkinEnabled = onionSkinEnabled,
-                            flaxState = flaxState,
-                            tokens = tokens,
-                            onSelectFrame = onSelectFrame,
-                            onSelectLayer = onSelectLayer,
-                            onToggleLayerVis = onToggleLayerVis,
-                            onToggleLayerLock = onToggleLayerLock,
-                            onCycleLayerKind = { lIdx ->
-                                val cur = flaxState.layerMeta[lIdx] ?: FlaxLayerMeta()
-                                val all = FlaxLayerKind.entries
-                                val next = all[(all.indexOf(cur.kind) + 1) % all.size]
-                                onUpdateFlax(flaxState.copy(layerMeta = flaxState.layerMeta + (lIdx to cur.copy(kind = next))))
-                            },
-                            onInsertKeyframeF6 = onInsertKeyframeF6,
-                            onInsertBlankF7 = onInsertBlankF7,
-                            onExtendFrameF5 = onExtendFrameF5,
-                            onTogglePlay = onTogglePlay,
-                            onPrevFrame = onPrevFrame,
-                            onNextFrame = onNextFrame,
-                            onToggleOnion = onToggleOnion,
-                            onCycleTween = {
-                                val all = FlaxTweenMode.entries
-                                val next = all[(all.indexOf(flaxState.tweenMode) + 1) % all.size]
-                                onUpdateFlax(flaxState.copy(tweenMode = next))
-                            },
-                            onSelectShortcutTool = onSelectCanonicalTool,
-                            modifier = Modifier.weight(1f).fillMaxWidth()
-                        )
-                    } else {
-                        Column(
-                            modifier = Modifier.weight(1f).fillMaxWidth().background(Color(tokens.panel)).verticalScroll(rememberScrollState()).padding(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            flaxState.outputLog.forEach { line ->
-                                Text(line, color = Color(tokens.text), fontSize = 8.sp)
-                            }
-                        }
-                    }
+                    if (timelineOnBottom) renderTimelineDock(Modifier.weight(1f).fillMaxWidth())
+                    if (propOnBottom) renderInspectorContent(Modifier.weight(1f).fillMaxWidth())
                 }
             }
+            if (toolsOnBottom) renderToolsHorizontal()
         }
 
-        // Right Docked Contextual Properties | Library inspector (matches reference image #4!)
-        if (showRightInspector) {
+        // Dynamic RIGHT slot (Properties | Library / Timeline when snapped to Right)
+        if (propOnRight || timelineOnRight) {
             DockSplitterVertical(Color(tokens.border), Color(tokens.accent)) { dx ->
                 onDockAction("RESIZE_RIGHT_DOCK", "", DockRegion.RIGHT, -dx / density, 0f)
             }
@@ -282,246 +663,15 @@ fun FlaxNeoWorkspace(
                     .fillMaxHeight()
                     .zIndex(2f)
                     .clipToBounds()
-                    .background(Color(tokens.panel))
-                    .border(0.5.dp, Color(tokens.border))
             ) {
-                StudioDockPanelHeader(
-                    title = if (flaxState.rightInspectorTab == 0) "Properties" else "Library",
-                    panelId = "flax_properties",
-                    tokens = tokens,
-                    onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
-                    onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) }
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth().height(22.dp).background(Color(tokens.header)).border(0.4.dp, Color(tokens.border))
-                ) {
-                    listOf("Properties", "Library").forEachIndexed { idx, lbl ->
-                        val sel = flaxState.rightInspectorTab == idx
-                        Box(
-                            Modifier.weight(1f).fillMaxHeight().background(if (sel) Color(tokens.panelAlt) else Color.Transparent)
-                                .border(0.5.dp, if (sel) Color(tokens.accent) else Color.Transparent)
-                                .clickable { onUpdateFlax(flaxState.copy(rightInspectorTab = idx)) }
-                                .testTag("flax_tab_${lbl.lowercase()}"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(lbl, color = if (sel) Color(tokens.accent) else Color(tokens.textDim), fontSize = 7.8.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-
-                Column(
-                    modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    if (flaxState.rightInspectorTab == 0) {
-                        FlaxSectionLabel("ACTIVE TOOL", tokens)
-                        Text(
-                            text = NativeRustBridge.resolveCanonicalTool("FLAX_NEO", activeToolId).label,
-                            color = Color(tokens.text),
-                            fontSize = 8.2.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        FlaxSectionLabel("DOCUMENT / STAGE", tokens)
-                        Text("${project.name} (${project.resolution.width} × ${project.resolution.height}px)", color = Color(tokens.text), fontSize = 8.sp)
-                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                            listOf(12, 24, 30).forEach { f ->
-                                val sel = project.fps == f
-                                Box(
-                                    Modifier.clip(RoundedCornerShape(2.dp)).background(if (sel) Color(tokens.accent) else Color(tokens.panelAlt))
-                                        .clickable { onChangeFps(f) }.padding(horizontal = 5.dp, vertical = 2.dp)
-                                ) { Text("${f} fps", color = if (sel) tokens.accentFgColor else Color(tokens.text), fontSize = 7.2.sp, fontWeight = FontWeight.Bold) }
-                            }
-                        }
-
-                        FlaxSectionLabel("TWEENING", tokens)
-                        FlaxTweenMode.entries.forEach { tm ->
-                            val sel = flaxState.tweenMode == tm
-                            Box(
-                                Modifier.fillMaxWidth().clip(RoundedCornerShape(2.dp))
-                                    .background(if (sel) tokens.timelineSelectionColor else Color(tokens.panelAlt))
-                                    .border(if (sel) 0.8.dp else 0.3.dp, if (sel) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(2.dp))
-                                    .clickable { onUpdateFlax(flaxState.copy(tweenMode = tm)) }
-                                    .padding(horizontal = 5.dp, vertical = 3.dp)
-                            ) {
-                                Text(tm.labelPt, color = Color(tokens.text), fontSize = 7.6.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal)
-                            }
-                        }
-                        Text("Ease: ${(flaxState.tweenEase * 100).toInt()}%", color = Color(tokens.textDim), fontSize = 7.sp)
-                        Slider(
-                            value = flaxState.tweenEase,
-                            onValueChange = { onUpdateFlax(flaxState.copy(tweenEase = it)) },
-                            valueRange = -1f..1f,
-                            modifier = Modifier.height(14.dp),
-                            colors = SliderDefaults.colors(thumbColor = Color(tokens.accent), activeTrackColor = Color(tokens.accent))
-                        )
-
-                        FlaxSectionLabel("COLOR EFFECTS", tokens)
-                        val previewTint = NativeRustBridge.applyFlaxColorEffectArgb(
-                            currentColor.toInt(),
-                            flaxState.colorEffectMode.id,
-                            flaxState.colorEffectAmount,
-                            tokens.accent.toInt()
-                        )
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Box(Modifier.size(16.dp).background(Color(previewTint)).border(0.6.dp, Color(tokens.border)))
-                            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                FlaxColorEffectMode.entries.forEach { cem ->
-                                    val sel = flaxState.colorEffectMode == cem
-                                    Box(
-                                        Modifier.clip(RoundedCornerShape(2.dp)).background(if (sel) Color(tokens.accent) else Color(tokens.panelAlt))
-                                            .clickable { onUpdateFlax(flaxState.copy(colorEffectMode = cem)) }.padding(horizontal = 4.dp, vertical = 2.dp)
-                                    ) { Text(cem.labelPt, color = if (sel) tokens.accentFgColor else Color(tokens.text), fontSize = 6.5.sp) }
-                                }
-                            }
-                        }
-                        if (flaxState.colorEffectMode != FlaxColorEffectMode.NONE) {
-                            Slider(
-                                value = flaxState.colorEffectAmount,
-                                onValueChange = { onUpdateFlax(flaxState.copy(colorEffectAmount = it)) },
-                                valueRange = -1f..1f,
-                                modifier = Modifier.height(14.dp),
-                                colors = SliderDefaults.colors(thumbColor = Color(tokens.accent), activeTrackColor = Color(tokens.accent))
-                            )
-                        }
-
-                        FlaxSectionLabel("FILTERS", tokens)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            FlaxFilterKind.entries.forEach { fk ->
-                                val active = fk in flaxState.activeFilters
-                                Box(
-                                    Modifier.weight(1f).clip(RoundedCornerShape(2.dp))
-                                        .background(if (active) Color(tokens.accent) else Color(tokens.panelAlt))
-                                        .clickable {
-                                            val next = if (active) flaxState.activeFilters - fk else flaxState.activeFilters + fk
-                                            onUpdateFlax(flaxState.copy(activeFilters = next))
-                                        }.padding(vertical = 3.dp),
-                                    contentAlignment = Alignment.Center
-                                ) { Text(fk.labelPt.take(6), color = if (active) tokens.accentFgColor else Color(tokens.text), fontSize = 6.6.sp, fontWeight = FontWeight.Bold) }
-                            }
-                        }
-                    } else {
-                        FlaxSectionLabel("LIBRARY (${flaxState.customSymbols.size + project.symbols.size})", tokens)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            com.example.model.FlaxSymbolKind.entries.forEach { sk ->
-                                Box(
-                                    Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(Color(tokens.panelAlt))
-                                        .border(0.5.dp, Color(tokens.accent).copy(0.6f), RoundedCornerShape(2.dp))
-                                        .clickable {
-                                            val id = "sym_${flaxState.customSymbols.size + 1}"
-                                            val entry = com.example.model.FlaxSymbolEntry(
-                                                id = id,
-                                                name = "${sk.labelPt.replace(" ", "_")}_${flaxState.customSymbols.size + 1}",
-                                                kind = sk
-                                            )
-                                            onUpdateFlax(
-                                                flaxState.copy(
-                                                    customSymbols = flaxState.customSymbols + entry,
-                                                    outputLog = flaxState.outputLog + "Symbol created: ${entry.name} (${sk.labelPt})"
-                                                )
-                                            )
-                                        }
-                                        .padding(vertical = 3.dp)
-                                        .testTag("flax_add_sym_${sk.name.lowercase()}"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text("+ ${sk.labelPt.take(5)}", color = Color(tokens.accent), fontSize = 6.3.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-                        Box(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(3.dp)).background(Color(tokens.accent))
-                                .clickable(onClick = onOpenSymbolLibrary).padding(vertical = 4.dp),
-                            contentAlignment = Alignment.Center
-                        ) { Text("Abrir Biblioteca Completa", color = tokens.accentFgColor, fontSize = 7.6.sp, fontWeight = FontWeight.Bold) }
-                        flaxState.customSymbols.forEach { sym ->
-                            Row(
-                                Modifier.fillMaxWidth().clip(RoundedCornerShape(3.dp)).background(Color(tokens.panelAlt)).border(0.4.dp, Color(tokens.border), RoundedCornerShape(3.dp))
-                                    .clickable {
-                                        onUpdateFlax(flaxState.copy(sceneBreadcrumb = flaxState.sceneBreadcrumb + sym.name))
-                                    }.padding(horizontal = 5.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(sym.name, color = Color(tokens.text), fontSize = 7.8.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(sym.kind.labelPt, color = Color(tokens.accent), fontSize = 6.4.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                        project.symbols.forEach { s ->
-                            Text("▸ ${s.name}", color = Color(tokens.textDim), fontSize = 7.6.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
+                if (propOnRight) renderInspectorContent(Modifier.weight(1f).fillMaxWidth())
+                if (timelineOnRight) renderTimelineDock(Modifier.weight(1f).fillMaxWidth())
             }
         }
 
-        // Far-right 2-column classic vertical Tools bar (elevated above splitters & canvas stage)
-        Column(
-            modifier = Modifier
-                .width(62.dp)
-                .fillMaxHeight()
-                .zIndex(8f)
-                .clipToBounds()
-                .background(Color(tokens.panelAlt))
-                .border(0.5.dp, Color(tokens.border))
-                .padding(vertical = 4.dp, horizontal = 3.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            val gridTools = listOf(
-                Triple("selection", Icons.Default.NearMe, ToolType.SELECTION_ARROW),
-                Triple("subselection", Icons.Default.Timeline, ToolType.BEZIER_PEN),
-                Triple("lasso", Icons.Default.SelectAll, ToolType.LASSO),
-                Triple("free_transform", Icons.Default.OpenWith, ToolType.SELECTION_ARROW),
-                Triple("pen", Icons.Default.Create, ToolType.PEN),
-                Triple("brush", Icons.Default.Brush, ToolType.BRUSH),
-                Triple("rectangle", Icons.Default.CropSquare, ToolType.RECTANGLE),
-                Triple("oval", Icons.Default.Circle, ToolType.CIRCLE),
-                Triple("paint_bucket", Icons.Default.FormatColorFill, ToolType.BUCKET),
-                Triple("eyedropper", Icons.Default.Colorize, ToolType.EYEDROPPER),
-                Triple("eraser", Icons.Default.Gesture, ToolType.ERASER),
-                Triple("text", Icons.Default.TextFields, ToolType.TEXT),
-                Triple("bone", Icons.Default.Hub, ToolType.RIG_BONES),
-                Triple("line", Icons.Default.HorizontalRule, ToolType.LINE)
-            )
-            Column(
-                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                gridTools.chunked(2).forEach { pair ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        pair.forEach { (id, icon, tool) ->
-                            val active = activeToolId.equals(id, ignoreCase = true)
-                            Box(
-                                Modifier
-                                    .size(26.dp)
-                                    .clip(RoundedCornerShape(3.dp))
-                                    .background(if (active) Color(tokens.accent) else Color(tokens.panel))
-                                    .border(if (active) 1.dp else 0.4.dp, if (active) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(3.dp))
-                                    .clickable { onSelectCanonicalTool(id, tool) }
-                                    .testTag("flax_tool_$id"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    icon,
-                                    contentDescription = tool.labelPt,
-                                    tint = if (active) tokens.accentFgColor else tokens.iconColor,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            // Stroke & Fill swatches at bottom
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Box(Modifier.size(28.dp).clickable { onSelectColor(flaxState.strokeColorArgb) }) {
-                    Box(Modifier.size(16.dp).align(Alignment.BottomEnd).background(Color(currentColor)).border(0.9.dp, Color(tokens.text)))
-                    Box(Modifier.size(16.dp).align(Alignment.TopStart).background(Color.Transparent).border(2.5.dp, Color(flaxState.strokeColorArgb)))
-                }
-            }
+        // Far-right 2-column classic vertical Tools bar (default dock region = RIGHT)
+        if (toolsOnRight) {
+            renderToolsVertical()
         }
     }
 }

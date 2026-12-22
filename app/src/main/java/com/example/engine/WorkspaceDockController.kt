@@ -205,4 +205,39 @@ object WorkspaceDockController {
             )
         }
     }
+
+    fun saveCustomTheme(context: Context, theme: com.example.ui.components.ThreeWheelCustomTheme) {
+        runCatching {
+            val obj = JSONObject().apply {
+                put("enabled", theme.enabled)
+                put("bg", theme.bgArgb)
+                put("panel", theme.panelArgb)
+                put("accent", theme.accentArgb)
+            }
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString("three_wheel_theme_v1", obj.toString())
+                .apply()
+        }
+    }
+
+    fun loadCustomTheme(context: Context, fallback: com.example.model.KodanimaTheme): com.example.ui.components.ThreeWheelCustomTheme {
+        return runCatching {
+            val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString("three_wheel_theme_v1", "")
+                .orEmpty()
+            if (raw.isBlank()) {
+                return com.example.ui.components.ThreeWheelCustomTheme(false, fallback.bg, fallback.panel, fallback.accent)
+            }
+            val obj = JSONObject(raw)
+            com.example.ui.components.ThreeWheelCustomTheme(
+                enabled = obj.optBoolean("enabled", false),
+                bgArgb = obj.optLong("bg", fallback.bg),
+                panelArgb = obj.optLong("panel", fallback.panel),
+                accentArgb = obj.optLong("accent", fallback.accent)
+            )
+        }.getOrElse {
+            com.example.ui.components.ThreeWheelCustomTheme(false, fallback.bg, fallback.panel, fallback.accent)
+        }
+    }
 }

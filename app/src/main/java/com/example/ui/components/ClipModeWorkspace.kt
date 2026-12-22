@@ -147,6 +147,10 @@ fun ClipModeWorkspace(
     onSelRotate90: () -> Unit = {},
     onSelNewLayer: () -> Unit = {},
     onSelDelete: () -> Unit = {},
+    onHeaderDragStart: ((panelId: String, title: String, rootXDp: Float, rootYDp: Float) -> Unit)? = null,
+    onHeaderDragMove: ((panelId: String, rootXDp: Float, rootYDp: Float) -> Unit)? = null,
+    onHeaderDragEnd: ((panelId: String, rootXDp: Float, rootYDp: Float) -> Unit)? = null,
+    onHeaderDragCancel: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = tokens.toWorkspacePalette()
@@ -156,10 +160,52 @@ fun ClipModeWorkspace(
 
     val showLeftDock = studioParams.showSubTool || studioParams.showToolProperty || studioParams.showColorWheel
     val showRightDock = studioParams.showNavigator || studioParams.showLayers
+    val timelinePanel = dockLayout.panel("clip_timeline")
     val showBottomTimeline = studioParams.showTimeline &&
-        (dockLayout.panel("clip_timeline")?.let { !it.collapsed && it.region == DockRegion.BOTTOM } ?: true)
+        (timelinePanel?.let { !it.collapsed && it.region == DockRegion.BOTTOM } ?: true)
+    val showTopTimeline = studioParams.showTimeline &&
+        (timelinePanel?.let { !it.collapsed && it.region == DockRegion.TOP } ?: false)
 
     Column(modifier = modifier.fillMaxSize().background(Color(tokens.bg))) {
+        if (showTopTimeline) {
+            Column(modifier = Modifier.fillMaxWidth().height(bottomDockH.dp).zIndex(2f).clipToBounds()) {
+                StudioDockPanelHeader(
+                    title = if (clipState.timelineTab == 0) "Timeline" else "All sides view",
+                    panelId = "clip_timeline",
+                    tokens = tokens,
+                    onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
+                    onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) },
+                    onHeaderDragStart = onHeaderDragStart,
+                    onHeaderDragMove = onHeaderDragMove,
+                    onHeaderDragEnd = onHeaderDragEnd,
+                    onHeaderDragCancel = onHeaderDragCancel
+                )
+                ClipStudioAuthenticTimeline(
+                    project = project,
+                    currentFrameIndex = currentFrameIndex,
+                    activeLayerIndex = activeLayerIndex,
+                    isPlaying = isPlaying,
+                    onionSkinEnabled = onionSkinEnabled,
+                    lightTableEnabled = lightTableEnabled,
+                    palette = palette,
+                    onSelectFrame = onSelectFrame,
+                    onSelectLayer = onSelectLayer,
+                    onToggleLayerVis = onToggleLayerVis,
+                    onTogglePlay = onTogglePlay,
+                    onPrevFrame = onPrevFrame,
+                    onNextFrame = onNextFrame,
+                    onAddCel = onAddCel,
+                    onDuplicateCel = onDuplicateCel,
+                    onDeleteCel = onDeleteCel,
+                    onToggleOnion = onToggleOnion,
+                    onToggleLightTable = onToggleLightTable,
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                )
+            }
+            DockSplitterHorizontal(Color(tokens.border), Color(tokens.accent)) { dy ->
+                onDockAction("RESIZE_TOP_DOCK", "", DockRegion.TOP, 0f, dy / density)
+            }
+        }
         Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
             // 1. Far-left Tool icon strip (elevated above splitters & canvas stage)
             Column(
@@ -257,7 +303,11 @@ fun ClipModeWorkspace(
                             panelId = "clip_sub_tool",
                             tokens = tokens,
                             onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
-                            onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) }
+                            onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) },
+                            onHeaderDragStart = onHeaderDragStart,
+                            onHeaderDragMove = onHeaderDragMove,
+                            onHeaderDragEnd = onHeaderDragEnd,
+                            onHeaderDragCancel = onHeaderDragCancel
                         )
                         Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             listOf("Pen", "Marker", "Brush", "Eraser").forEach { cat ->
@@ -309,7 +359,11 @@ fun ClipModeWorkspace(
                             panelId = "clip_tool_prop",
                             tokens = tokens,
                             onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
-                            onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) }
+                            onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) },
+                            onHeaderDragStart = onHeaderDragStart,
+                            onHeaderDragMove = onHeaderDragMove,
+                            onHeaderDragEnd = onHeaderDragEnd,
+                            onHeaderDragCancel = onHeaderDragCancel
                         )
                         Column(
                             modifier = Modifier.fillMaxWidth().background(Color(tokens.bg).copy(0.35f)).border(0.5.dp, Color(tokens.border)).padding(4.dp),
@@ -387,7 +441,11 @@ fun ClipModeWorkspace(
                             panelId = "clip_color_wheel",
                             tokens = tokens,
                             onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
-                            onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) }
+                            onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) },
+                            onHeaderDragStart = onHeaderDragStart,
+                            onHeaderDragMove = onHeaderDragMove,
+                            onHeaderDragEnd = onHeaderDragEnd,
+                            onHeaderDragCancel = onHeaderDragCancel
                         )
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             listOf("Wheel", "Set", "Slider").forEachIndexed { idx, lbl ->
@@ -509,6 +567,10 @@ fun ClipModeWorkspace(
                             tokens = tokens,
                             onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
                             onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) },
+                            onHeaderDragStart = onHeaderDragStart,
+                            onHeaderDragMove = onHeaderDragMove,
+                            onHeaderDragEnd = onHeaderDragEnd,
+                            onHeaderDragCancel = onHeaderDragCancel,
                             trailing = {
                                 Text(
                                     if (clipState.subViewOpen) "Nav" else "Sub",
@@ -528,7 +590,11 @@ fun ClipModeWorkspace(
                         panelId = "clip_layer_prop",
                         tokens = tokens,
                         onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
-                        onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) }
+                        onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) },
+                        onHeaderDragStart = onHeaderDragStart,
+                        onHeaderDragMove = onHeaderDragMove,
+                        onHeaderDragEnd = onHeaderDragEnd,
+                        onHeaderDragCancel = onHeaderDragCancel
                     )
                     Column(
                         modifier = Modifier.fillMaxWidth().background(Color(tokens.bg).copy(0.32f)).border(0.4.dp, Color(tokens.border)).padding(4.dp),
@@ -600,6 +666,17 @@ fun ClipModeWorkspace(
                     }
 
                     if (studioParams.showLayers) {
+                        StudioDockPanelHeader(
+                            title = "Layer",
+                            panelId = "clip_layers",
+                            tokens = tokens,
+                            onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
+                            onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) },
+                            onHeaderDragStart = onHeaderDragStart,
+                            onHeaderDragMove = onHeaderDragMove,
+                            onHeaderDragEnd = onHeaderDragEnd,
+                            onHeaderDragCancel = onHeaderDragCancel
+                        )
                         CspLayerInspectorDock(
                             project = project,
                             currentFrameIndex = currentFrameIndex,
@@ -628,21 +705,31 @@ fun ClipModeWorkspace(
                 onDockAction("RESIZE_BOTTOM_DOCK", "", DockRegion.BOTTOM, 0f, -dy / density)
             }
             Column(modifier = Modifier.fillMaxWidth().height(bottomDockH.dp).zIndex(2f).clipToBounds()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().height(19.dp).background(Color(tokens.header)).border(0.4.dp, Color(tokens.border)).padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    listOf("Timeline", "All sides view").forEachIndexed { idx, lbl ->
-                        val sel = clipState.timelineTab == idx
-                        Box(
-                            Modifier.background(if (sel) Color(tokens.panelAlt) else Color.Transparent).border(0.4.dp, if (sel) Color(tokens.accent) else Color.Transparent)
-                                .clickable { onUpdateClip(clipState.copy(timelineTab = idx)) }.padding(horizontal = 6.dp, vertical = 1.dp)
-                        ) { Text(lbl, color = if (sel) Color(tokens.accent) else Color(tokens.textDim), fontSize = 7.4.sp, fontWeight = FontWeight.Bold) }
+                StudioDockPanelHeader(
+                    title = if (clipState.timelineTab == 0) "Timeline" else "All sides view",
+                    panelId = "clip_timeline",
+                    tokens = tokens,
+                    onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
+                    onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) },
+                    onHeaderDragStart = onHeaderDragStart,
+                    onHeaderDragMove = onHeaderDragMove,
+                    onHeaderDragEnd = onHeaderDragEnd,
+                    onHeaderDragCancel = onHeaderDragCancel,
+                    trailing = {
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            listOf("Timeline", "All sides view").forEachIndexed { idx, lbl ->
+                                val sel = clipState.timelineTab == idx
+                                Text(
+                                    lbl,
+                                    color = if (sel) Color(tokens.accent) else Color(tokens.textDim),
+                                    fontSize = 6.8.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.clickable { onUpdateClip(clipState.copy(timelineTab = idx)) }.padding(horizontal = 4.dp)
+                                )
+                            }
+                        }
                     }
-                    Spacer(Modifier.weight(1f))
-                    Text("Animation Folder", color = Color(tokens.textDim), fontSize = 7.sp)
-                }
+                )
                 ClipStudioAuthenticTimeline(
                     project = project,
                     currentFrameIndex = currentFrameIndex,

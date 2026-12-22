@@ -140,7 +140,8 @@ class ContinuousCanvasEngine {
         }
         val vals = FloatArray(9)
         worldToBmp.getValues(vals)
-        val camKey = "${bmpW}x${bmpH}:${(vals[0] * 1000f).roundToInt()}_${(vals[1] * 1000f).roundToInt()}_${(vals[2] * 10f).roundToInt()}_${(vals[3] * 1000f).roundToInt()}_${(vals[4] * 1000f).roundToInt()}_${(vals[5] * 10f).roundToInt()}"
+        // Quantize gently to avoid wiping/re-rasterizing the continuous surface on sub-pixel float jitter
+        val camKey = "${bmpW}x${bmpH}:${(vals[0] * 200f).roundToInt()}_${(vals[1] * 200f).roundToInt()}_${vals[2].roundToInt()}_${(vals[3] * 200f).roundToInt()}_${(vals[4] * 200f).roundToInt()}_${vals[5].roundToInt()}"
         return ContinuousSurfacePlan(
             bmpW = bmpW,
             bmpH = bmpH,
@@ -177,31 +178,30 @@ class ContinuousCanvasEngine {
         val chosen: CachedContinuousSlice = if (exactMatch || (isTransforming && hashMatched)) {
             existing!!
         } else {
-            val bmp = if (existing != null && !existing.bitmap.isRecycled &&
-                existing.bitmap.width == plan.bmpW && existing.bitmap.height == plan.bmpH
-            ) {
-                existing.bitmap.also { it.eraseColor(Color.TRANSPARENT) }
-            } else {
-                if (existing != null && !existing.bitmap.isRecycled) {
-                    KodanimaBitmapPool.release(existing.bitmap)
-                }
-                KodanimaBitmapPool.acquire(plan.bmpW, plan.bmpH, Bitmap.Config.ARGB_8888, Color.TRANSPARENT)
-            }
+            // Double-buffer write: allocate a fresh pooled bitmap instead of erasing the live front surface
+            val bmp = KodanimaBitmapPool.acquire(plan.bmpW, plan.bmpH, Bitmap.Config.ARGB_8888, Color.TRANSPARENT)
+            bmp.isPremultiplied = true
             bmp.setHasMipMap(true)
             val c = Canvas(bmp)
             rasterizeSpecToBitmap(spec, c, plan)
             bmp.prepareToDraw()
-            CachedContinuousSlice(
+            val next = CachedContinuousSlice(
                 sliceTag = tag,
                 contentHash = spec.contentHash,
                 cameraKey = plan.cameraKey,
                 bitmap = bmp,
                 projToBmpMatrix = Matrix(plan.projToBmpMatrix)
-            ).also { synchronized(sliceCache) { sliceCache[tag] = it } }
+            )
+            val old = synchronized(sliceCache) { sliceCache.put(tag, next) }
+            if (old != null && old.bitmap !== bmp && !old.bitmap.isRecycled) {
+                KodanimaBitmapPool.release(old.bitmap)
+            }
+            next
         }
 
         val bmp = chosen.bitmap
         if (bmp.isRecycled) return
+        bmp.isPremultiplied = true
         bmp.setHasMipMap(true)
 
         val drawPaint = paintOverride ?: blitPaint.apply {
@@ -276,9 +276,8 @@ class ContinuousCanvasEngine {
             return true
         }
 
-        // Register dirty-rect commit telemetry in Rust core
-        NativeRustBridge.configureContinuousCanvasJson(requestedZoom = 1f)
-
+        // Direct atomic dirty-rect blit without per-stroke JNI/JSON roundtrip
+        cached.bitmap.isPremultiplied = true
         val dstCanvas = Canvas(cached.bitmap)
         dstCanvas.save()
         dstCanvas.clipRect(dx0, dy0, dx1, dy1)

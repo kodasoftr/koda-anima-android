@@ -339,4 +339,110 @@ class StudioModesAndDockManagerTest {
         assertEquals(4, NativeRustBridge.clipEffectiveFillExpandPx(4))
         assertEquals(12, NativeRustBridge.clipEffectiveFillExpandPx(99))
     }
+
+    @Test
+    fun dockSnapZones_computeEdgesAndClampedBounds_acrossViewports() {
+        val viewports = listOf(360f to 640f, 800f to 420f, 1280f to 720f)
+        viewports.forEach { (vw, vh) ->
+            val left = NativeRustBridge.computeDockSnapZone("FLAX_NEO", "flax_properties", 12f, vh * 0.5f, vw, vh)
+            val right = NativeRustBridge.computeDockSnapZone("FLAX_NEO", "flax_properties", vw - 12f, vh * 0.5f, vw, vh)
+            val top = NativeRustBridge.computeDockSnapZone("FLAX_NEO", "flax_timeline", vw * 0.5f, 20f, vw, vh)
+            val bottom = NativeRustBridge.computeDockSnapZone("FLAX_NEO", "flax_timeline", vw * 0.5f, vh - 12f, vw, vh)
+            val center = NativeRustBridge.computeDockSnapZone("FLAX_NEO", "flax_properties", vw * 0.5f, vh * 0.5f, vw, vh)
+
+            assertEquals("LEFT", left.zone)
+            assertEquals("RIGHT", right.zone)
+            assertEquals("TOP", top.zone)
+            assertEquals("BOTTOM", bottom.zone)
+            assertEquals("FLOATING", center.zone)
+
+            listOf(left, right, top, bottom, center).forEach { snap ->
+                assertTrue("previewW=${snap.previewWDp} must be > 0", snap.previewWDp > 0f)
+                assertTrue("previewH=${snap.previewHDp} must be > 0", snap.previewHDp > 0f)
+                assertTrue("previewX=${snap.previewXDp} must be >= 0", snap.previewXDp >= 0f)
+                assertTrue("previewY=${snap.previewYDp} must be >= 0", snap.previewYDp >= 0f)
+                assertTrue("previewX+W must fit viewport", snap.previewXDp + snap.previewWDp <= vw + 2f)
+                assertTrue("previewY+H must fit viewport", snap.previewYDp + snap.previewHDp <= vh + 2f)
+            }
+        }
+    }
+
+    @Test
+    fun dockSnapDrop_worksIdenticallyAcrossAllFourModes_includingFlaxNeo() {
+        val targets = listOf(
+            "TONY_MODE" to "tony_node_view",
+            "CLIP_MODE" to "clip_layers",
+            "CLIP_NEX" to "neo_layers_drawer",
+            "FLAX_NEO" to "flax_properties"
+        )
+        val vw = 1000f
+        val vh = 600f
+        targets.forEach { (profileId, panelId) ->
+            var json = NativeRustBridge.defaultDockLayoutJson(profileId, vw, vh)
+
+            // Snap LEFT
+            json = NativeRustBridge.dispatchDockActionJson(profileId, json, "SNAP_DROP", panelId, "FLOATING", 10f, vh * 0.5f, vw, vh)
+            assertEquals("$profileId/$panelId LEFT", DockRegion.LEFT, WorkspaceDockController.parseLayout(profileId, json).panel(panelId)?.region)
+
+            // Snap TOP
+            json = NativeRustBridge.dispatchDockActionJson(profileId, json, "SNAP_DROP", panelId, "FLOATING", vw * 0.5f, 16f, vw, vh)
+            assertEquals("$profileId/$panelId TOP", DockRegion.TOP, WorkspaceDockController.parseLayout(profileId, json).panel(panelId)?.region)
+
+            // Snap BOTTOM
+            json = NativeRustBridge.dispatchDockActionJson(profileId, json, "SNAP_DROP", panelId, "FLOATING", vw * 0.5f, vh - 12f, vw, vh)
+            assertEquals("$profileId/$panelId BOTTOM", DockRegion.BOTTOM, WorkspaceDockController.parseLayout(profileId, json).panel(panelId)?.region)
+
+            // Snap FLOATING (center)
+            json = NativeRustBridge.dispatchDockActionJson(profileId, json, "SNAP_DROP", panelId, "FLOATING", vw * 0.5f, vh * 0.5f, vw, vh)
+            assertEquals("$profileId/$panelId FLOATING", DockRegion.FLOATING, WorkspaceDockController.parseLayout(profileId, json).panel(panelId)?.region)
+
+            // Snap RIGHT
+            json = NativeRustBridge.dispatchDockActionJson(profileId, json, "SNAP_DROP", panelId, "FLOATING", vw - 10f, vh * 0.5f, vw, vh)
+            assertEquals("$profileId/$panelId RIGHT", DockRegion.RIGHT, WorkspaceDockController.parseLayout(profileId, json).panel(panelId)?.region)
+        }
+    }
+
+    @Test
+    fun threeWheelThemeTokens_produceAccessibleContrast_forDarkAndLight() {
+        val dark = NativeRustBridge.resolveThreeWheelThemeTokens(
+            bgArgb = 0xFF12141AL,
+            panelArgb = 0xFF1D2028L,
+            accentArgb = 0xFFFFC857L
+        )
+        assertEquals(0xFF101216L, dark.accentFg)
+        assertEquals(0xFF12141AL, dark.bg)
+        assertEquals(0xFF1D2028L, dark.panel)
+        assertEquals(0xFFF2F4F8L, dark.text)
+
+        val light = NativeRustBridge.resolveThreeWheelThemeTokens(
+            bgArgb = 0xFFF4F6FAL,
+            panelArgb = 0xFFFFFFFFL,
+            accentArgb = 0xFF1D4ED8L
+        )
+        assertEquals(0xFFFFFFFFL, light.accentFg)
+        assertEquals(0xFF14171EL, light.text)
+        assertNotEquals(light.text, light.bg)
+    }
+
+    @Test
+    fun brushTipCache_scalesSpacingProportionally_andCachesSquareMasks() {
+        val tiny = NativeRustBridge.computeBrushDabSpacingPx(1f, 0.22f)
+        val medium = NativeRustBridge.computeBrushDabSpacingPx(16f, 0.22f)
+        val large = NativeRustBridge.computeBrushDabSpacingPx(64f, 0.22f)
+        assertTrue("tiny spacing must clamp >= 1.25f", tiny >= 1.25f)
+        assertTrue("spacing must scale monotonically", large > medium && medium > tiny)
+        assertTrue("NaN radius must fall back cleanly", NativeRustBridge.computeBrushDabSpacingPx(Float.NaN, 0.22f) >= 1.25f)
+
+        val (side1, mask1) = NativeRustBridge.getCachedBrushTipMask(radiusPx = 8f, hardness = 0.8f, shapeId = 0, angleRad = 0f)
+        val (side2, mask2) = NativeRustBridge.getCachedBrushTipMask(radiusPx = 8f, hardness = 0.8f, shapeId = 0, angleRad = 0f)
+        assertTrue(side1 >= 3)
+        assertEquals(side1 * side1, mask1.size)
+        assertEquals(side1, side2)
+        // Cached hit returns identical backing instance in fallback mirror
+        assertTrue(mask1 === mask2)
+        // Center pixel is opaque, corner pixel is transparent
+        val center = (side1 / 2) * side1 + (side1 / 2)
+        assertTrue((mask1[center].toInt() and 0xFF) > 200)
+        assertEquals(0, mask1[0].toInt() and 0xFF)
+    }
 }

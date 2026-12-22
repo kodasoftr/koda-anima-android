@@ -530,3 +530,17 @@ pub fn flax_classify_frame(has_frame: bool, is_start_key: bool, has_art: bool) -
     }
 }
 
+/// Resolves semantic UI tokens JSON from the **3 Rodas** (3 independent color wheels):
+/// Wheel 1 (`bg_argb`): Background / Surfaces
+/// Wheel 2 (`panel_argb`): Panels / Borders / Headers
+/// Wheel 3 (`accent_argb`): Accent / Highlight / Text contrast
+pub fn resolve_three_wheel_theme_tokens_json(bg_argb: u32, panel_argb: u32, accent_argb: u32) -> String {
+    let is_light = rel_luminance(bg_argb) > 0.52;
+    let text_argb = if is_light { 0xFF14171Eu32 } else { 0xFFF2F4F8u32 };
+    let t = resolve_theme_tokens(bg_argb, panel_argb, accent_argb, text_argb, is_light);
+    format!(
+        "{{\"bg\":{},\"panel\":{},\"panel_alt\":{},\"header\":{},\"border\":{},\"accent\":{},\"accent_fg\":{},\"text\":{},\"text_dim\":{},\"icon\":{},\"pasteboard\":{},\"canvas_backdrop\":{},\"timeline_selection\":{},\"danger\":{},\"warning\":{},\"is_light\":{}}}",
+        t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8], t[9], t[10], t[11], t[12], t[13], t[14], is_light
+    )
+}
+

@@ -137,6 +137,12 @@ fun ClipNeoWorkspace(
     onMoveLayerUp: (Int) -> Unit = {},
     onMoveLayerDown: (Int) -> Unit = {},
     audioTrackCount: Int = 0,
+    onOpenThreeWheels: (() -> Unit)? = null,
+    onDockAction: ((action: String, panelId: String, region: com.example.model.DockRegion, da: Float, db: Float) -> Unit)? = null,
+    onHeaderDragStart: ((panelId: String, title: String, rootXDp: Float, rootYDp: Float) -> Unit)? = null,
+    onHeaderDragMove: ((panelId: String, rootXDp: Float, rootYDp: Float) -> Unit)? = null,
+    onHeaderDragEnd: ((panelId: String, rootXDp: Float, rootYDp: Float) -> Unit)? = null,
+    onHeaderDragCancel: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var topOverflowOpen by remember { mutableStateOf(false) }
@@ -193,6 +199,22 @@ fun ClipNeoWorkspace(
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        if (onOpenThreeWheels != null) {
+                            Box(
+                                Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable(onClick = onOpenThreeWheels)
+                                    .testTag("clip_neo_three_wheels_btn"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                ThreeWheelsIcon(
+                                    tint = Color(tokens.text),
+                                    accentColor = Color(tokens.accent),
+                                    size = 18.dp
+                                )
+                            }
+                        }
                         Box(
                             Modifier
                                 .size(32.dp)
@@ -363,10 +385,23 @@ fun ClipNeoWorkspace(
                                 border = androidx.compose.foundation.BorderStroke(0.8.dp, Color(tokens.border))
                             ) {
                                 Column(
-                                    modifier = Modifier.padding(8.dp).verticalScroll(rememberScrollState()),
+                                    modifier = Modifier.padding(bottom = 8.dp).verticalScroll(rememberScrollState()),
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    if (onDockAction != null) {
+                                        StudioDockPanelHeader(
+                                            title = "Layers (${layers.size})",
+                                            panelId = "neo_layers_drawer",
+                                            tokens = tokens,
+                                            onCollapse = { onUpdateNeo(neoState.copy(drawerExpanded = false)) },
+                                            onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) },
+                                            onHeaderDragStart = onHeaderDragStart,
+                                            onHeaderDragMove = onHeaderDragMove,
+                                            onHeaderDragEnd = onHeaderDragEnd,
+                                            onHeaderDragCancel = onHeaderDragCancel
+                                        )
+                                    }
+                                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                         Text("Camadas (${layers.size})", color = Color(tokens.text), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                         Box(
                                             Modifier.clip(RoundedCornerShape(6.dp)).background(Color(tokens.accent)).clickable(onClick = onAddLayer).padding(horizontal = 6.dp, vertical = 2.dp)

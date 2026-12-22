@@ -375,6 +375,31 @@ impl DockLayoutState {
                     p.visible = true;
                 }
             }
+            "SNAP_DROP" => {
+                let snap = compute_snap_zone(self.profile, panel_id, da, db, viewport_w_dp, viewport_h_dp);
+                let target_region = match snap.zone.as_str() {
+                    "LEFT" => DockRegion::Left,
+                    "RIGHT" => DockRegion::Right,
+                    "TOP" => DockRegion::Top,
+                    "BOTTOM" => DockRegion::Bottom,
+                    "CENTER_TAB" => DockRegion::Right,
+                    _ => DockRegion::Floating,
+                };
+                if let Some(p) = self.panels.iter_mut().find(|x| x.id == panel_id) {
+                    p.collapsed = false;
+                    p.visible = true;
+                    p.region = target_region;
+                    if target_region != DockRegion::Floating {
+                        p.restore_region = target_region;
+                        if snap.zone == "CENTER_TAB" && !snap.target_panel_id.is_empty() {
+                            p.tab_group = snap.target_panel_id.clone();
+                        }
+                    } else {
+                        p.float_x = snap.preview_x_dp;
+                        p.float_y = snap.preview_y_dp;
+                    }
+                }
+            }
             "RESIZE_LEFT_DOCK" => {
                 self.left_dock_dp = sanitize_f32(self.left_dock_dp + da, self.left_dock_dp);
             }
@@ -625,3 +650,109 @@ pub fn default_dock_layout_json(profile_id: &str, viewport_w_dp: f32, viewport_h
     state.clamp_to_viewport(viewport_w_dp, viewport_h_dp);
     state.to_json()
 }
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SnapZonePreview {
+    pub zone: String,            // LEFT, RIGHT, TOP, BOTTOM, CENTER_TAB, FLOATING
+    pub label: String,
+    pub target_panel_id: String,
+    pub preview_x_dp: f32,
+    pub preview_y_dp: f32,
+    pub preview_w_dp: f32,
+    pub preview_h_dp: f32,
+}
+
+/// Computes the magnetic snap zone & preview rectangle in dp for any dragged panel header
+/// across all 4 modes (`TonyMode`, `ClipMode`, `ClipNeo`, `FlaxNeo`).
+pub fn compute_snap_zone(
+    _profile: WorkspaceProfile,
+    _panel_id: &str,
+    cursor_x_dp: f32,
+    cursor_y_dp: f32,
+    viewport_w_dp: f32,
+    viewport_h_dp: f32,
+) -> SnapZonePreview {
+    let vw = if viewport_w_dp.is_finite() && viewport_w_dp > 0.0 { viewport_w_dp.max(280.0) } else { 800.0 };
+    let vh = if viewport_h_dp.is_finite() && viewport_h_dp > 0.0 { viewport_h_dp.max(320.0) } else { 420.0 };
+    let cx = sanitize_f32(cursor_x_dp, vw * 0.5).clamp(0.0, vw);
+    let cy = sanitize_f32(cursor_y_dp, vh * 0.5).clamp(0.0, vh);
+
+    let edge_x = (vw * 0.16).clamp(48.0, 140.0);
+    let edge_y = (vh * 0.17).clamp(56.0, 130.0);
+    let side_w = (vw * 0.28).clamp(110.0, 220.0);
+    let bar_h = (vh * 0.24).clamp(84.0, 160.0);
+
+    if cx <= edge_x {
+        SnapZonePreview {
+            zone: "LEFT".to_string(),
+            label: "Acoplar à Esquerda".to_string(),
+            target_panel_id: String::new(),
+            preview_x_dp: 4.0,
+            preview_y_dp: 40.0,
+            preview_w_dp: side_w,
+            preview_h_dp: (vh - 56.0).max(120.0),
+        }
+    } else if cx >= vw - edge_x {
+        SnapZonePreview {
+            zone: "RIGHT".to_string(),
+            label: "Acoplar à Direita".to_string(),
+            target_panel_id: String::new(),
+            preview_x_dp: (vw - side_w - 4.0).max(4.0),
+            preview_y_dp: 40.0,
+            preview_w_dp: side_w,
+            preview_h_dp: (vh - 56.0).max(120.0),
+        }
+    } else if cy <= edge_y {
+        SnapZonePreview {
+            zone: "TOP".to_string(),
+            label: "Acoplar no Topo".to_string(),
+            target_panel_id: String::new(),
+            preview_x_dp: 12.0,
+            preview_y_dp: 44.0,
+            preview_w_dp: (vw - 24.0).max(160.0),
+            preview_h_dp: bar_h,
+        }
+    } else if cy >= vh - edge_y {
+        SnapZonePreview {
+            zone: "BOTTOM".to_string(),
+            label: "Acoplar na Base".to_string(),
+            target_panel_id: String::new(),
+            preview_x_dp: 12.0,
+            preview_y_dp: (vh - bar_h - 8.0).max(40.0),
+            preview_w_dp: (vw - 24.0).max(160.0),
+            preview_h_dp: bar_h,
+        }
+    } else {
+        let fw = (vw * 0.42).clamp(180.0, 260.0);
+        let fh = (vh * 0.40).clamp(140.0, 240.0);
+        SnapZonePreview {
+            zone: "FLOATING".to_string(),
+            label: "Janela Flutuante".to_string(),
+            target_panel_id: String::new(),
+            preview_x_dp: (cx - fw * 0.5).clamp(8.0, (vw - fw - 8.0).max(8.0)),
+            preview_y_dp: (cy - 18.0).clamp(40.0, (vh - fh - 8.0).max(40.0)),
+            preview_w_dp: fw,
+            preview_h_dp: fh,
+        }
+    }
+}
+
+pub fn compute_snap_zone_json(
+    profile_id: &str,
+    panel_id: &str,
+    cursor_x_dp: f32,
+    cursor_y_dp: f32,
+    viewport_w_dp: f32,
+    viewport_h_dp: f32,
+) -> String {
+    let preview = compute_snap_zone(
+        WorkspaceProfile::from_id(profile_id),
+        panel_id,
+        cursor_x_dp,
+        cursor_y_dp,
+        viewport_w_dp,
+        viewport_h_dp,
+    );
+    serde_json::to_string(&preview).unwrap_or_else(|_| "{\"zone\":\"FLOATING\"}".to_string())
+}
+

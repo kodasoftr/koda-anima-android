@@ -122,15 +122,29 @@ fun TonyModeWorkspace(
     onSetHold: (Int, Int) -> Unit,
     onChangeFps: (Int) -> Unit,
     onDockAction: (action: String, panelId: String, region: DockRegion, da: Float, db: Float) -> Unit,
+    onHeaderDragStart: ((panelId: String, title: String, rootXDp: Float, rootYDp: Float) -> Unit)? = null,
+    onHeaderDragMove: ((panelId: String, rootXDp: Float, rootYDp: Float) -> Unit)? = null,
+    onHeaderDragEnd: ((panelId: String, rootXDp: Float, rootYDp: Float) -> Unit)? = null,
+    onHeaderDragCancel: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = tokens.toWorkspacePalette()
+    val leftDockW = dockLayout.leftDockDp.coerceIn(112f, 280f)
     val rightDockW = dockLayout.rightDockDp.coerceIn(112f, 340f)
     val bottomDockH = dockLayout.bottomDockDp.coerceIn(88f, 260f)
     val rightNodePanel = dockLayout.panel("tony_node_view")
-    val showRightColumn = (rightNodePanel?.collapsed == false && rightNodePanel.region == DockRegion.RIGHT) ||
-        dockLayout.panels.any { it.tabGroup == "right_bottom" && !it.collapsed && it.region == DockRegion.RIGHT }
-    val showBottomTimeline = dockLayout.panel("tony_timeline")?.let { !it.collapsed && it.region == DockRegion.BOTTOM } ?: true
+    val timelinePanel = dockLayout.panel("tony_timeline")
+    val showRightNode = rightNodePanel?.let { !it.collapsed && it.region == DockRegion.RIGHT } ?: true
+    val nodeOnLeft = rightNodePanel?.let { !it.collapsed && it.region == DockRegion.LEFT } ?: false
+    val nodeOnTop = rightNodePanel?.let { !it.collapsed && it.region == DockRegion.TOP } ?: false
+    val nodeOnBottom = rightNodePanel?.let { !it.collapsed && it.region == DockRegion.BOTTOM } ?: false
+    val showRightColumn = showRightNode ||
+        dockLayout.panels.any { it.tabGroup == "right_bottom" && !it.collapsed && it.region == DockRegion.RIGHT } ||
+        (timelinePanel?.let { !it.collapsed && it.region == DockRegion.RIGHT } ?: false)
+    val timelineOnBottom = timelinePanel?.let { !it.collapsed && it.region == DockRegion.BOTTOM } ?: true
+    val timelineOnTop = timelinePanel?.let { !it.collapsed && it.region == DockRegion.TOP } ?: false
+    val timelineOnLeft = timelinePanel?.let { !it.collapsed && it.region == DockRegion.LEFT } ?: false
+    val timelineOnRight = timelinePanel?.let { !it.collapsed && it.region == DockRegion.RIGHT } ?: false
 
     Column(modifier = modifier.fillMaxSize().background(Color(tokens.bg))) {
         // Tony Mode authentic compact scene toolbar
@@ -266,8 +280,87 @@ fun TonyModeWorkspace(
                 }
             }
 
+            // Dynamic LEFT slot if Node View or Timeline is snapped left
+            if (nodeOnLeft || timelineOnLeft) {
+                Column(modifier = Modifier.width(leftDockW.dp).fillMaxHeight().zIndex(2f).clipToBounds().background(Color(tokens.panel)).border(0.5.dp, Color(tokens.border))) {
+                    if (nodeOnLeft) {
+                        StudioDockPanelHeader(
+                            title = "Node View",
+                            panelId = "tony_node_view",
+                            tokens = tokens,
+                            onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
+                            onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) },
+                            onHeaderDragStart = onHeaderDragStart,
+                            onHeaderDragMove = onHeaderDragMove,
+                            onHeaderDragEnd = onHeaderDragEnd,
+                            onHeaderDragCancel = onHeaderDragCancel
+                        )
+                        HarmonyNodeViewPanel(harmonyState, Color(tokens.panel), Color(tokens.accent), Color(tokens.text), onUpdateHarmony, Modifier.weight(1f).fillMaxWidth())
+                    }
+                    if (timelineOnLeft) {
+                        StudioDockPanelHeader(
+                            title = if (showXsheet) "Xsheet" else "Timeline",
+                            panelId = "tony_timeline",
+                            tokens = tokens,
+                            onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
+                            onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) },
+                            onHeaderDragStart = onHeaderDragStart,
+                            onHeaderDragMove = onHeaderDragMove,
+                            onHeaderDragEnd = onHeaderDragEnd,
+                            onHeaderDragCancel = onHeaderDragCancel
+                        )
+                        HarmonyAuthenticTimeline(
+                            project, currentFrameIndex, activeLayerIndex, isPlaying, onionSkinEnabled, showXsheet, palette,
+                            onSelectFrame, onSelectLayer, onToggleLayerVis, onToggleLayerLock, onTogglePlay, onPrevFrame, onNextFrame,
+                            onAddFrame, onDuplicateFrame, onDeleteFrame, onAddPeg, onToggleOnion, onToggleXsheet, onSetHold, onChangeFps,
+                            Modifier.weight(1f).fillMaxWidth()
+                        )
+                    }
+                }
+                DockSplitterVertical(Color(tokens.border), Color(tokens.accent)) { dx ->
+                    onDockAction("RESIZE_LEFT_DOCK", "", DockRegion.LEFT, dx / density, 0f)
+                }
+            }
+
             // 2. Central Camera / Drawing viewport + Art Layers strip (O / L / C / U)
             Column(modifier = Modifier.weight(1f).fillMaxHeight().zIndex(0f).clipToBounds()) {
+                if (nodeOnTop || timelineOnTop) {
+                    Column(modifier = Modifier.fillMaxWidth().height(120.dp).zIndex(2f).background(Color(tokens.panel)).border(0.5.dp, Color(tokens.border))) {
+                        if (nodeOnTop) {
+                            StudioDockPanelHeader(
+                                title = "Node View",
+                                panelId = "tony_node_view",
+                                tokens = tokens,
+                                onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
+                                onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) },
+                                onHeaderDragStart = onHeaderDragStart,
+                                onHeaderDragMove = onHeaderDragMove,
+                                onHeaderDragEnd = onHeaderDragEnd,
+                                onHeaderDragCancel = onHeaderDragCancel
+                            )
+                            HarmonyNodeViewPanel(harmonyState, Color(tokens.panel), Color(tokens.accent), Color(tokens.text), onUpdateHarmony, Modifier.weight(1f).fillMaxWidth())
+                        }
+                        if (timelineOnTop) {
+                            StudioDockPanelHeader(
+                                title = if (showXsheet) "Xsheet" else "Timeline",
+                                panelId = "tony_timeline",
+                                tokens = tokens,
+                                onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
+                                onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) },
+                                onHeaderDragStart = onHeaderDragStart,
+                                onHeaderDragMove = onHeaderDragMove,
+                                onHeaderDragEnd = onHeaderDragEnd,
+                                onHeaderDragCancel = onHeaderDragCancel
+                            )
+                            HarmonyAuthenticTimeline(
+                                project, currentFrameIndex, activeLayerIndex, isPlaying, onionSkinEnabled, showXsheet, palette,
+                                onSelectFrame, onSelectLayer, onToggleLayerVis, onToggleLayerLock, onTogglePlay, onPrevFrame, onNextFrame,
+                                onAddFrame, onDuplicateFrame, onDeleteFrame, onAddPeg, onToggleOnion, onToggleXsheet, onSetHold, onChangeFps,
+                                Modifier.weight(1f).fillMaxWidth()
+                            )
+                        }
+                    }
+                }
                 // View tabs: Drawing | Camera
                 Row(
                     modifier = Modifier
@@ -391,13 +484,17 @@ fun TonyModeWorkspace(
                         .background(Color(tokens.panel))
                         .border(0.5.dp, Color(tokens.border))
                 ) {
-                    if (rightNodePanel?.collapsed == false && rightNodePanel.region == DockRegion.RIGHT) {
+                    if (showRightNode) {
                         StudioDockPanelHeader(
                             title = "Node View",
                             panelId = "tony_node_view",
                             tokens = tokens,
                             onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
-                            onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) }
+                            onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) },
+                            onHeaderDragStart = onHeaderDragStart,
+                            onHeaderDragMove = onHeaderDragMove,
+                            onHeaderDragEnd = onHeaderDragEnd,
+                            onHeaderDragCancel = onHeaderDragCancel
                         )
                         HarmonyNodeViewPanel(
                             state = harmonyState,
@@ -406,6 +503,25 @@ fun TonyModeWorkspace(
                             textColor = Color(tokens.text),
                             onUpdateState = onUpdateHarmony,
                             modifier = Modifier.weight(0.52f).fillMaxWidth()
+                        )
+                    }
+                    if (timelineOnRight) {
+                        StudioDockPanelHeader(
+                            title = if (showXsheet) "Xsheet" else "Timeline",
+                            panelId = "tony_timeline",
+                            tokens = tokens,
+                            onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
+                            onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) },
+                            onHeaderDragStart = onHeaderDragStart,
+                            onHeaderDragMove = onHeaderDragMove,
+                            onHeaderDragEnd = onHeaderDragEnd,
+                            onHeaderDragCancel = onHeaderDragCancel
+                        )
+                        HarmonyAuthenticTimeline(
+                            project, currentFrameIndex, activeLayerIndex, isPlaying, onionSkinEnabled, showXsheet, palette,
+                            onSelectFrame, onSelectLayer, onToggleLayerVis, onToggleLayerLock, onTogglePlay, onPrevFrame, onNextFrame,
+                            onAddFrame, onDuplicateFrame, onDeleteFrame, onAddPeg, onToggleOnion, onToggleXsheet, onSetHold, onChangeFps,
+                            Modifier.weight(0.45f).fillMaxWidth()
                         )
                     }
 
@@ -536,19 +652,38 @@ fun TonyModeWorkspace(
             }
         }
 
-        // 4. Bottom full-width Timeline / Xsheet
-        if (showBottomTimeline) {
+        // 4. Bottom full-width Timeline / Xsheet (and Node View if snapped bottom)
+        if (timelineOnBottom || nodeOnBottom) {
             DockSplitterHorizontal(Color(tokens.border), Color(tokens.accent)) { dy ->
                 onDockAction("RESIZE_BOTTOM_DOCK", "", DockRegion.BOTTOM, 0f, -dy / density)
             }
             Column(modifier = Modifier.fillMaxWidth().height(bottomDockH.dp).zIndex(2f).clipToBounds()) {
-                StudioDockPanelHeader(
-                    title = if (showXsheet) "Xsheet (Exposure Sheet)" else "Timeline",
-                    panelId = "tony_timeline",
-                    tokens = tokens,
-                    onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
-                    onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) }
-                )
+                if (nodeOnBottom) {
+                    StudioDockPanelHeader(
+                        title = "Node View",
+                        panelId = "tony_node_view",
+                        tokens = tokens,
+                        onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
+                        onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) },
+                        onHeaderDragStart = onHeaderDragStart,
+                        onHeaderDragMove = onHeaderDragMove,
+                        onHeaderDragEnd = onHeaderDragEnd,
+                        onHeaderDragCancel = onHeaderDragCancel
+                    )
+                    HarmonyNodeViewPanel(harmonyState, Color(tokens.panel), Color(tokens.accent), Color(tokens.text), onUpdateHarmony, Modifier.weight(1f).fillMaxWidth())
+                }
+                if (timelineOnBottom) {
+                    StudioDockPanelHeader(
+                        title = if (showXsheet) "Xsheet (Exposure Sheet)" else "Timeline",
+                        panelId = "tony_timeline",
+                        tokens = tokens,
+                        onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
+                        onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) },
+                        onHeaderDragStart = onHeaderDragStart,
+                        onHeaderDragMove = onHeaderDragMove,
+                        onHeaderDragEnd = onHeaderDragEnd,
+                        onHeaderDragCancel = onHeaderDragCancel
+                    )
                 if (showXsheet) {
                     HarmonyXsheetPanel(
                         project, harmonyState, currentFrameIndex,
@@ -581,6 +716,7 @@ fun TonyModeWorkspace(
                         onChangeFps = onChangeFps,
                         modifier = Modifier.weight(1f).fillMaxWidth()
                     )
+                }
                 }
             }
         }

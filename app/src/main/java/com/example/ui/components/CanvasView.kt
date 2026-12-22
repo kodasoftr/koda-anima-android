@@ -2280,7 +2280,7 @@ fun CanvasView(
                     clipBoundsWidth = pW,
                     clipBoundsHeight = pH
                 )
-                if (currentPoints.size <= 1200) {
+                if (cacheHolder.lastRenderedStrokeIdx == 0) {
                     sCanvas.drawColor(AndroidColor.TRANSPARENT, PorterDuff.Mode.CLEAR)
                     sCanvas.save()
                     sCanvas.concat(sessionVpMat)
@@ -2292,7 +2292,7 @@ fun CanvasView(
                 } else {
                     val startIdx = max(0, cacheHolder.lastRenderedStrokeIdx - 2)
                     val endIdx = currentPoints.lastIndex
-                    if (endIdx > cacheHolder.lastRenderedStrokeIdx || currentPoints.size == 1) {
+                    if (endIdx > cacheHolder.lastRenderedStrokeIdx - 1 || currentPoints.size == 1) {
                         sCanvas.save()
                         sCanvas.concat(sessionVpMat)
                         KodanimaGraphicsEngine.drawStrokeSegmentRange(
@@ -2310,7 +2310,9 @@ fun CanvasView(
             val prev = currentPoints[currentPoints.lastIndex]
             val dx = x - prev.x
             val dy = y - prev.y
-            return (dx * dx + dy * dy) >= 1.3f || abs(pressure - prev.pressure) >= 0.06f
+            val spacing = NativeRustBridge.computeBrushDabSpacingPx(curEffToolSize * 0.5f, 0.14f)
+            val minDistSq = spacing * spacing
+            return (dx * dx + dy * dy) >= minDistSq || abs(pressure - prev.pressure) >= 0.06f
         }
 
         fun applyPerspectiveSnapIfEnabled(pt: Offset): Offset {

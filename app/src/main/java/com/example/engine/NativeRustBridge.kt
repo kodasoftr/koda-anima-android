@@ -903,6 +903,35 @@ object NativeRustBridge {
     @JvmStatic
     external fun nativeClipEffectiveFillExpandPx(areaScalingPx: Int): Int
 
+    @JvmStatic
+    external fun nativeComputeDockSnapZoneJson(
+        profileId: String,
+        panelId: String,
+        cursorXDp: Float,
+        cursorYDp: Float,
+        viewportWDp: Float,
+        viewportHDp: Float
+    ): String?
+
+    @JvmStatic
+    external fun nativeResolveThreeWheelThemeTokensJson(
+        bgArgb: Int,
+        panelArgb: Int,
+        accentArgb: Int
+    ): String?
+
+    @JvmStatic
+    external fun nativeComputeBrushDabSpacingPx(radiusPx: Float, baseSpacingRatio: Float): Float
+
+    @JvmStatic
+    external fun nativeBrushTipMask(
+        radiusPx: Float,
+        hardness: Float,
+        shapeId: Int,
+        angleRad: Float,
+        outSide: IntArray
+    ): ByteArray?
+
     /**
      * Task 1: Sutherland-Hodgman 3D near-plane clipper (`camZ >= nearZ`) across Rust JNI or pure-Kotlin math.
      * Prevents perspective sign-flips, bow-tie homographies, and duplicate ghost layers when zooming close.
@@ -4976,6 +5005,29 @@ object NativeRustBridge {
                 }
                 p.put("region", target); p.put("visible", true)
             }
+            "SNAP_DROP" -> findPanel()?.let { p ->
+                val snap = computeDockSnapZone(profileId, panelId, da, db, viewportWDp, viewportHDp)
+                val target = when (snap.zone) {
+                    "LEFT" -> "LEFT"
+                    "RIGHT" -> "RIGHT"
+                    "TOP" -> "TOP"
+                    "BOTTOM" -> "BOTTOM"
+                    "CENTER_TAB" -> "RIGHT"
+                    else -> "FLOATING"
+                }
+                p.put("collapsed", false)
+                p.put("visible", true)
+                p.put("region", target)
+                if (target != "FLOATING") {
+                    p.put("restore_region", target)
+                    if (snap.zone == "CENTER_TAB" && snap.targetPanelId.isNotBlank()) {
+                        p.put("tab_group", snap.targetPanelId)
+                    }
+                } else {
+                    p.put("float_x", snap.previewXDp.toDouble())
+                    p.put("float_y", snap.previewYDp.toDouble())
+                }
+            }
             "RESIZE_LEFT_DOCK" -> obj.put("left_dock_dp", obj.optDouble("left_dock_dp", 140.0) + da)
             "RESIZE_RIGHT_DOCK" -> obj.put("right_dock_dp", obj.optDouble("right_dock_dp", 170.0) + da)
             "RESIZE_TOP_DOCK" -> obj.put("top_dock_dp", obj.optDouble("top_dock_dp", 110.0) + da)
@@ -5227,6 +5279,192 @@ object NativeRustBridge {
             } catch (_: Throwable) {}
         }
         return areaScalingPx.coerceIn(-8, 12)
+    }
+
+    // --- Unified DockManager SnapZone, 3-Wheel Theme Resolver & BrushTipCache (1:1 Kotlin mirrors) ---
+
+    data class DockSnapPreview(
+        val zone: String,
+        val label: String,
+        val targetPanelId: String,
+        val previewXDp: Float,
+        val previewYDp: Float,
+        val previewWDp: Float,
+        val previewHDp: Float
+    )
+
+    fun computeDockSnapZone(
+        profileId: String,
+        panelId: String,
+        cursorXDp: Float,
+        cursorYDp: Float,
+        viewportWDp: Float,
+        viewportHDp: Float
+    ): DockSnapPreview {
+        if (isNativeAvailable()) {
+            try {
+                nativeComputeDockSnapZoneJson(profileId, panelId, cursorXDp, cursorYDp, viewportWDp, viewportHDp)
+                    ?.takeIf { it.isNotBlank() }?.let { raw ->
+                        val o = org.json.JSONObject(raw)
+                        return DockSnapPreview(
+                            zone = o.optString("zone", "FLOATING"),
+                            label = o.optString("label", "Janela Flutuante"),
+                            targetPanelId = o.optString("target_panel_id", ""),
+                            previewXDp = o.optDouble("preview_x_dp", 24.0).toFloat(),
+                            previewYDp = o.optDouble("preview_y_dp", 48.0).toFloat(),
+                            previewWDp = o.optDouble("preview_w_dp", 200.0).toFloat(),
+                            previewHDp = o.optDouble("preview_h_dp", 200.0).toFloat()
+                        )
+                    }
+            } catch (_: Throwable) {}
+        }
+        val vw = if (viewportWDp.isFinite() && viewportWDp > 0f) viewportWDp.coerceAtLeast(280f) else 800f
+        val vh = if (viewportHDp.isFinite() && viewportHDp > 0f) viewportHDp.coerceAtLeast(320f) else 420f
+        val cx = (if (cursorXDp.isFinite()) cursorXDp else vw * 0.5f).coerceIn(0f, vw)
+        val cy = (if (cursorYDp.isFinite()) cursorYDp else vh * 0.5f).coerceIn(0f, vh)
+        val edgeX = (vw * 0.16f).coerceIn(48f, 140f)
+        val edgeY = (vh * 0.17f).coerceIn(56f, 130f)
+        val sideW = (vw * 0.28f).coerceIn(110f, 220f)
+        val barH = (vh * 0.24f).coerceIn(84f, 160f)
+
+        return when {
+            cx <= edgeX -> DockSnapPreview("LEFT", "Acoplar à Esquerda", "", 4f, 40f, sideW, (vh - 56f).coerceAtLeast(120f))
+            cx >= vw - edgeX -> DockSnapPreview("RIGHT", "Acoplar à Direita", "", (vw - sideW - 4f).coerceAtLeast(4f), 40f, sideW, (vh - 56f).coerceAtLeast(120f))
+            cy <= edgeY -> DockSnapPreview("TOP", "Acoplar no Topo", "", 12f, 44f, (vw - 24f).coerceAtLeast(160f), barH)
+            cy >= vh - edgeY -> DockSnapPreview("BOTTOM", "Acoplar na Base", "", 12f, (vh - barH - 8f).coerceAtLeast(40f), (vw - 24f).coerceAtLeast(160f), barH)
+            else -> {
+                val fw = (vw * 0.42f).coerceIn(180f, 260f)
+                val fh = (vh * 0.40f).coerceIn(140f, 240f)
+                DockSnapPreview(
+                    zone = "FLOATING",
+                    label = "Janela Flutuante",
+                    targetPanelId = "",
+                    previewXDp = (cx - fw * 0.5f).coerceIn(8f, (vw - fw - 8f).coerceAtLeast(8f)),
+                    previewYDp = (cy - 18f).coerceIn(40f, (vh - fh - 8f).coerceAtLeast(40f)),
+                    previewWDp = fw,
+                    previewHDp = fh
+                )
+            }
+        }
+    }
+
+    fun resolveThreeWheelThemeTokens(
+        bgArgb: Long,
+        panelArgb: Long,
+        accentArgb: Long
+    ): com.example.model.RustThemeTokens {
+        if (isNativeAvailable()) {
+            try {
+                nativeResolveThreeWheelThemeTokensJson(bgArgb.toInt(), panelArgb.toInt(), accentArgb.toInt())
+                    ?.takeIf { it.isNotBlank() }?.let { raw ->
+                        val o = org.json.JSONObject(raw)
+                        if (o.has("bg") && o.has("panel")) {
+                            return com.example.model.RustThemeTokens(
+                                bg = o.optLong("bg", bgArgb),
+                                panel = o.optLong("panel", panelArgb),
+                                panelAlt = o.optLong("panel_alt", panelArgb),
+                                header = o.optLong("header", panelArgb),
+                                border = o.optLong("border", 0xFF3A3F4B),
+                                accent = o.optLong("accent", accentArgb),
+                                accentFg = o.optLong("accent_fg", 0xFFFFFFFF),
+                                timelineSelection = o.optLong("timeline_selection", accentArgb),
+                                pasteboard = o.optLong("pasteboard", bgArgb),
+                                icon = o.optLong("icon", 0xFFDADDE5),
+                                text = o.optLong("text", 0xFFF2F4F8),
+                                textDim = o.optLong("text_dim", 0xFF9EA4B0),
+                                canvasBackdrop = o.optLong("canvas_backdrop", bgArgb),
+                                playhead = o.optLong("playhead", 0xFFE5484D),
+                                warning = o.optLong("warning", 0xFFF5A623),
+                                danger = o.optLong("danger", 0xFFE5484D)
+                            )
+                        }
+                    }
+            } catch (_: Throwable) {}
+        }
+        val r = ((bgArgb shr 16) and 0xFF) / 255f
+        val g = ((bgArgb shr 8) and 0xFF) / 255f
+        val b = (bgArgb and 0xFF) / 255f
+        val lum = 0.2126f * r + 0.7152f * g + 0.0722f * b
+        val isLight = lum > 0.52f
+        val textArgb = if (isLight) 0xFF14171EL else 0xFFF2F4F8L
+        return resolveThemeTokens(bg = bgArgb, panel = panelArgb, accent = accentArgb, text = textArgb, isLight = isLight)
+    }
+
+    fun computeBrushDabSpacingPx(radiusPx: Float, baseSpacingRatio: Float = 0.22f): Float {
+        if (isNativeAvailable()) {
+            try {
+                val res = nativeComputeBrushDabSpacingPx(radiusPx, baseSpacingRatio)
+                if (res.isFinite() && res >= 0.5f) return res
+            } catch (_: Throwable) {}
+        }
+        val r = if (radiusPx.isFinite()) radiusPx.coerceIn(0.5f, 256f) else 2f
+        val ratio = if (baseSpacingRatio.isFinite()) baseSpacingRatio.coerceIn(0.08f, 1.5f) else 0.22f
+        return (r * ratio).coerceAtLeast(1.25f)
+    }
+
+    private data class TipCacheKey(val r: Int, val hq: Int, val shape: Int, val aq: Int)
+    private val kotlinTipCache = java.util.LinkedHashMap<TipCacheKey, Pair<Int, ByteArray>>(32, 0.75f, true)
+
+    fun getCachedBrushTipMask(
+        radiusPx: Float,
+        hardness: Float = 0.85f,
+        shapeId: Int = 0,
+        angleRad: Float = 0f
+    ): Pair<Int, ByteArray> {
+        val r = kotlin.math.round(if (radiusPx.isFinite()) radiusPx.coerceIn(1f, 128f) else 4f).toInt()
+        val hq = kotlin.math.round((if (hardness.isFinite()) hardness.coerceIn(0f, 1f) else 0.85f) * 20f).toInt()
+        val shape = shapeId.coerceIn(0, 2)
+        val twoPi = (Math.PI * 2.0).toFloat()
+        val aq = kotlin.math.round((((if (angleRad.isFinite()) angleRad else 0f) % twoPi + twoPi) % twoPi) / twoPi * 36f).toInt() % 36
+        if (isNativeAvailable()) {
+            try {
+                val sideOut = IntArray(1)
+                val data = nativeBrushTipMask(radiusPx, hardness, shape, angleRad, sideOut)
+                if (data != null && sideOut[0] >= 3 && data.size == sideOut[0] * sideOut[0]) {
+                    return sideOut[0] to data
+                }
+            } catch (_: Throwable) {}
+        }
+        val key = TipCacheKey(r, hq, shape, aq)
+        synchronized(kotlinTipCache) {
+            kotlinTipCache[key]?.let { return it }
+            val side = (r * 2 + 2).coerceIn(3, 258)
+            val half = (side - 1) * 0.5f
+            val hard = (hq / 20f).coerceIn(0f, 1f)
+            val ang = (aq / 36f) * twoPi
+            val ca = cos(ang)
+            val sa = sin(ang)
+            val rx = r.toFloat().coerceAtLeast(1f)
+            val ry = if (shape == 1) (rx * 0.42f).coerceAtLeast(1f) else rx
+            val alpha = ByteArray(side * side)
+            for (y in 0 until side) {
+                val dy = y - half
+                for (x in 0 until side) {
+                    val dx = x - half
+                    val lx = (dx * ca + dy * sa) / rx
+                    val ly = (-dx * sa + dy * ca) / ry
+                    val dist = kotlin.math.sqrt(lx * lx + ly * ly)
+                    if (dist >= 1f) continue
+                    val edge: Float = if (hard >= 0.99f) {
+                        if (dist <= 0.94f) 1f else (1f - dist) / 0.06f
+                    } else {
+                        val inner = hard.coerceIn(0f, 0.95f)
+                        if (dist <= inner) 1f else {
+                            val t = ((dist - inner) / (1f - inner).coerceAtLeast(0.001f)).coerceIn(0f, 1f)
+                            1f - t * t * (3f - 2f * t)
+                        }
+                    }
+                    alpha[y * side + x] = kotlin.math.round(edge * 255f).toInt().coerceIn(0, 255).toByte()
+                }
+            }
+            val pair = side to alpha
+            if (kotlinTipCache.size >= 96) {
+                val it = kotlinTipCache.entries.iterator()
+                if (it.hasNext()) { it.next(); it.remove() }
+            }
+            kotlinTipCache[key] = pair
+            return pair
+        }
     }
 }
 
