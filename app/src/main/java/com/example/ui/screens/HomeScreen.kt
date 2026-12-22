@@ -94,6 +94,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -825,91 +827,67 @@ fun HomeScreen(
                 label = "create_pill_scale"
             )
 
-            Surface(
+            Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 18.dp, start = 16.dp, end = 16.dp)
+                    .padding(bottom = 20.dp)
                     .testTag("home_floating_bottom_tray"),
-                shape = RoundedCornerShape(28.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-                tonalElevation = 8.dp,
-                shadowElevation = 16.dp
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    onClick = { projectFilePicker.launch(arrayOf("application/json", "*/*")) },
+                    interactionSource = importInteraction,
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                    ),
+                    tonalElevation = 4.dp,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .size(52.dp)
+                        .graphicsLayer(scaleX = importScale, scaleY = importScale)
+                        .testTag("home_import_file_button")
+                        .semantics { contentDescription = "Importar projeto" }
                 ) {
-                    Surface(
-                        onClick = { projectFilePicker.launch(arrayOf("application/json", "*/*")) },
-                        interactionSource = importInteraction,
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        tonalElevation = 2.dp,
-                        shadowElevation = 2.dp,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .graphicsLayer(scaleX = importScale, scaleY = importScale)
-                            .testTag("home_import_file_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            ImportWindowPapersIcon(
-                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                accentColor = CyanAccent,
-                                size = 22.dp
-                            )
-                            Text(
-                                text = "Importar",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                maxLines = 1
-                            )
-                        }
+                    Box(contentAlignment = Alignment.Center) {
+                        ImportWindowPapersIcon(
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            accentColor = CyanAccent,
+                            size = 24.dp
+                        )
                     }
+                }
 
-                    Surface(
-                        onClick = { showUnifiedCreatorModal = true },
-                        interactionSource = createInteraction,
-                        shape = RoundedCornerShape(20.dp),
-                        color = Color.Transparent,
-                        shadowElevation = 6.dp,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .graphicsLayer(scaleX = createScale, scaleY = createScale)
-                            .background(
-                                brush = Brush.horizontalGradient(
-                                    colors = listOf(
-                                        MaterialTheme.colorScheme.primary,
-                                        CyanAccent.copy(alpha = 0.92f)
-                                    )
-                                ),
-                                shape = RoundedCornerShape(20.dp)
-                            )
-                            .testTag("home_create_project_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            NewProjectPaperIcon(
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                accentColor = NeonGreen,
-                                size = 22.dp
-                            )
-                            Text(
-                                text = "Criar Projeto",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                maxLines = 1
-                            )
-                        }
+                Surface(
+                    onClick = { showUnifiedCreatorModal = true },
+                    interactionSource = createInteraction,
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color.Transparent,
+                    shadowElevation = 10.dp,
+                    modifier = Modifier
+                        .size(52.dp)
+                        .graphicsLayer(scaleX = createScale, scaleY = createScale)
+                        .background(
+                            brush = Brush.linearGradient(
+                                colors = listOf(
+                                    MaterialTheme.colorScheme.primary,
+                                    CyanAccent.copy(alpha = 0.92f)
+                                )
+                            ),
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        .testTag("home_create_project_button")
+                        .semantics { contentDescription = "Criar projeto" }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        NewProjectPaperIcon(
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            accentColor = NeonGreen,
+                            size = 24.dp
+                        )
                     }
                 }
             }
