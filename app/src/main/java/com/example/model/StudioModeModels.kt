@@ -162,7 +162,12 @@ data class TonyModeState(
     ),
     val selectedSwatchId: String = "sw_ink",
     val pivotLocked: Boolean = true,
-    val rightBottomTab: Int = 0 // 0=Colour, 1=Tool Properties, 2=Pegs/Deform, 3=Subst
+    val rightBottomTab: Int = 0, // 0=Colour, 1=Tool Properties, 2=Pegs/Deform, 3=Subst
+    val loopEnabled: Boolean = true,
+    val safeFrameEnabled: Boolean = false,
+    val stopMotionKeyframes: Boolean = false,
+    val playStartFrame: Int = 0,
+    val playStopFrame: Int = -1 // -1 = last project frame
 )
 
 // ----------------------------------------------------------------------------
@@ -213,7 +218,9 @@ data class ClipModeState(
     val vectorEraserMode: ClipVectorEraserMode = ClipVectorEraserMode.INTERSECTION,
     val colorTab: Int = 0, // 0=Wheel, 1=Color Set, 2=Color Slider
     val timelineTab: Int = 0, // 0=Timeline, 1=All sides view
-    val subViewOpen: Boolean = false
+    val subViewOpen: Boolean = false,
+    val postCorrection: Int = 2,
+    val subViewFlipH: Boolean = false
 )
 
 // ----------------------------------------------------------------------------
@@ -244,7 +251,9 @@ data class ClipNeoState(
     val onionAfter: Int = 1,
     val onionAlpha: Float = 0.35f,
     val layerBlendLabels: Map<Int, String> = emptyMap(),
-    val moreMenuExpanded: Boolean = false
+    val moreMenuExpanded: Boolean = false,
+    val paperGridVisible: Boolean = false,
+    val stageSettingsOpen: Boolean = false
 )
 
 // ----------------------------------------------------------------------------
@@ -314,5 +323,7 @@ data class FlaxNeoState(
         FlaxSymbolEntry("sym_fx", "Spark_Loop", FlaxSymbolKind.MOVIE_CLIP),
         FlaxSymbolEntry("sym_btn", "Start_Btn", FlaxSymbolKind.BUTTON)
     ),
-    val outputLog: List<String> = listOf("Stage ready • 24.0 fps • No errors.")
+    val outputLog: List<String> = listOf("Stage ready • 24.0 fps • No errors."),
+    val onionOutlines: Boolean = false,
+    val editMultipleFrames: Boolean = false
 )

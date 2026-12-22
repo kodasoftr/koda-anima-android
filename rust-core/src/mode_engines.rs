@@ -89,20 +89,25 @@ pub fn resolve_theme_tokens(bg: u32, panel: u32, accent: u32, text: u32, is_ligh
             danger: 0xFFD32F2F,
         }
     } else {
+        let is_oled = rel_luminance(bg) < 0.015 && rel_luminance(panel) < 0.06;
         ResolvedThemeTokens {
             bg,
             panel,
-            panel_alt: lerp_rgb(panel, 0xFFFFFFFF, 0.07, 255),
-            header: lerp_rgb(panel, 0xFF000000, 0.26, 255),
-            border: lerp_rgb(panel, text, 0.18, 255),
+            panel_alt: lerp_rgb(panel, 0xFFFFFFFF, if is_oled { 0.08 } else { 0.07 }, 255),
+            header: if is_oled {
+                lerp_rgb(panel, 0xFFFFFFFF, 0.035, 255)
+            } else {
+                lerp_rgb(panel, 0xFF000000, 0.26, 255)
+            },
+            border: lerp_rgb(panel, text, if is_oled { 0.22 } else { 0.18 }, 255),
             accent,
             accent_fg: if rel_luminance(accent) > 0.58 { 0xFF101216 } else { 0xFFFFFFFF },
             timeline_selection: (accent & 0x00FFFFFF) | (0x55 << 24),
-            pasteboard: lerp_rgb(bg, 0xFF000000, 0.22, 255),
+            pasteboard: if is_oled { 0xFF040406 } else { lerp_rgb(bg, 0xFF000000, 0.22, 255) },
             icon: lerp_rgb(text, panel, 0.10, 255),
             text,
             text_dim: (text & 0x00FFFFFF) | (0xA8 << 24),
-            canvas_backdrop: lerp_rgb(bg, 0xFF000000, 0.36, 255),
+            canvas_backdrop: if is_oled { 0xFF020203 } else { lerp_rgb(bg, 0xFF000000, 0.36, 255) },
             playhead: 0xFFE5484D,
             warning: 0xFFFFD166,
             danger: 0xFFFF6B6B,
@@ -539,8 +544,54 @@ pub fn resolve_three_wheel_theme_tokens_json(bg_argb: u32, panel_argb: u32, acce
     let text_argb = if is_light { 0xFF14171Eu32 } else { 0xFFF2F4F8u32 };
     let t = resolve_theme_tokens(bg_argb, panel_argb, accent_argb, text_argb, is_light);
     format!(
-        "{{\"bg\":{},\"panel\":{},\"panel_alt\":{},\"header\":{},\"border\":{},\"accent\":{},\"accent_fg\":{},\"text\":{},\"text_dim\":{},\"icon\":{},\"pasteboard\":{},\"canvas_backdrop\":{},\"timeline_selection\":{},\"danger\":{},\"warning\":{},\"is_light\":{}}}",
-        t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8], t[9], t[10], t[11], t[12], t[13], t[14], is_light
+        "{{\"bg\":{},\"panel\":{},\"panel_alt\":{},\"header\":{},\"border\":{},\"accent\":{},\"accent_fg\":{},\"timeline_selection\":{},\"pasteboard\":{},\"icon\":{},\"text\":{},\"text_dim\":{},\"canvas_backdrop\":{},\"playhead\":{},\"warning\":{},\"danger\":{},\"is_light\":{}}}",
+        t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8], t[9], t[10], t[11], t[12], t[13], t[14], t[15], is_light
     )
 }
+
+/// Evaluates effective Art Layer opacity in **Tony Mode**:
+/// - In `Camera` view (`drawing_view_isolated == false`), all visible Art Layers render at `1.0`.
+/// - In `Drawing` view (`drawing_view_isolated == true`), the active Art Layer renders at `1.0`
+///   and inactive Art Layers attenuate to `0.18` (authentic Light Table dimming).
+pub fn tony_eval_art_layer_alpha(
+    active_layer_id: i32,
+    target_layer_id: i32,
+    drawing_view_isolated: bool,
+) -> f32 {
+    if !drawing_view_isolated || active_layer_id == target_layer_id {
+        1.0
+    } else {
+        0.18
+    }
+}
+
+/// Transforms an ARGB color according to **Clip Mode** `Expression Color`:
+/// `0 = Color` (identity), `1 = Gray` (Rec.709 grayscale), `2 = Monochrome` (binary threshold).
+pub fn clip_expression_color_argb(src_argb: u32, expr_mode_id: i32) -> u32 {
+    let a = (src_argb >> 24) & 0xFF;
+    match expr_mode_id {
+        1 => {
+            let l = rel_luminance(src_argb);
+            rgb_pack(a as u8, l, l, l)
+        }
+        2 => {
+            let l = if rel_luminance(src_argb) >= 0.50 { 1.0 } else { 0.0 };
+            rgb_pack(a as u8, l, l, l)
+        }
+        _ => src_argb,
+    }
+}
+
+/// Generates normalized curve Y samples (`steps + 1` floats in `0..=1`) for **Flax Neo**
+/// Tween easing preview inside the `Properties` inspector.
+pub fn flax_eval_ease_curve_points(tween_mode: i32, ease_neg1_to_1: f32, steps: i32) -> Vec<f32> {
+    let n = steps.clamp(2, 64) as usize;
+    let mut out = Vec::with_capacity(n + 1);
+    for i in 0..=n {
+        let t = i as f32 / n as f32;
+        out.push(eval_flax_tween_progress(t, tween_mode, ease_neg1_to_1));
+    }
+    out
+}
+
 

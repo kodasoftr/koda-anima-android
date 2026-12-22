@@ -327,7 +327,21 @@ fun ClipModeWorkspace(
                             modifier = Modifier.fillMaxWidth().background(Color(tokens.bg).copy(0.45f)).border(0.5.dp, Color(tokens.border)).padding(2.dp),
                             verticalArrangement = Arrangement.spacedBy(1.dp)
                         ) {
-                            BrushPreset.ALL_NATIVE_PRESETS.take(6).forEach { preset ->
+                            val catPresets = when (clipState.toolCategory) {
+                                "Pen" -> BrushPreset.ALL_NATIVE_PRESETS.filter {
+                                    it.toolType == ToolType.PEN || it.shortLabel.contains("Pen", true) || it.shortLabel.contains("Ink", true)
+                                }
+                                "Marker" -> BrushPreset.ALL_NATIVE_PRESETS.filter {
+                                    it.shortLabel.contains("Marker", true) || it.shortLabel.contains("Chalk", true) || it.shortLabel.contains("Basic", true) || it.shortLabel.contains("Pencil", true)
+                                }
+                                "Eraser" -> BrushPreset.ALL_NATIVE_PRESETS.filter {
+                                    it.shortLabel.contains("Airbrush", true) || it.shortLabel.contains("Wet", true) || it.shortLabel.contains("Basic", true) || it.shortLabel.contains("Glaze", true)
+                                }
+                                else -> BrushPreset.ALL_NATIVE_PRESETS.filter {
+                                    it.toolType == ToolType.BRUSH || it.shortLabel.contains("Peaches", true) || it.shortLabel.contains("Dry", true) || it.shortLabel.contains("Glaze", true)
+                                }
+                            }.ifEmpty { BrushPreset.ALL_NATIVE_PRESETS }.take(7)
+                            catPresets.forEach { preset ->
                                 val sel = preset.id == activePresetId
                                 Row(
                                     modifier = Modifier
@@ -373,6 +387,9 @@ fun ClipModeWorkspace(
                             ClipSliderRow("Opacity", "${(brushOpacity * 100).toInt()}%", brushOpacity.coerceIn(0.05f, 1f), 0.05f..1f, tokens, onChangeBrushOpacity)
                             ClipSliderRow("Stabilization", "${studioParams.stabilization}", studioParams.stabilization.toFloat(), 0f..100f, tokens) {
                                 onUpdateStudioParams(studioParams.copy(stabilization = it.toInt()))
+                            }
+                            ClipSliderRow("Post Correction", "L${clipState.postCorrection}", clipState.postCorrection.toFloat(), 0f..5f, tokens) {
+                                onUpdateClip(clipState.copy(postCorrection = it.toInt()))
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text("Anti-alias", color = Color(tokens.textDim), fontSize = 7.2.sp)
@@ -581,7 +598,20 @@ fun ClipModeWorkspace(
                                 )
                             }
                         )
-                        CspNavigatorWidget(project, currentFrameIndex, zoom, panX, panY, rotation, palette, onSetZoom, onSetRotation, onFlipH, onResetView)
+                        if (clipState.subViewOpen) {
+                            CspSubViewWidget(
+                                project = project,
+                                currentFrameIndex = currentFrameIndex,
+                                currentColor = currentColor,
+                                flippedH = clipState.subViewFlipH,
+                                tokens = tokens,
+                                onToggleFlipH = { onUpdateClip(clipState.copy(subViewFlipH = !clipState.subViewFlipH)) },
+                                onSelectFrame = onSelectFrame,
+                                onPickColor = onSelectColor
+                            )
+                        } else {
+                            CspNavigatorWidget(project, currentFrameIndex, zoom, panX, panY, rotation, palette, onSetZoom, onSetRotation, onFlipH, onResetView)
+                        }
                     }
 
                     // Layer Property (Border Effect, Tone screentone, Expression Color, Reference Layer)
@@ -615,6 +645,30 @@ fun ClipModeWorkspace(
                         if (clipState.borderMode != ClipBorderMode.NONE) {
                             ClipSliderRow("Thickness", "${clipState.borderThicknessPx.toInt()}px", clipState.borderThicknessPx, 1f..20f, tokens) {
                                 onUpdateClip(clipState.copy(borderThicknessPx = it))
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Edge", color = Color(tokens.textDim), fontSize = 6.5.sp)
+                                listOf(0xFFFFFFFFL, 0xFF000000L, 0xFF3FA9F5L, 0xFFFF3B5CL, 0xFFFFD166L).forEach { ec ->
+                                    Box(
+                                        Modifier
+                                            .size(12.dp)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(Color(ec))
+                                            .border(if (clipState.borderColorArgb == ec) 1.4.dp else 0.5.dp, if (clipState.borderColorArgb == ec) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(2.dp))
+                                            .clickable { onUpdateClip(clipState.copy(borderColorArgb = ec)) }
+                                    )
+                                }
+                            }
+                        }
+                        if (clipState.toneEnabled) {
+                            ClipSliderRow("Frequency", "${clipState.toneFrequencyLpi.toInt()} LPI", clipState.toneFrequencyLpi, 20f..120f, tokens) {
+                                onUpdateClip(clipState.copy(toneFrequencyLpi = it))
+                            }
+                            ClipSliderRow("Density", "${(clipState.toneDensity * 100f).toInt()}%", clipState.toneDensity, 0.05f..0.95f, tokens) {
+                                onUpdateClip(clipState.copy(toneDensity = it))
+                            }
+                            ClipSliderRow("Angle", "${clipState.toneAngleDeg.toInt()}°", clipState.toneAngleDeg, 0f..90f, tokens) {
+                                onUpdateClip(clipState.copy(toneAngleDeg = it))
                             }
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -652,7 +706,11 @@ fun ClipModeWorkspace(
                             ) { Text("Clip", color = Color(tokens.accent), fontSize = 6.4.sp, fontWeight = FontWeight.Bold) }
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Expr.", color = Color(tokens.textDim), fontSize = 6.8.sp)
+                            val exprPreview = NativeRustBridge.clipExpressionColorArgb(currentColor.toInt(), clipState.expressionColor.ordinal)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Box(Modifier.size(9.dp).background(Color(exprPreview.toLong() and 0xFFFFFFFFL)).border(0.5.dp, Color(tokens.border)))
+                                Text("Expr.", color = Color(tokens.textDim), fontSize = 6.8.sp)
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                                 ClipExpressionColor.entries.forEach { ec ->
                                     val sel = clipState.expressionColor == ec
@@ -692,7 +750,8 @@ fun ClipModeWorkspace(
                             onChangeOpacity = onChangeLayerOpacity,
                             onChangeBlendMode = { idx, modeId -> onUpdateStudioParams(studioParams.copy(layerBlendModes = studioParams.layerBlendModes + (idx to modeId))) },
                             onOpenFullLayers = onOpenFullLayers,
-                            modifier = Modifier.weight(1f).fillMaxWidth()
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            tokens = tokens
                         )
                     }
                 }
@@ -730,27 +789,40 @@ fun ClipModeWorkspace(
                         }
                     }
                 )
-                ClipStudioAuthenticTimeline(
-                    project = project,
-                    currentFrameIndex = currentFrameIndex,
-                    activeLayerIndex = activeLayerIndex,
-                    isPlaying = isPlaying,
-                    onionSkinEnabled = onionSkinEnabled,
-                    lightTableEnabled = lightTableEnabled,
-                    palette = palette,
-                    onSelectFrame = onSelectFrame,
-                    onSelectLayer = onSelectLayer,
-                    onToggleLayerVis = onToggleLayerVis,
-                    onTogglePlay = onTogglePlay,
-                    onPrevFrame = onPrevFrame,
-                    onNextFrame = onNextFrame,
-                    onAddCel = onAddCel,
-                    onDuplicateCel = onDuplicateCel,
-                    onDeleteCel = onDeleteCel,
-                    onToggleOnion = onToggleOnion,
-                    onToggleLightTable = onToggleLightTable,
-                    modifier = Modifier.weight(1f).fillMaxWidth()
-                )
+                if (clipState.timelineTab == 1) {
+                    CspAllSidesViewPanel(
+                        project = project,
+                        currentFrameIndex = currentFrameIndex,
+                        lightTableEnabled = lightTableEnabled,
+                        tokens = tokens,
+                        onSelectFrame = onSelectFrame,
+                        onToggleLightTable = onToggleLightTable,
+                        onAddCel = onAddCel,
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                    )
+                } else {
+                    ClipStudioAuthenticTimeline(
+                        project = project,
+                        currentFrameIndex = currentFrameIndex,
+                        activeLayerIndex = activeLayerIndex,
+                        isPlaying = isPlaying,
+                        onionSkinEnabled = onionSkinEnabled,
+                        lightTableEnabled = lightTableEnabled,
+                        palette = palette,
+                        onSelectFrame = onSelectFrame,
+                        onSelectLayer = onSelectLayer,
+                        onToggleLayerVis = onToggleLayerVis,
+                        onTogglePlay = onTogglePlay,
+                        onPrevFrame = onPrevFrame,
+                        onNextFrame = onNextFrame,
+                        onAddCel = onAddCel,
+                        onDuplicateCel = onDuplicateCel,
+                        onDeleteCel = onDeleteCel,
+                        onToggleOnion = onToggleOnion,
+                        onToggleLightTable = onToggleLightTable,
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                    )
+                }
             }
         }
     }
@@ -779,3 +851,175 @@ private fun ClipSliderRow(
         )
     }
 }
+
+@Composable
+private fun CspSubViewWidget(
+    project: AnimationProject,
+    currentFrameIndex: Int,
+    currentColor: Long,
+    flippedH: Boolean,
+    tokens: RustThemeTokens,
+    onToggleFlipH: () -> Unit,
+    onSelectFrame: (Int) -> Unit,
+    onPickColor: (Long) -> Unit
+) {
+    val activeFrame = project.frames.getOrNull(currentFrameIndex)
+    val usedColors = androidx.compose.runtime.remember(activeFrame?.id, activeFrame?.layers?.sumOf { it.strokes.size }) {
+        activeFrame?.layers
+            ?.asSequence()
+            ?.flatMap { it.strokes.asSequence() }
+            ?.map { it.color }
+            ?.distinct()
+            ?.take(8)
+            ?.toList()
+            ?.ifEmpty { listOf(currentColor) }
+            ?: listOf(currentColor)
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(tokens.bg).copy(0.4f))
+            .border(0.4.dp, Color(tokens.border))
+            .padding(4.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            listOf(currentFrameIndex - 1, currentFrameIndex, currentFrameIndex + 1).forEach { idx ->
+                val valid = idx in project.frames.indices
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(Color(tokens.panelAlt))
+                        .border(if (idx == currentFrameIndex) 1.dp else 0.4.dp, if (idx == currentFrameIndex) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(3.dp))
+                        .clickable(enabled = valid) { onSelectFrame(idx) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (valid) {
+                        FrameMiniThumbnail(
+                            frame = project.frames[idx],
+                            projectWidth = project.resolution.width,
+                            projectHeight = project.resolution.height,
+                            paperColor = Color(project.canvasBackground.primaryColor),
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Text(
+                            "${idx + 1}",
+                            color = Color(tokens.text),
+                            fontSize = 6.2.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.align(Alignment.TopEnd).background(Color(tokens.header).copy(0.85f)).padding(horizontal = 2.dp)
+                        )
+                    } else {
+                        Text("—", color = Color(tokens.textDim), fontSize = 7.sp)
+                    }
+                }
+            }
+        }
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Cores do Cel", color = Color(tokens.textDim), fontSize = 6.3.sp, fontWeight = FontWeight.Bold)
+            Text(
+                if (flippedH) "Flip H: ON" else "Flip H",
+                color = if (flippedH) Color(tokens.accent) else Color(tokens.textDim),
+                fontSize = 6.3.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.clickable(onClick = onToggleFlipH)
+            )
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            usedColors.forEach { argb ->
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .height(12.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color(argb))
+                        .border(if (argb == currentColor) 1.dp else 0.4.dp, if (argb == currentColor) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(2.dp))
+                        .clickable { onPickColor(argb) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CspAllSidesViewPanel(
+    project: AnimationProject,
+    currentFrameIndex: Int,
+    lightTableEnabled: Boolean,
+    tokens: RustThemeTokens,
+    onSelectFrame: (Int) -> Unit,
+    onToggleLightTable: () -> Unit,
+    onAddCel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .background(Color(tokens.panel))
+            .border(0.5.dp, Color(tokens.border))
+            .padding(5.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Folha de Contato (${project.frames.size} cels)", color = Color(tokens.text), fontSize = 7.8.sp, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(if (lightTableEnabled) tokens.warningColor.copy(0.24f) else Color(tokens.panelAlt))
+                        .border(0.5.dp, if (lightTableEnabled) tokens.warningColor else Color(tokens.border), RoundedCornerShape(3.dp))
+                        .clickable(onClick = onToggleLightTable)
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                ) { Text("Light Table", color = if (lightTableEnabled) tokens.warningColor else Color(tokens.textDim), fontSize = 6.8.sp, fontWeight = FontWeight.Bold) }
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(Color(tokens.accent))
+                        .clickable(onClick = onAddCel)
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                ) { Text("+ Cel", color = tokens.accentFgColor, fontSize = 6.8.sp, fontWeight = FontWeight.Bold) }
+            }
+        }
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            project.frames.forEachIndexed { idx, frame ->
+                val sel = idx == currentFrameIndex
+                val strokeCount = frame.layers.sumOf { it.strokes.size }
+                Column(
+                    modifier = Modifier
+                        .width(86.dp)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(if (sel) tokens.timelineSelectionColor else Color(tokens.panelAlt))
+                        .border(if (sel) 1.5.dp else 0.6.dp, if (sel) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(4.dp))
+                        .clickable { onSelectFrame(idx) }
+                        .padding(3.dp)
+                        .testTag("clip_all_sides_cel_$idx"),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(2.dp))) {
+                        FrameMiniThumbnail(
+                            frame = frame,
+                            projectWidth = project.resolution.width,
+                            projectHeight = project.resolution.height,
+                            paperColor = Color(project.canvasBackground.primaryColor),
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Cel ${idx + 1}", color = if (sel) Color(tokens.accent) else Color(tokens.text), fontSize = 6.8.sp, fontWeight = FontWeight.Bold)
+                        Text("x${frame.holdFrames} • $strokeCount", color = Color(tokens.textDim), fontSize = 6.4.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+

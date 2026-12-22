@@ -2170,20 +2170,69 @@ pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeComputeDoc
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeResolveThreeWheelThemeTokensJson(
-    env: JNIEnv,
-    _cls: JClass,
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeResolveThreeWheelThemeTokensJson<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
     bg_argb: jint,
     panel_argb: jint,
     accent_argb: jint,
-) -> jni::sys::jstring {
-    jni_catch(std::ptr::null_mut(), || {
+) -> JString<'local> {
+    jni_catch(JString::default(), || {
         let json = mode_engines::resolve_three_wheel_theme_tokens_json(
             bg_argb as u32,
             panel_argb as u32,
             accent_argb as u32,
         );
-        env.new_string(json).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+        env.new_string(json).unwrap_or_default()
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeTonyEvalArtLayerAlpha(
+    _env: JNIEnv,
+    _cls: JClass,
+    active_layer_id: jint,
+    target_layer_id: jint,
+    drawing_view_isolated: jboolean,
+) -> jfloat {
+    jni_catch(1.0, || {
+        mode_engines::tony_eval_art_layer_alpha(
+            active_layer_id,
+            target_layer_id,
+            drawing_view_isolated != JNI_FALSE,
+        )
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeClipExpressionColorArgb(
+    _env: JNIEnv,
+    _cls: JClass,
+    src_argb: jint,
+    expr_mode_id: jint,
+) -> jint {
+    jni_catch(src_argb, || {
+        mode_engines::clip_expression_color_argb(src_argb as u32, expr_mode_id) as jint
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeFlaxEvalEaseCurvePoints<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    tween_mode: jint,
+    ease_neg1_to_1: jfloat,
+    steps: jint,
+) -> JFloatArray<'local> {
+    jni_catch(JFloatArray::default(), || {
+        let pts = mode_engines::flax_eval_ease_curve_points(tween_mode, ease_neg1_to_1, steps);
+        let Ok(out) = env.new_float_array(pts.len() as i32) else {
+            return JFloatArray::default();
+        };
+        if env.set_float_array_region(&out, 0, &pts).is_err() {
+            return JFloatArray::default();
+        }
+        out
     })
 }
 

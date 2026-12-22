@@ -182,6 +182,54 @@ fun ThreeWheelThemePickerDialog(
                     }
                 }
 
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        KodanimaTheme.PRETO_OLED to "Preto OLED",
+                        KodanimaTheme.CINZA_CLARO_PC to "Cinza Claro PC",
+                        KodanimaTheme.GRAFITE_PRO to "Grafite Pro"
+                    ).forEach { (preset, shortLabel) ->
+                        val active = !customTheme.enabled && currentTheme == preset
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(preset.bg))
+                                .border(
+                                    width = if (active) 1.5.dp else 0.7.dp,
+                                    color = if (active) Color(preset.accent) else Color(previewTokens.border),
+                                    shape = RoundedCornerShape(6.dp)
+                                )
+                                .clickable {
+                                    bgColor = preset.bg
+                                    panelColor = preset.panel
+                                    accentColor = preset.accent
+                                    onSelectPreset(preset)
+                                }
+                                .padding(horizontal = 6.dp, vertical = 5.dp)
+                                .testTag("theme_quick_${preset.name.lowercase()}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(preset.accent))
+                            )
+                            Text(
+                                shortLabel,
+                                color = Color(preset.text),
+                                fontSize = 8.5.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
                 if (activeTab == 0) {
                     // 3 Independent HSV Chromatic Wheels
                     Row(

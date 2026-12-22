@@ -19,6 +19,21 @@ fun MyApplicationTheme(
     val secondary = Color(kodanimaTheme.secondaryAccent)
 
     val colorScheme = if (kodanimaTheme.isLight) {
+        val surfaceAlt = Color(
+            red = (panel.red * 0.93f).coerceIn(0f, 1f),
+            green = (panel.green * 0.93f).coerceIn(0f, 1f),
+            blue = (panel.blue * 0.94f).coerceIn(0f, 1f)
+        )
+        val surfaceHigh = Color(
+            red = (panel.red * 0.89f).coerceIn(0f, 1f),
+            green = (panel.green * 0.89f).coerceIn(0f, 1f),
+            blue = (panel.blue * 0.90f).coerceIn(0f, 1f)
+        )
+        val surfaceHighest = Color(
+            red = (panel.red * 0.84f).coerceIn(0f, 1f),
+            green = (panel.green * 0.84f).coerceIn(0f, 1f),
+            blue = (panel.blue * 0.85f).coerceIn(0f, 1f)
+        )
         lightColorScheme(
             primary = accent,
             onPrimary = Color.White,
@@ -30,14 +45,14 @@ fun MyApplicationTheme(
             onBackground = text,
             surface = panel,
             onSurface = text,
-            surfaceVariant = Color(0xFFE3E7F0),
+            surfaceVariant = surfaceAlt,
             onSurfaceVariant = text.copy(alpha = 0.72f),
             surfaceContainerLow = panel,
-            surfaceContainer = Color(0xFFF3F5FA),
-            surfaceContainerHigh = Color(0xFFE8ECF5),
-            surfaceContainerHighest = Color(0xFFDCE2EF),
-            outline = accent.copy(alpha = 0.38f),
-            outlineVariant = text.copy(alpha = 0.16f)
+            surfaceContainer = surfaceAlt,
+            surfaceContainerHigh = surfaceHigh,
+            surfaceContainerHighest = surfaceHighest,
+            outline = accent.copy(alpha = 0.42f),
+            outlineVariant = text.copy(alpha = 0.18f)
         )
     } else {
         darkColorScheme(
@@ -60,17 +75,17 @@ fun MyApplicationTheme(
             surfaceContainerLow = panel,
             surfaceContainer = panel,
             surfaceContainerHigh = Color(
-                red = (panel.red + 0.05f).coerceAtMost(1f),
-                green = (panel.green + 0.05f).coerceAtMost(1f),
-                blue = (panel.blue + 0.07f).coerceAtMost(1f)
+                red = (panel.red + 0.06f).coerceAtMost(1f),
+                green = (panel.green + 0.06f).coerceAtMost(1f),
+                blue = (panel.blue + 0.08f).coerceAtMost(1f)
             ),
             surfaceContainerHighest = Color(
-                red = (panel.red + 0.09f).coerceAtMost(1f),
-                green = (panel.green + 0.09f).coerceAtMost(1f),
-                blue = (panel.blue + 0.12f).coerceAtMost(1f)
+                red = (panel.red + 0.10f).coerceAtMost(1f),
+                green = (panel.green + 0.10f).coerceAtMost(1f),
+                blue = (panel.blue + 0.13f).coerceAtMost(1f)
             ),
-            outline = accent.copy(alpha = 0.42f),
-            outlineVariant = text.copy(alpha = 0.18f)
+            outline = accent.copy(alpha = 0.46f),
+            outlineVariant = text.copy(alpha = 0.20f)
         )
     }
 

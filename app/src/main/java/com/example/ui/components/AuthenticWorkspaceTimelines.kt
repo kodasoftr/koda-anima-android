@@ -49,6 +49,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -113,32 +114,67 @@ fun FrameMiniThumbnail(
     paperColor: Color,
     modifier: Modifier = Modifier
 ) {
-    Canvas(modifier = modifier.background(paperColor)) {
-        val sx = size.width / projectWidth.coerceAtLeast(1).toFloat()
-        val sy = size.height / projectHeight.coerceAtLeast(1).toFloat()
+    val sig = androidx.compose.runtime.remember(frame.id, frame.layers.size, paperColor) {
+        var h = frame.id.hashCode() * 31 + paperColor.hashCode()
+        frame.layers.forEach { layer ->
+            h = h * 31 + (if (layer.isVisible) 1 else 0)
+            h = h * 31 + layer.strokes.size
+            layer.strokes.take(40).forEach { st ->
+                h = h * 31 + st.points.size
+                h = h * 31 + st.color.hashCode()
+            }
+        }
+        h
+    }
+    val thumbBmp = androidx.compose.runtime.remember(sig, projectWidth, projectHeight) {
+        val tw = 132
+        val th = 92
+        val paperInt = android.graphics.Color.argb(
+            (paperColor.alpha * 255f).toInt().coerceIn(0, 255),
+            (paperColor.red * 255f).toInt().coerceIn(0, 255),
+            (paperColor.green * 255f).toInt().coerceIn(0, 255),
+            (paperColor.blue * 255f).toInt().coerceIn(0, 255)
+        )
+        val bmp = android.graphics.Bitmap.createBitmap(tw, th, android.graphics.Bitmap.Config.ARGB_8888)
+        val c = android.graphics.Canvas(bmp)
+        c.drawColor(paperInt)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+            strokeCap = android.graphics.Paint.Cap.ROUND
+            strokeJoin = android.graphics.Paint.Join.ROUND
+        }
+        val path = android.graphics.Path()
+        val sx = tw / projectWidth.coerceAtLeast(1).toFloat()
+        val sy = th / projectHeight.coerceAtLeast(1).toFloat()
         val scale = min(sx, sy)
-        val offX = (size.width - projectWidth * scale) * 0.5f
-        val offY = (size.height - projectHeight * scale) * 0.5f
-
+        val offX = (tw - projectWidth * scale) * 0.5f
+        val offY = (th - projectHeight * scale) * 0.5f
         frame.layers.forEach { layer ->
             if (!layer.isVisible) return@forEach
             layer.strokes.take(40).forEach { st ->
                 if (st.points.size < 2) return@forEach
-                val path = Path()
+                path.reset()
                 st.points.forEachIndexed { i, pt ->
                     val px = offX + pt.x * scale
                     val py = offY + pt.y * scale
                     if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
                 }
-                val c = Color(st.color)
-                drawPath(
-                    path = path,
-                    color = c.copy(alpha = (c.alpha * layer.opacity * st.opacity).coerceIn(0.15f, 1f)),
-                    style = Stroke(width = max(0.8f, st.brushSize * scale * 1.3f), cap = StrokeCap.Round)
-                )
+                val baseColor = st.color.toInt()
+                val baseAlpha = android.graphics.Color.alpha(baseColor) / 255f
+                val effAlpha = ((baseAlpha * layer.opacity * st.opacity).coerceIn(0.15f, 1f) * 255f).toInt()
+                paint.color = baseColor
+                paint.alpha = effAlpha
+                paint.strokeWidth = max(1.0f, st.brushSize * scale * 1.3f)
+                c.drawPath(path, paint)
             }
         }
+        bmp
     }
+    androidx.compose.foundation.Image(
+        bitmap = thumbBmp.asImageBitmap(),
+        contentDescription = null,
+        modifier = modifier.background(paperColor)
+    )
 }
 
 // ============================================================================

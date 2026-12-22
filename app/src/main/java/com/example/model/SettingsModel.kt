@@ -74,7 +74,9 @@ enum class KodanimaTheme(
     AZUL_MEIA_NOITE(6, "Azul Meia-Noite", 0xFF0A1124, 0xFF131D3A, 0xFF5C9DFF, 0xFFE5EEFF, 0xFF64FFDA, false, "Cobalto focado para longas sessões"),
     PAPEL_AQUARELA(7, "Papel Aquarela (Claro)", 0xFFF5EFE4, 0xFFFFFDF8, 0xFFB85D3B, 0xFF2A211B, 0xFF2E7D6F, true, "Pergaminho suave anti-fadiga"),
     CARMIM_SAKURA(8, "Carmim Sakura", 0xFF200D14, 0xFF2E141E, 0xFFFF5E7E, 0xFFFDECEF, 0xFFFFB74D, false, "Flor de cerejeira e rubi"),
-    GRAFITE_PRO(9, "Grafite Estúdio Pro", 0xFF15171C, 0xFF20232A, 0xFF4DA6FF, 0xFFE8EBF0, 0xFFA6E22E, false, "Neutro calibrado para cor real");
+    GRAFITE_PRO(9, "Grafite Estúdio Pro", 0xFF15171C, 0xFF20232A, 0xFF4DA6FF, 0xFFE8EBF0, 0xFFA6E22E, false, "Neutro calibrado para cor real"),
+    PRETO_OLED(10, "Preto OLED (PC)", 0xFF000000, 0xFF0B0B0E, 0xFF4FA3FF, 0xFFF4F6FA, 0xFF00E5FF, false, "Preto absoluto para OLED e alto contraste"),
+    CINZA_CLARO_PC(11, "Cinza Claro (PC Padrão)", 0xFFD6D8DC, 0xFFE6E8EC, 0xFF1473E6, 0xFF1A1D21, 0xFFE65100, true, "Cinza clássico de estúdio desktop");
 
     companion object {
         fun fromId(id: Int): KodanimaTheme = values().firstOrNull { it.id == id } ?: ROXO_BLACK

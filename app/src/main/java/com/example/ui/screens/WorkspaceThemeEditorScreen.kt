@@ -23,8 +23,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,6 +78,7 @@ import com.example.ui.components.CspAuthenticLeftDock
 import com.example.ui.components.CspLayerInspectorDock
 import com.example.ui.components.CspNavigatorWidget
 import com.example.ui.components.DesktopCommandBar
+import com.example.ui.components.DesktopCommandPaletteDialog
 import com.example.ui.components.DesktopDocumentTitleBar
 import com.example.ui.components.DesktopStudioParams
 import com.example.ui.components.DesktopWindowsMenuBar
@@ -128,7 +129,7 @@ fun WorkspaceThemeEditorScreen(
     viewModel: KodanimaViewModel,
     workspaceTheme: WorkspaceUiTheme
 ) {
-    val uiState by viewModel.uiState.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current.density.coerceAtLeast(1f)
@@ -174,6 +175,8 @@ fun WorkspaceThemeEditorScreen(
     var showProStudioSheet by remember { mutableStateOf(false) }
     var proStudioInitialTab by remember { mutableStateOf(ProStudioTab.AUDIO_LIPSYNC) }
     var showProQuickSearch by remember { mutableStateOf(false) }
+    var showCommandPalette by remember { mutableStateOf(false) }
+    var recentCommandLabels by remember { mutableStateOf(emptyList<String>()) }
     var tonyShowXsheet by remember { mutableStateOf(false) }
     var showAnimTextDialog by remember { mutableStateOf(false) }
     var pendingAnimTextPos by remember { mutableStateOf(0f to 0f) }
@@ -500,10 +503,19 @@ fun WorkspaceThemeEditorScreen(
         }
         val onHeaderDragCancel: () -> Unit = { activeDockDrag = null }
 
+        val hasActiveSelectionNow = uiState.activeSelection.isActive
+        val hasMultipleLayersNow = (uiState.project.frames.getOrNull(uiState.currentFrameIndex)?.layers?.size ?: 1) > 1
+        val recordRecentCommand: (String) -> Unit = { label ->
+            if (label.isNotBlank()) {
+                recentCommandLabels = (listOf(label) + recentCommandLabels.filter { it != label }).take(6)
+            }
+        }
         val desktopMenus = remember(
             workspaceTheme, studioParams, uiState.onionSkinEnabled, harmonyState.lightTableEnabled,
             uiState.mirrorCanvasHorizontal, uiState.gridRulerSettings.isEnabled, harmonyState.flaxTimelineOnTop,
-            tonyShowXsheet, uiState.canUndo, uiState.canRedo, uiState.project.fps, harmonyState.tweenType, dockLayout.profileId
+            tonyShowXsheet, uiState.canUndo, uiState.canRedo, uiState.project.fps, harmonyState.tweenType,
+            dockLayout.profileId, hasActiveSelectionNow, hasMultipleLayersNow,
+            clipState.toneEnabled, clipState.borderMode, clipState.referenceLayerIndices, uiState.activeLayerIndex
         ) {
             buildDesktopMenusForTheme(
                 workspaceTheme = workspaceTheme,
@@ -578,7 +590,45 @@ fun WorkspaceThemeEditorScreen(
                         viewportHDp = vpH
                     )
                     Toast.makeText(context, "Painéis restaurados!", Toast.LENGTH_SHORT).show()
-                }
+                },
+                hasActiveSelection = hasActiveSelectionNow,
+                hasMultipleLayers = hasMultipleLayersNow,
+                onInsertBlankKeyframe = { viewModel.addFrame() },
+                onExtendFrameSpan = {
+                    val curHold = uiState.project.frames.getOrNull(uiState.currentFrameIndex)?.holdFrames ?: 1
+                    viewModel.setFrameHoldDuration(uiState.currentFrameIndex, (curHold + 1).coerceAtMost(24))
+                },
+                onAddEffectNode = { nodeKind ->
+                    val type = when (nodeKind) {
+                        "CUTTER" -> HarmonyNodeType.CUTTER
+                        "COMPOSITE" -> HarmonyNodeType.COMPOSITE
+                        "BLUR" -> HarmonyNodeType.EFFECT_BLUR
+                        "GLOW" -> HarmonyNodeType.EFFECT_GLOW
+                        "SHADOW" -> HarmonyNodeType.EFFECT_SHADOW
+                        "COLOUR_SCALE" -> HarmonyNodeType.COLOUR_SCALE
+                        else -> HarmonyNodeType.TRANSPARENCY
+                    }
+                    val node = HarmonyNode(label = nodeKind.replace('_', ' '), type = type, x = 0.5f, y = 0.5f)
+                    updateHarmony(harmonyState.copy(nodes = harmonyState.nodes + node))
+                    Toast.makeText(context, "Nó $nodeKind adicionado", Toast.LENGTH_SHORT).show()
+                },
+                onToggleTone = { clipState = clipState.copy(toneEnabled = !clipState.toneEnabled) },
+                onCycleBorderEffect = {
+                    val modes = com.example.model.ClipBorderMode.entries
+                    val next = modes[(modes.indexOf(clipState.borderMode) + 1) % modes.size]
+                    clipState = clipState.copy(borderMode = next)
+                },
+                onToggleReferenceLayer = {
+                    val idx = uiState.activeLayerIndex
+                    val next = if (idx in clipState.referenceLayerIndices) {
+                        clipState.referenceLayerIndices - idx
+                    } else {
+                        clipState.referenceLayerIndices + idx
+                    }
+                    clipState = clipState.copy(referenceLayerIndices = next)
+                },
+                isTouchDensity = studioParams.touchDensity,
+                onToggleDenseTouch = { studioParams = studioParams.copy(touchDensity = !studioParams.touchDensity) }
             )
         }
 
@@ -602,9 +652,31 @@ fun WorkspaceThemeEditorScreen(
                         onBack = { viewModel.navigateTo(AppScreen.HOME) },
                         onSwitchLayout = { showThemeSwitcher = true },
                         onSwitchColorTheme = { showColorThemePicker = true },
-                        onOpenThreeWheels = { showThreeWheelsMenu = true }
+                        onOpenThreeWheels = { showThreeWheelsMenu = true },
+                        workspaceMode = workspaceTheme,
+                        isTouchDensity = studioParams.touchDensity,
+                        onToggleTouchDensity = { studioParams = studioParams.copy(touchDensity = !studioParams.touchDensity) }
                     )
-                    DesktopWindowsMenuBar(menus = desktopMenus, palette = palette)
+                    DesktopWindowsMenuBar(
+                        menus = desktopMenus,
+                        palette = palette,
+                        isTouchDensity = studioParams.touchDensity,
+                        onOpenCommandPalette = { showCommandPalette = true },
+                        onCommandInvoked = { item -> recordRecentCommand(item.label) }
+                    )
+                    if (showCommandPalette) {
+                        DesktopCommandPaletteDialog(
+                            menus = desktopMenus,
+                            recentLabels = recentCommandLabels,
+                            tokens = tokens,
+                            modeLabel = workspaceTheme.labelPt,
+                            onInvoke = { item ->
+                                recordRecentCommand(item.label)
+                                item.onClick()
+                            },
+                            onDismiss = { showCommandPalette = false }
+                        )
+                    }
                     // Command Bar belongs exclusively to Clip Mode
                     if (workspaceTheme == WorkspaceUiTheme.CLIP_MODE && studioParams.showCommandBar) {
                         DesktopCommandBar(
@@ -822,6 +894,9 @@ fun WorkspaceThemeEditorScreen(
                     onMoveLayerDown = { viewModel.moveLayerDown(it) },
                     audioTrackCount = uiState.project.mediaAssets.count { it.type == "audio" },
                     onOpenThreeWheels = { showThreeWheelsMenu = true },
+                    onDuplicateFrame = { viewModel.duplicateCurrentFrame() },
+                    onDeleteFrame = { viewModel.deleteCurrentFrame() },
+                    onChangeFps = { viewModel.setFps(it) },
                     onDockAction = onDockAction,
                     onHeaderDragStart = onHeaderDragStart,
                     onHeaderDragMove = onHeaderDragMove,
@@ -1362,7 +1437,7 @@ private fun RenderFloatingPanelContent(
             project, currentFrameIndex, activeLayerIndex, studioParams, palette,
             onSelectLayer, onAddLayer, onDuplicateLayer, onDeleteLayer, onToggleLayerVis, onToggleLayerLock,
             onChangeLayerOpacity, { idx, m -> onUpdateStudioParams(studioParams.copy(layerBlendModes = studioParams.layerBlendModes + (idx to m))) },
-            onOpenFullLayers, Modifier.fillMaxSize()
+            onOpenFullLayers, Modifier.fillMaxSize(), tokens
         )
         "clip_timeline" -> ClipStudioAuthenticTimeline(
             project, currentFrameIndex, activeLayerIndex, isPlaying, onionSkinEnabled, harmonyState.lightTableEnabled, palette,

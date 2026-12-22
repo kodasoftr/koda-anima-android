@@ -62,13 +62,13 @@ data class ContinuousSurfacePlan(
     val visRight: Float,
     val visBottom: Float,
     val zoom: Float,
-    val cameraKey: String
+    val cameraKey: Long
 )
 
 private class CachedContinuousSlice(
     val sliceTag: String,
     var contentHash: Int,
-    var cameraKey: String,
+    var cameraKey: Long,
     val bitmap: Bitmap,
     val projToBmpMatrix: Matrix
 )
@@ -103,9 +103,28 @@ class ContinuousCanvasEngine {
     private val sliceCache = HashMap<String, CachedContinuousSlice>(16)
     private val blitPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
     private val invCachedMatrix = Matrix()
+    private val invPlanScratch = Matrix()
     private val deltaMatrix = Matrix()
     private val srcRectScratch = Rect()
     private val dstRectFScratch = RectF()
+    private val cornersScratch = FloatArray(8)
+    private val matrixValsScratch = FloatArray(9)
+
+    private fun packCameraKey(bmpW: Int, bmpH: Int, vals: FloatArray): Long {
+        var h = -3750763034362895579L // FNV-1a 64-bit offset basis
+        fun mix(v: Int) {
+            h = (h xor v.toLong()) * 1099511628211L
+        }
+        mix(bmpW)
+        mix(bmpH)
+        mix((vals[0] * 200f).roundToInt())
+        mix((vals[1] * 200f).roundToInt())
+        mix(vals[2].roundToInt())
+        mix((vals[3] * 200f).roundToInt())
+        mix((vals[4] * 200f).roundToInt())
+        mix(vals[5].roundToInt())
+        return h
+    }
 
     fun buildPlan(
         projToScreenMatrix: Matrix,
@@ -125,23 +144,25 @@ class ContinuousCanvasEngine {
         val worldToBmp = Matrix(projToScreenMatrix).apply {
             if (vpScale != 1f) postScale(vpScale, vpScale)
         }
-        val inv = Matrix()
         var visLeft = -100000f
         var visTop = -100000f
         var visRight = 100000f
         var visBottom = 100000f
-        if (worldToBmp.invert(inv)) {
-            val pts = floatArrayOf(0f, 0f, bmpW.toFloat(), 0f, 0f, bmpH.toFloat(), bmpW.toFloat(), bmpH.toFloat())
-            inv.mapPoints(pts)
-            visLeft = minOf(pts[0], pts[2], pts[4], pts[6])
-            visRight = maxOf(pts[0], pts[2], pts[4], pts[6])
-            visTop = minOf(pts[1], pts[3], pts[5], pts[7])
-            visBottom = maxOf(pts[1], pts[3], pts[5], pts[7])
+        if (worldToBmp.invert(invPlanScratch)) {
+            val bw = bmpW.toFloat()
+            val bh = bmpH.toFloat()
+            cornersScratch[0] = 0f; cornersScratch[1] = 0f
+            cornersScratch[2] = bw; cornersScratch[3] = 0f
+            cornersScratch[4] = 0f; cornersScratch[5] = bh
+            cornersScratch[6] = bw; cornersScratch[7] = bh
+            invPlanScratch.mapPoints(cornersScratch)
+            visLeft = minOf(cornersScratch[0], cornersScratch[2], cornersScratch[4], cornersScratch[6])
+            visRight = maxOf(cornersScratch[0], cornersScratch[2], cornersScratch[4], cornersScratch[6])
+            visTop = minOf(cornersScratch[1], cornersScratch[3], cornersScratch[5], cornersScratch[7])
+            visBottom = maxOf(cornersScratch[1], cornersScratch[3], cornersScratch[5], cornersScratch[7])
         }
-        val vals = FloatArray(9)
-        worldToBmp.getValues(vals)
-        // Quantize gently to avoid wiping/re-rasterizing the continuous surface on sub-pixel float jitter
-        val camKey = "${bmpW}x${bmpH}:${(vals[0] * 200f).roundToInt()}_${(vals[1] * 200f).roundToInt()}_${vals[2].roundToInt()}_${(vals[3] * 200f).roundToInt()}_${(vals[4] * 200f).roundToInt()}_${vals[5].roundToInt()}"
+        worldToBmp.getValues(matrixValsScratch)
+        val camKey = packCameraKey(bmpW, bmpH, matrixValsScratch)
         return ContinuousSurfacePlan(
             bmpW = bmpW,
             bmpH = bmpH,

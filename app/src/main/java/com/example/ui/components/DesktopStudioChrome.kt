@@ -85,11 +85,25 @@ import com.example.engine.NativeRustBridge
 import com.example.model.AnimationProject
 import com.example.model.BrushPreset
 import com.example.model.Layer
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventType
+import com.example.engine.KodanimaBitmapPool
+import com.example.model.RustThemeTokens
+import com.example.model.WorkspaceUiTheme
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -119,7 +133,8 @@ data class DesktopStudioParams(
     val showColorWheel: Boolean = true,
     val showNavigator: Boolean = true,
     val showLayers: Boolean = true,
-    val showTimeline: Boolean = true
+    val showTimeline: Boolean = true,
+    val touchDensity: Boolean = false
 )
 
 data class DesktopMenuItemSpec(
@@ -127,7 +142,9 @@ data class DesktopMenuItemSpec(
     val shortcut: String = "",
     val checked: Boolean? = null,
     val isDivider: Boolean = false,
+    val isSectionHeader: Boolean = false,
     val enabled: Boolean = true,
+    val icon: ImageVector? = null,
     val onClick: () -> Unit = {}
 )
 
@@ -135,6 +152,23 @@ data class DesktopMenuSpec(
     val title: String,
     val items: List<DesktopMenuItemSpec>
 )
+
+private fun formatPctTenths(value: Float): String {
+    val tenths = (value.coerceIn(1f, 3200f) * 10f).roundToInt()
+    return "${tenths / 10}.${tenths % 10}%"
+}
+
+private fun formatDegTenths(value: Float): String {
+    val tenths = (value * 10f).roundToInt()
+    val absT = kotlin.math.abs(tenths)
+    val sign = if (tenths < 0) "-" else ""
+    return "$sign${absT / 10}.${absT % 10}°"
+}
+
+internal fun contrastOnAccent(accent: Color): Color {
+    val lum = 0.2126f * accent.red + 0.7152f * accent.green + 0.0722f * accent.blue
+    return if (lum > 0.56f) Color(0xFF101216) else Color.White
+}
 
 // ----------------------------------------------------------------------------
 // 1. CLASSIC WINDOWS TITLE BAR (e.g., "BASE COL* (1920 x 1080px 192dpi 44.1%)")
@@ -151,13 +185,18 @@ fun DesktopDocumentTitleBar(
     onBack: () -> Unit,
     onSwitchLayout: () -> Unit,
     onSwitchColorTheme: () -> Unit,
-    onOpenThreeWheels: (() -> Unit)? = null
+    onOpenThreeWheels: (() -> Unit)? = null,
+    workspaceMode: WorkspaceUiTheme? = null,
+    isTouchDensity: Boolean = false,
+    onToggleTouchDensity: (() -> Unit)? = null
 ) {
-    val zoomPct = ((zoom * 100f).coerceIn(1f, 3200f)).let { "%.1f%%".format(it) }
+    val zoomPct = formatPctTenths(zoom * 100f)
+    val barH = if (isTouchDensity) 32.dp else 24.dp
+    val btnSize = if (isTouchDensity) 28.dp else 21.dp
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(22.dp)
+            .height(barH)
             .background(palette.header)
             .border(0.4.dp, palette.border)
             .padding(horizontal = 4.dp),
@@ -165,27 +204,57 @@ fun DesktopDocumentTitleBar(
     ) {
         Box(
             modifier = Modifier
-                .size(20.dp)
-                .clip(RoundedCornerShape(2.dp))
+                .size(btnSize)
+                .clip(RoundedCornerShape(3.dp))
                 .clickable(onClick = onBack),
             contentAlignment = Alignment.Center
         ) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar", tint = palette.text, modifier = Modifier.size(13.dp))
         }
+        if (workspaceMode != null) {
+            Spacer(Modifier.width(3.dp))
+            WorkspaceModeIcon(mode = workspaceMode, size = if (isTouchDensity) 20.dp else 16.dp)
+        }
         Text(
-            text = "$modeBadge  —  $projectName* (${widthPx} x ${heightPx}px 192dpi $zoomPct)",
+            text = "$modeBadge  —  $projectName* (${widthPx}×${heightPx}px $zoomPct)",
             color = palette.text,
-            fontSize = 8.5.sp,
+            fontSize = if (isTouchDensity) 9.8.sp else 8.8.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (onToggleTouchDensity != null) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(if (isTouchDensity) palette.accent.copy(alpha = 0.22f) else palette.panelAlt)
+                        .border(0.5.dp, if (isTouchDensity) palette.accent else palette.border, RoundedCornerShape(3.dp))
+                        .clickable(onClick = onToggleTouchDensity)
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                        .testTag("ws_title_density_btn"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Icon(
+                        if (isTouchDensity) Icons.Default.TouchApp else Icons.Default.DesktopWindows,
+                        contentDescription = "Alternar Densidade PC/Toque",
+                        tint = if (isTouchDensity) palette.accent else palette.textDim,
+                        modifier = Modifier.size(11.dp)
+                    )
+                    Text(
+                        if (isTouchDensity) "Toque" else "PC",
+                        color = if (isTouchDensity) palette.accent else palette.textDim,
+                        fontSize = 7.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
             if (onOpenThreeWheels != null) {
                 Box(
                     modifier = Modifier
-                        .size(20.dp)
+                        .size(btnSize)
                         .clickable(onClick = onOpenThreeWheels)
                         .testTag("ws_title_three_wheels_btn"),
                     contentAlignment = Alignment.Center
@@ -195,21 +264,21 @@ fun DesktopDocumentTitleBar(
             }
             Box(
                 modifier = Modifier
-                    .size(20.dp)
+                    .size(btnSize)
                     .clickable(onClick = onSwitchColorTheme)
                     .testTag("ws_title_color_btn"),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Default.Palette, contentDescription = "Tema de Cores / 3 Rodas", tint = palette.accent, modifier = Modifier.size(12.dp))
+                Icon(Icons.Default.Palette, contentDescription = "Tema de Cores / 3 Rodas", tint = palette.accent, modifier = Modifier.size(13.dp))
             }
             Box(
                 modifier = Modifier
-                    .size(20.dp)
+                    .size(btnSize)
                     .clickable(onClick = onSwitchLayout)
                     .testTag("ws_title_layout_btn"),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Default.DashboardCustomize, contentDescription = "Layout", tint = palette.textDim, modifier = Modifier.size(12.dp))
+                Icon(Icons.Default.DashboardCustomize, contentDescription = "Layout", tint = palette.textDim, modifier = Modifier.size(13.dp))
             }
         }
     }
@@ -222,81 +291,185 @@ fun DesktopDocumentTitleBar(
 @Composable
 fun DesktopWindowsMenuBar(
     menus: List<DesktopMenuSpec>,
-    palette: WorkspacePalette
+    palette: WorkspacePalette,
+    isTouchDensity: Boolean = false,
+    onOpenCommandPalette: (() -> Unit)? = null,
+    onCommandInvoked: ((DesktopMenuItemSpec) -> Unit)? = null
 ) {
     var openIndex by remember { mutableIntStateOf(-1) }
+    val scrollState = rememberScrollState()
+    val barH = if (isTouchDensity) 34.dp else 24.dp
+    val hPad = if (isTouchDensity) 10.dp else 7.5.dp
+    val textSize = if (isTouchDensity) 11.sp else 9.2.sp
 
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(22.dp)
+            .height(barH)
             .background(palette.panel)
             .border(0.4.dp, palette.border)
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 2.dp),
-        verticalAlignment = Alignment.CenterVertically
     ) {
-        menus.forEachIndexed { idx, menu ->
-            val isOpen = openIndex == idx
-            Box(modifier = Modifier.fillMaxHeight()) {
-                Box(
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (onOpenCommandPalette != null) {
+                Row(
                     modifier = Modifier
                         .fillMaxHeight()
-                        .background(if (isOpen) palette.accent.copy(alpha = 0.28f) else Color.Transparent)
-                        .clickable { openIndex = if (isOpen) -1 else idx }
-                        .padding(horizontal = 7.dp)
-                        .testTag("ws_menu_${menu.title.lowercase().replace("(", "").replace(")", "")}"),
-                    contentAlignment = Alignment.Center
+                        .background(palette.panelAlt)
+                        .clickable(onClick = onOpenCommandPalette)
+                        .padding(horizontal = if (isTouchDensity) 8.dp else 6.dp)
+                        .testTag("ws_menu_command_palette_btn"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Text(
-                        text = menu.title,
-                        color = if (isOpen) palette.accent else palette.text,
-                        fontSize = 9.sp,
-                        fontWeight = if (isOpen) FontWeight.Bold else FontWeight.Normal,
-                        maxLines = 1
+                    Icon(
+                        Icons.Default.Search,
+                        contentDescription = "Buscar comando (Ctrl+K)",
+                        tint = palette.accent,
+                        modifier = Modifier.size(if (isTouchDensity) 14.dp else 12.dp)
                     )
+                    if (!isTouchDensity) {
+                        Text("K", color = palette.textDim, fontSize = 7.5.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
-                DropdownMenu(
-                    expanded = isOpen,
-                    onDismissRequest = { openIndex = -1 },
-                    modifier = Modifier.background(palette.panel).border(0.8.dp, palette.border)
-                ) {
-                    menu.items.forEach { item ->
-                        if (item.isDivider) {
-                            HorizontalDivider(thickness = 0.6.dp, color = palette.border)
-                        } else {
-                            DropdownMenuItem(
-                                enabled = item.enabled,
-                                onClick = {
-                                    openIndex = -1
-                                    item.onClick()
-                                },
-                                text = {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(end = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Box(modifier = Modifier.width(12.dp), contentAlignment = Alignment.Center) {
-                                            if (item.checked == true) {
-                                                Icon(Icons.Default.Check, contentDescription = null, tint = palette.accent, modifier = Modifier.size(11.dp))
+                Box(Modifier.width(1.dp).fillMaxHeight().background(palette.border))
+            }
+
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .horizontalScroll(scrollState)
+                    .padding(horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                menus.forEachIndexed { idx, menu ->
+                    val isOpen = openIndex == idx
+                    Box(modifier = Modifier.fillMaxHeight()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .background(if (isOpen) palette.accent.copy(alpha = 0.28f) else Color.Transparent)
+                                .pointerInput(idx) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            // Classic PC behavior: hovering across headers switches open menu seamlessly
+                                            if (event.type == PointerEventType.Enter && openIndex >= 0 && openIndex != idx) {
+                                                openIndex = idx
                                             }
-                                        }
-                                        Text(
-                                            text = item.label,
-                                            color = if (item.enabled) palette.text else palette.textDim.copy(alpha = 0.5f),
-                                            fontSize = 10.sp,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        if (item.shortcut.isNotEmpty()) {
-                                            Spacer(Modifier.width(10.dp))
-                                            Text(item.shortcut, color = palette.textDim, fontSize = 8.5.sp)
                                         }
                                     }
                                 }
+                                .clickable { openIndex = if (isOpen) -1 else idx }
+                                .padding(horizontal = hPad)
+                                .testTag("ws_menu_${menu.title.lowercase().replace("(", "").replace(")", "")}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = menu.title,
+                                color = if (isOpen) palette.accent else palette.text,
+                                fontSize = textSize,
+                                fontWeight = if (isOpen) FontWeight.Bold else FontWeight.Normal,
+                                maxLines = 1
                             )
                         }
+                        DropdownMenu(
+                            expanded = isOpen,
+                            onDismissRequest = { openIndex = -1 },
+                            modifier = Modifier.background(palette.panel).border(0.8.dp, palette.border)
+                        ) {
+                            menu.items.forEach { item ->
+                                when {
+                                    item.isDivider -> {
+                                        HorizontalDivider(thickness = 0.6.dp, color = palette.border)
+                                    }
+                                    item.isSectionHeader -> {
+                                        Text(
+                                            text = item.label.uppercase(),
+                                            color = palette.accent,
+                                            fontSize = 8.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 0.5.sp,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(palette.header.copy(alpha = 0.65f))
+                                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                    else -> {
+                                        DropdownMenuItem(
+                                            enabled = item.enabled,
+                                            onClick = {
+                                                openIndex = -1
+                                                onCommandInvoked?.invoke(item)
+                                                item.onClick()
+                                            },
+                                            text = {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth().padding(end = 4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Box(modifier = Modifier.width(15.dp), contentAlignment = Alignment.Center) {
+                                                        when {
+                                                            item.checked == true -> Icon(
+                                                                Icons.Default.Check,
+                                                                contentDescription = null,
+                                                                tint = palette.accent,
+                                                                modifier = Modifier.size(12.dp)
+                                                            )
+                                                            item.icon != null -> Icon(
+                                                                item.icon,
+                                                                contentDescription = null,
+                                                                tint = if (item.enabled) palette.text else palette.textDim.copy(alpha = 0.4f),
+                                                                modifier = Modifier.size(12.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = item.label,
+                                                        color = if (item.enabled) palette.text else palette.textDim.copy(alpha = 0.42f),
+                                                        fontSize = if (isTouchDensity) 11.5.sp else 10.2.sp,
+                                                        modifier = Modifier.weight(1f, fill = false)
+                                                    )
+                                                    if (item.shortcut.isNotEmpty()) {
+                                                        Spacer(Modifier.width(10.dp))
+                                                        Text(
+                                                            item.shortcut,
+                                                            color = if (item.enabled) palette.textDim else palette.textDim.copy(alpha = 0.35f),
+                                                            fontSize = 8.5.sp
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
+                }
+            }
+
+            // Subtle overflow cue so narrow screens clearly indicate hidden right-hand menus
+            if (scrollState.canScrollForward) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .background(palette.header)
+                        .border(0.4.dp, palette.border)
+                        .padding(horizontal = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.ChevronRight,
+                        contentDescription = "Mais menus",
+                        tint = palette.accent,
+                        modifier = Modifier.size(13.dp)
+                    )
                 }
             }
         }
@@ -348,7 +521,7 @@ fun DesktopCommandBar(
         CmdDivider(palette)
         CmdBarIcon(Icons.Default.SelectAll, "Limpar seleção", palette.text, false, palette, onClearSelection)
         CmdBarIcon(Icons.Default.Visibility, "Onion Skin", if (onionSkinEnabled) palette.accent else palette.textDim, onionSkinEnabled, palette, onToggleOnion)
-        CmdBarIcon(Icons.Default.Lightbulb, "Light Table", if (lightTableEnabled) Color(0xFF47C1BF) else palette.textDim, lightTableEnabled, palette, onToggleLightTable)
+        CmdBarIcon(Icons.Default.Lightbulb, "Light Table", if (lightTableEnabled) palette.accent else palette.textDim, lightTableEnabled, palette, onToggleLightTable)
         CmdDivider(palette)
         CmdBarIcon(Icons.Default.CenterFocusStrong, "Resetar zoom", palette.text, false, palette, onResetZoom)
         CmdBarIcon(Icons.Default.Flip, "Espelhar H", if (mirrorHorizontal) palette.accent else palette.text, mirrorHorizontal, palette, onToggleFlipH)
@@ -418,10 +591,11 @@ fun CspStrokeWaveformPreview(
             samples = 28
         )
     }
+    val path = remember { Path() }
     Canvas(modifier = modifier) {
         val count = wave.size / 3
         if (count < 2) return@Canvas
-        val path = Path()
+        path.reset()
         for (i in 0 until count) {
             val x = wave[i * 3] * size.width
             val y = (wave[i * 3 + 1] - wave[i * 3 + 2]) * size.height
@@ -684,7 +858,7 @@ fun CspNavigatorWidget(
                 val r = vpRect[2] * size.width
                 val b = vpRect[3] * size.height
                 drawRoundRect(
-                    color = Color(0xFFFF3B30),
+                    color = palette.accent,
                     topLeft = Offset(l, t),
                     size = Size((r - l).coerceAtLeast(4f), (b - t).coerceAtLeast(4f)),
                     cornerRadius = CornerRadius(1f, 1f),
@@ -862,7 +1036,7 @@ fun CspAuthenticLeftDock(
                                     .border(0.5.dp, if (sel) palette.accent else palette.border, RoundedCornerShape(2.dp))
                                     .clickable { onUpdateStudioParams(studioParams.copy(antiAliasingLevel = lvl)) },
                                 contentAlignment = Alignment.Center
-                            ) { Text(sym, color = if (sel) Color.Black else palette.text, fontSize = 7.5.sp, fontWeight = FontWeight.Bold) }
+                            ) { Text(sym, color = if (sel) contrastOnAccent(palette.accent) else palette.text, fontSize = 7.5.sp, fontWeight = FontWeight.Bold) }
                         }
                     }
                 }
@@ -926,7 +1100,8 @@ fun CspLayerInspectorDock(
     onChangeOpacity: (Int, Float) -> Unit,
     onChangeBlendMode: (Int, Int) -> Unit,
     onOpenFullLayers: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    tokens: RustThemeTokens? = null
 ) {
     val activeFrame = project.frames.getOrNull(currentFrameIndex)
     val layers = activeFrame?.layers ?: emptyList()
@@ -994,18 +1169,19 @@ fun CspLayerInspectorDock(
             }
         }
 
-        // Layer stack with REAL miniature thumbnails
-        Column(
+        // Virtualized layer stack with cached miniature Bitmap thumbnails
+        val warningTint = tokens?.warningColor ?: Color(0xFFFFD166)
+        val dangerTint = tokens?.dangerColor ?: Color(0xFFFF6B6B)
+        LazyColumn(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .background(palette.bg.copy(alpha = 0.55f))
                 .border(0.5.dp, palette.border)
-                .verticalScroll(rememberScrollState())
                 .padding(2.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            layers.forEachIndexed { idx, layer ->
+            itemsIndexed(layers, key = { idx, layer -> "${layer.id}_$idx" }) { idx, layer ->
                 val sel = idx == activeLayerIndex
                 val bLabel = DESKTOP_BLEND_MODES.firstOrNull { it.first == (studioParams.layerBlendModes[idx] ?: 0) }?.second ?: "Normal"
                 Row(
@@ -1021,15 +1197,16 @@ fun CspLayerInspectorDock(
                 ) {
                     Icon(
                         if (layer.isVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                        contentDescription = "Vis",
+                        contentDescription = "Visibilidade",
                         tint = if (layer.isVisible) palette.text else palette.textDim,
                         modifier = Modifier.size(12.dp).clickable { onToggleVisibility(idx) }
                     )
-                    // Real miniature single-layer preview
+                    // Cached miniature single-layer bitmap preview
                     LayerMiniPreviewBox(
                         layer = layer,
                         projectWidth = project.resolution.width,
                         projectHeight = project.resolution.height,
+                        backdropColor = palette.panelAlt,
                         modifier = Modifier.width(26.dp).height(20.dp).border(0.5.dp, palette.border)
                     )
                     Column(modifier = Modifier.weight(1f)) {
@@ -1038,8 +1215,8 @@ fun CspLayerInspectorDock(
                     }
                     Icon(
                         if (layer.isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
-                        contentDescription = "Lock",
-                        tint = if (layer.isLocked) Color(0xFFFFD166) else palette.textDim,
+                        contentDescription = "Bloquear",
+                        tint = if (layer.isLocked) warningTint else palette.textDim,
                         modifier = Modifier.size(10.dp).clickable { onToggleLock(idx) }
                     )
                 }
@@ -1054,7 +1231,7 @@ fun CspLayerInspectorDock(
             TinyLayerBtn(Icons.Default.Add, "Nova", palette.accent, palette, Modifier.weight(1f), onAddLayer)
             TinyLayerBtn(Icons.Default.ContentCopy, "Duplicar", palette.text, palette, Modifier.weight(1f)) { onDuplicateLayer(activeLayerIndex) }
             TinyLayerBtn(Icons.Default.Layers, "Opções", palette.text, palette, Modifier.weight(1f), onOpenFullLayers)
-            TinyLayerBtn(Icons.Default.Delete, "Excluir", Color(0xFFFF6B6B), palette, Modifier.weight(1f), onDeleteLayer)
+            TinyLayerBtn(Icons.Default.Delete, "Excluir", dangerTint, palette, Modifier.weight(1f), onDeleteLayer)
         }
     }
 }
@@ -1064,28 +1241,55 @@ private fun LayerMiniPreviewBox(
     layer: Layer,
     projectWidth: Int,
     projectHeight: Int,
+    backdropColor: Color = Color.White,
     modifier: Modifier = Modifier
 ) {
-    Canvas(modifier = modifier.background(Color.White)) {
-        val sx = size.width / projectWidth.coerceAtLeast(1).toFloat()
-        val sy = size.height / projectHeight.coerceAtLeast(1).toFloat()
+    val sig = remember(layer.id, layer.strokes.size, layer.strokes.lastOrNull()?.points?.size) {
+        var h = layer.id.hashCode() * 31 + layer.strokes.size
+        layer.strokes.take(24).forEach { st ->
+            h = h * 31 + st.points.size
+            h = h * 31 + st.color.hashCode()
+        }
+        h
+    }
+    val thumbBitmap = remember(sig, projectWidth, projectHeight) {
+        val tw = 52
+        val th = 40
+        val bmp = android.graphics.Bitmap.createBitmap(tw, th, android.graphics.Bitmap.Config.ARGB_8888)
+        val c = android.graphics.Canvas(bmp)
+        c.drawColor(android.graphics.Color.WHITE)
+        val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+            strokeCap = android.graphics.Paint.Cap.ROUND
+            strokeJoin = android.graphics.Paint.Join.ROUND
+        }
+        val path = android.graphics.Path()
+        val sx = tw / projectWidth.coerceAtLeast(1).toFloat()
+        val sy = th / projectHeight.coerceAtLeast(1).toFloat()
         val scale = min(sx, sy)
-        val ox = (size.width - projectWidth * scale) * 0.5f
-        val oy = (size.height - projectHeight * scale) * 0.5f
-        layer.strokes.take(20).forEach { st ->
+        val ox = (tw - projectWidth * scale) * 0.5f
+        val oy = (th - projectHeight * scale) * 0.5f
+        layer.strokes.take(24).forEach { st ->
             if (st.points.size < 2) return@forEach
-            val path = Path()
+            path.reset()
             st.points.forEachIndexed { i, pt ->
                 val x = ox + pt.x * scale
                 val y = oy + pt.y * scale
                 if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
             }
-            drawPath(
-                path = path,
-                color = Color(st.color).copy(alpha = 0.9f),
-                style = Stroke(width = max(0.7f, st.brushSize * scale * 1.4f), cap = StrokeCap.Round)
-            )
+            p.color = st.color.toInt()
+            p.alpha = 230
+            p.strokeWidth = max(1.0f, st.brushSize * scale * 1.4f)
+            c.drawPath(path, p)
         }
+        bmp
+    }
+    Box(modifier = modifier.background(backdropColor)) {
+        Image(
+            bitmap = thumbBitmap.asImageBitmap(),
+            contentDescription = null,
+            modifier = Modifier.fillMaxSize()
+        )
     }
 }
 
@@ -1138,13 +1342,13 @@ fun DesktopCanvasStatusBar(
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
-            text = "${"%.1f".format((zoom * 100f).coerceIn(1f, 3200f))}%",
+            text = formatPctTenths(zoom * 100f),
             color = palette.accent,
             fontSize = 7.8.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.clickable(onClick = onResetView)
         )
-        Text("${"%.1f".format(rotation)}°", color = palette.textDim, fontSize = 7.8.sp)
+        Text(formatDegTenths(rotation), color = palette.textDim, fontSize = 7.8.sp)
         Text("Stab:$stabilization", color = palette.textDim, fontSize = 7.8.sp)
         Spacer(Modifier.weight(1f))
         Text(

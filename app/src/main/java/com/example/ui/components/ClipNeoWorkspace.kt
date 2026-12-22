@@ -138,6 +138,9 @@ fun ClipNeoWorkspace(
     onMoveLayerDown: (Int) -> Unit = {},
     audioTrackCount: Int = 0,
     onOpenThreeWheels: (() -> Unit)? = null,
+    onDuplicateFrame: () -> Unit = {},
+    onDeleteFrame: () -> Unit = {},
+    onChangeFps: (Int) -> Unit = {},
     onDockAction: ((action: String, panelId: String, region: com.example.model.DockRegion, da: Float, db: Float) -> Unit)? = null,
     onHeaderDragStart: ((panelId: String, title: String, rootXDp: Float, rootYDp: Float) -> Unit)? = null,
     onHeaderDragMove: ((panelId: String, rootXDp: Float, rootYDp: Float) -> Unit)? = null,
@@ -176,6 +179,10 @@ fun ClipNeoWorkspace(
                         ) {
                             Icon(Icons.Default.Close, contentDescription = "Sair", tint = Color(tokens.text), modifier = Modifier.size(18.dp))
                         }
+                        WorkspaceModeIcon(
+                            mode = com.example.model.WorkspaceUiTheme.CLIP_NEX,
+                            size = 22.dp
+                        )
                         Box(
                             Modifier
                                 .clip(RoundedCornerShape(6.dp))
@@ -199,6 +206,35 @@ fun ClipNeoWorkspace(
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (neoState.stageSettingsOpen) Color(tokens.accent) else Color(tokens.panelAlt))
+                                .border(0.5.dp, if (neoState.stageSettingsOpen) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(6.dp))
+                                .clickable { onUpdateNeo(neoState.copy(stageSettingsOpen = !neoState.stageSettingsOpen)) }
+                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                                .testTag("clip_neo_fps_btn"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("${project.fps}fps", color = if (neoState.stageSettingsOpen) tokens.accentFgColor else Color(tokens.text), fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (onionSkinEnabled) Color(tokens.accent).copy(alpha = 0.22f) else Color(tokens.panelAlt))
+                                .border(0.5.dp, if (onionSkinEnabled) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(6.dp))
+                                .clickable(onClick = onToggleOnion)
+                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                                .testTag("clip_neo_onion_btn"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.Visibility,
+                                contentDescription = "Onion Skin",
+                                tint = if (onionSkinEnabled) Color(tokens.accent) else Color(tokens.textDim),
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
                         if (onOpenThreeWheels != null) {
                             Box(
                                 Modifier
@@ -241,7 +277,14 @@ fun ClipNeoWorkspace(
                             ) {
                                 DropdownMenuItem(
                                     onClick = { topOverflowOpen = false; onToggleOnion() },
-                                    text = { Text(if (onionSkinEnabled) "✓ Onion Skin" else "Onion Skin", color = Color(tokens.text), fontSize = 11.sp) }
+                                    text = { Text(if (onionSkinEnabled) "✓ Onion Skin (${neoState.onionBefore}/${neoState.onionAfter})" else "Onion Skin", color = Color(tokens.text), fontSize = 11.sp) }
+                                )
+                                DropdownMenuItem(
+                                    onClick = {
+                                        val next = (neoState.onionBefore % 3) + 1
+                                        onUpdateNeo(neoState.copy(onionBefore = next, onionAfter = next))
+                                    },
+                                    text = { Text("Quadros Fantasma: ${neoState.onionBefore} antes / ${neoState.onionAfter} depois", color = Color(tokens.textDim), fontSize = 10.sp) }
                                 )
                                 ClipNeoBgMode.entries.forEach { bgm ->
                                     DropdownMenuItem(
@@ -278,6 +321,98 @@ fun ClipNeoWorkspace(
                         color = Color(tokens.panel).copy(alpha = 0.85f)
                     ) {
                         Text("SHOW UI", color = Color(tokens.accent), fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp))
+                    }
+                } else {
+                    if (neoState.rulerMode != ClipNeoRulerMode.NONE) {
+                        Surface(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 8.dp)
+                                .zIndex(7f)
+                                .clickable { onToggleRuler(ClipNeoRulerMode.NONE) }
+                                .testTag("clip_neo_active_ruler_chip"),
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(tokens.panel).copy(alpha = 0.92f),
+                            border = androidx.compose.foundation.BorderStroke(0.8.dp, Color(tokens.accent))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(Icons.Default.Straighten, contentDescription = null, tint = Color(tokens.accent), modifier = Modifier.size(13.dp))
+                                Text("Régua: ${neoState.rulerMode.labelPt}  ×", color = Color(tokens.text), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    if (neoState.stageSettingsOpen) {
+                        Surface(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 6.dp, end = 8.dp)
+                                .width(214.dp)
+                                .zIndex(12f)
+                                .shadow(10.dp, RoundedCornerShape(12.dp))
+                                .testTag("clip_neo_stage_settings"),
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(tokens.panel),
+                            border = androidx.compose.foundation.BorderStroke(0.8.dp, Color(tokens.border))
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Ajustes do Palco", color = Color(tokens.text), fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                                    Text("×", color = Color(tokens.textDim), fontSize = 13.sp, modifier = Modifier.clickable { onUpdateNeo(neoState.copy(stageSettingsOpen = false)) })
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    listOf(6, 12, 15, 24).forEach { f ->
+                                        val sel = project.fps == f
+                                        Box(
+                                            Modifier.weight(1f).clip(RoundedCornerShape(6.dp))
+                                                .background(if (sel) Color(tokens.accent) else Color(tokens.panelAlt))
+                                                .clickable { onChangeFps(f) }.padding(vertical = 3.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) { Text("${f}", color = if (sel) tokens.accentFgColor else Color(tokens.text), fontSize = 8.5.sp, fontWeight = FontWeight.Bold) }
+                                    }
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Onion Antes: ${neoState.onionBefore}", color = Color(tokens.textDim), fontSize = 8.5.sp)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text("−", color = Color(tokens.accent), fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { onUpdateNeo(neoState.copy(onionBefore = (neoState.onionBefore - 1).coerceAtLeast(0))) }.padding(horizontal = 5.dp))
+                                        Text("+", color = Color(tokens.accent), fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { onUpdateNeo(neoState.copy(onionBefore = (neoState.onionBefore + 1).coerceAtMost(5))) }.padding(horizontal = 5.dp))
+                                    }
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Onion Depois: ${neoState.onionAfter}", color = Color(tokens.textDim), fontSize = 8.5.sp)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text("−", color = Color(tokens.accent), fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { onUpdateNeo(neoState.copy(onionAfter = (neoState.onionAfter - 1).coerceAtLeast(0))) }.padding(horizontal = 5.dp))
+                                        Text("+", color = Color(tokens.accent), fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { onUpdateNeo(neoState.copy(onionAfter = (neoState.onionAfter + 1).coerceAtMost(5))) }.padding(horizontal = 5.dp))
+                                    }
+                                }
+                                Text("Opacidade Onion: ${(neoState.onionAlpha * 100).toInt()}%", color = Color(tokens.textDim), fontSize = 8.sp)
+                                Slider(
+                                    value = neoState.onionAlpha.coerceIn(0.1f, 0.9f),
+                                    onValueChange = { onUpdateNeo(neoState.copy(onionAlpha = it)) },
+                                    valueRange = 0.1f..0.9f,
+                                    modifier = Modifier.height(14.dp),
+                                    colors = SliderDefaults.colors(thumbColor = Color(tokens.accent), activeTrackColor = Color(tokens.accent))
+                                )
+                                Box(
+                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
+                                        .background(if (neoState.paperGridVisible) Color(tokens.accent).copy(0.22f) else Color(tokens.panelAlt))
+                                        .border(0.5.dp, if (neoState.paperGridVisible) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(6.dp))
+                                        .clickable { onUpdateNeo(neoState.copy(paperGridVisible = !neoState.paperGridVisible)) }
+                                        .padding(vertical = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        if (neoState.paperGridVisible) "✓ Grade de Papel Ativa" else "Grade de Papel",
+                                        color = if (neoState.paperGridVisible) Color(tokens.accent) else Color(tokens.text),
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -498,6 +633,25 @@ fun ClipNeoWorkspace(
                                             }
                                         }
                                     }
+                                    if (neoState.bgMode == ClipNeoBgMode.SOLID) {
+                                        val bgSwatches = listOf(0xFFFFFFFFL, 0xFFF7F0E2L, 0xFF23262BL, 0xFF1A3A5CL, 0xFF00B140L)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            bgSwatches.forEach { bgc ->
+                                                Box(
+                                                    Modifier
+                                                        .weight(1f)
+                                                        .height(16.dp)
+                                                        .clip(RoundedCornerShape(4.dp))
+                                                        .background(Color(bgc))
+                                                        .border(if (neoState.bgColorArgb == bgc) 1.5.dp else 0.6.dp, if (neoState.bgColorArgb == bgc) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(4.dp))
+                                                        .clickable { onUpdateNeo(neoState.copy(bgColorArgb = bgc)) }
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -552,26 +706,44 @@ fun ClipNeoWorkspace(
                                         .align(Alignment.TopEnd)
                                         .padding(2.dp)
                                         .clip(RoundedCornerShape(4.dp))
-                                        .background(if (sel) Color(tokens.accent) else Color.Black.copy(alpha = 0.6f))
+                                        .background(if (sel) Color(tokens.accent) else Color(tokens.header).copy(alpha = 0.88f))
                                         .padding(horizontal = 4.dp, vertical = 1.dp)
                                 ) {
-                                    Text("${idx + 1}", color = if (sel) tokens.accentFgColor else Color.White, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                                    Text("${idx + 1}", color = if (sel) tokens.accentFgColor else Color(tokens.text), fontSize = 8.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
                         item {
-                            Box(
-                                modifier = Modifier
-                                    .width(56.dp)
-                                    .height(46.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(Color(tokens.panelAlt))
-                                    .border(1.dp, Color(tokens.border), RoundedCornerShape(8.dp))
-                                    .clickable(onClick = onAddFrame)
-                                    .testTag("clip_neo_add_frame_btn"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Default.Add, contentDescription = "Adicionar quadro", tint = Color(tokens.text), modifier = Modifier.size(20.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(50.dp)
+                                        .height(46.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color(tokens.panelAlt))
+                                        .border(1.dp, Color(tokens.border), RoundedCornerShape(8.dp))
+                                        .clickable(onClick = onAddFrame)
+                                        .testTag("clip_neo_add_frame_btn"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = "Adicionar quadro", tint = Color(tokens.text), modifier = Modifier.size(20.dp))
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Box(
+                                        Modifier.clip(RoundedCornerShape(5.dp)).background(Color(tokens.panelAlt))
+                                            .border(0.6.dp, Color(tokens.border), RoundedCornerShape(5.dp))
+                                            .clickable(onClick = onDuplicateFrame)
+                                            .padding(horizontal = 5.dp, vertical = 3.dp)
+                                            .testTag("clip_neo_dup_frame_btn")
+                                    ) { Text("Dup", color = Color(tokens.accent), fontSize = 7.sp, fontWeight = FontWeight.Bold) }
+                                    Box(
+                                        Modifier.clip(RoundedCornerShape(5.dp)).background(Color(tokens.panelAlt))
+                                            .border(0.6.dp, Color(tokens.border), RoundedCornerShape(5.dp))
+                                            .clickable(enabled = project.frames.size > 1, onClick = onDeleteFrame)
+                                            .padding(horizontal = 5.dp, vertical = 3.dp)
+                                            .testTag("clip_neo_del_frame_btn")
+                                    ) { Text("Del", color = if (project.frames.size > 1) tokens.dangerColor else Color(tokens.textDim).copy(0.4f), fontSize = 7.sp, fontWeight = FontWeight.Bold) }
+                                }
                             }
                         }
                     }

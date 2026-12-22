@@ -42,6 +42,10 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -184,10 +188,33 @@ fun TonyModeWorkspace(
                     modifier = Modifier.size(13.dp)
                 )
             }
-            Icon(Icons.Default.Repeat, contentDescription = "Loop", tint = Color(tokens.textDim), modifier = Modifier.size(13.dp))
+            Box(
+                Modifier
+                    .size(20.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(if (tonyState.loopEnabled) Color(tokens.accent).copy(alpha = 0.24f) else Color(tokens.panel))
+                    .border(0.5.dp, if (tonyState.loopEnabled) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(2.dp))
+                    .clickable { onUpdateTony(tonyState.copy(loopEnabled = !tonyState.loopEnabled)) }
+                    .testTag("tony_loop_btn"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.Repeat, contentDescription = "Loop", tint = if (tonyState.loopEnabled) Color(tokens.accent) else Color(tokens.textDim), modifier = Modifier.size(13.dp))
+            }
+            val effectiveStop = if (tonyState.playStopFrame >= 0) tonyState.playStopFrame else (project.frames.size - 1).coerceAtLeast(0)
             TonyToolbarReadout("Frame", "${currentFrameIndex + 1}", tokens)
-            TonyToolbarReadout("Start", "1", tokens)
-            TonyToolbarReadout("Stop", "${project.frames.size.coerceAtLeast(1)}", tokens)
+            Box(
+                modifier = Modifier.clickable {
+                    val nextStart = if (tonyState.playStartFrame == currentFrameIndex) 0 else currentFrameIndex
+                    onUpdateTony(tonyState.copy(playStartFrame = nextStart.coerceAtMost(effectiveStop)))
+                }
+            ) { TonyToolbarReadout("Start", "${tonyState.playStartFrame + 1}", tokens) }
+            Box(
+                modifier = Modifier.clickable {
+                    val last = (project.frames.size - 1).coerceAtLeast(0)
+                    val nextStop = if (tonyState.playStopFrame == currentFrameIndex) -1 else currentFrameIndex.coerceAtLeast(tonyState.playStartFrame).coerceAtMost(last)
+                    onUpdateTony(tonyState.copy(playStopFrame = nextStop))
+                }
+            ) { TonyToolbarReadout("Stop", "${effectiveStop + 1}", tokens) }
             Box(
                 Modifier
                     .clip(RoundedCornerShape(2.dp))
@@ -201,12 +228,60 @@ fun TonyModeWorkspace(
             Box(
                 Modifier
                     .clip(RoundedCornerShape(2.dp))
+                    .background(if (tonyState.stopMotionKeyframes) tokens.dangerColor.copy(0.24f) else Color(tokens.panel))
+                    .border(0.5.dp, if (tonyState.stopMotionKeyframes) tokens.dangerColor else Color(tokens.border), RoundedCornerShape(2.dp))
+                    .clickable { onUpdateTony(tonyState.copy(stopMotionKeyframes = !tonyState.stopMotionKeyframes)) }
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                    .testTag("tony_stop_motion_btn")
+            ) {
+                Text(
+                    if (tonyState.stopMotionKeyframes) "SM Key" else "Tween",
+                    color = if (tonyState.stopMotionKeyframes) tokens.dangerColor else Color(tokens.text),
+                    fontSize = 7.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(2.dp))
                     .background(if (tonyState.pivotLocked) Color(tokens.accent).copy(0.22f) else Color(tokens.panel))
                     .border(0.5.dp, if (tonyState.pivotLocked) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(2.dp))
                     .clickable { onUpdateTony(tonyState.copy(pivotLocked = !tonyState.pivotLocked)) }
                     .padding(horizontal = 5.dp, vertical = 2.dp)
             ) {
                 Text(if (tonyState.pivotLocked) "Pivot ON" else "Pivot Free", color = Color(tokens.text), fontSize = 7.5.sp)
+            }
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(if (tonyState.safeFrameEnabled) Color(tokens.accent).copy(0.22f) else Color(tokens.panel))
+                    .border(0.5.dp, if (tonyState.safeFrameEnabled) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(2.dp))
+                    .clickable { onUpdateTony(tonyState.copy(safeFrameEnabled = !tonyState.safeFrameEnabled)) }
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                    .testTag("tony_safe_frame_btn")
+            ) {
+                Text("Safe", color = if (tonyState.safeFrameEnabled) Color(tokens.accent) else Color(tokens.textDim), fontSize = 7.5.sp, fontWeight = FontWeight.Bold)
+            }
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(if (onionSkinEnabled) tokens.warningColor.copy(0.22f) else Color(tokens.panel))
+                    .border(0.5.dp, if (onionSkinEnabled) tokens.warningColor else Color(tokens.border), RoundedCornerShape(2.dp))
+                    .clickable(onClick = onToggleOnion)
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
+            ) {
+                Text("Onion", color = if (onionSkinEnabled) tokens.warningColor else Color(tokens.textDim), fontSize = 7.5.sp, fontWeight = FontWeight.Bold)
+            }
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(if (showXsheet) Color(tokens.accent) else Color(tokens.panel))
+                    .border(0.5.dp, if (showXsheet) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(2.dp))
+                    .clickable(onClick = onToggleXsheet)
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                    .testTag("tony_xsheet_toggle")
+            ) {
+                Text("Xsheet", color = if (showXsheet) tokens.accentFgColor else Color(tokens.textDim), fontSize = 7.5.sp, fontWeight = FontWeight.Bold)
             }
         }
 
@@ -395,12 +470,38 @@ fun TonyModeWorkspace(
                     )
                 }
 
-                // Live canvas + Right Art Layer strip (Overlay, Line Art, Colour Art, Underlay)
+                // Live canvas + optional TV/HD Safe Frame gate + Right Art Layer strip (Overlay, Line Art, Colour Art, Underlay)
                 Row(modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
-                    canvasStage(Modifier.weight(1f).fillMaxHeight().clipToBounds())
+                    Box(modifier = Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
+                        canvasStage(Modifier.fillMaxSize().clipToBounds())
+                        if (tonyState.safeFrameEnabled && tonyState.viewTab == 0) {
+                            androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                                val actionM = 0.05f
+                                val titleM = 0.10f
+                                val safeColor = Color(tokens.accent).copy(alpha = 0.65f)
+                                drawRect(
+                                    color = safeColor,
+                                    topLeft = androidx.compose.ui.geometry.Offset(size.width * actionM, size.height * actionM),
+                                    size = androidx.compose.ui.geometry.Size(size.width * (1f - 2f * actionM), size.height * (1f - 2f * actionM)),
+                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5f)
+                                )
+                                drawRect(
+                                    color = Color(tokens.warning).copy(alpha = 0.55f),
+                                    topLeft = androidx.compose.ui.geometry.Offset(size.width * titleM, size.height * titleM),
+                                    size = androidx.compose.ui.geometry.Size(size.width * (1f - 2f * titleM), size.height * (1f - 2f * titleM)),
+                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1f)
+                                )
+                                // Center crosshair
+                                val cx = size.width * 0.5f
+                                val cy = size.height * 0.5f
+                                drawLine(safeColor, androidx.compose.ui.geometry.Offset(cx - 10f, cy), androidx.compose.ui.geometry.Offset(cx + 10f, cy), 1f)
+                                drawLine(safeColor, androidx.compose.ui.geometry.Offset(cx, cy - 10f), androidx.compose.ui.geometry.Offset(cx, cy + 10f), 1f)
+                            }
+                        }
+                    }
                     Column(
                         modifier = Modifier
-                            .width(24.dp)
+                            .width(26.dp)
                             .fillMaxHeight()
                             .zIndex(2f)
                             .background(Color(tokens.panel))
@@ -410,15 +511,27 @@ fun TonyModeWorkspace(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text("ART", color = Color(tokens.textDim), fontSize = 6.2.sp, fontWeight = FontWeight.Bold)
+                        val drawingIsolated = tonyState.viewTab == 1
                         TonyArtLayer.entries.forEach { al ->
                             val isAct = tonyState.activeArtLayer == al
                             val isVis = al in tonyState.visibleArtLayers
+                            val effectiveAlpha = com.example.engine.NativeRustBridge.tonyEvalArtLayerAlpha(
+                                activeLayerId = tonyState.activeArtLayer.ordinal,
+                                targetLayerId = al.ordinal,
+                                drawingViewIsolated = drawingIsolated
+                            )
                             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                 Box(
                                     modifier = Modifier
-                                        .size(18.dp)
+                                        .size(19.dp)
                                         .clip(RoundedCornerShape(3.dp))
-                                        .background(if (isAct) Color(tokens.accent) else if (isVis) Color(tokens.panelAlt) else Color.Transparent)
+                                        .background(
+                                            when {
+                                                isAct -> Color(tokens.accent)
+                                                isVis -> Color(tokens.panelAlt).copy(alpha = effectiveAlpha)
+                                                else -> Color.Transparent
+                                            }
+                                        )
                                         .border(0.6.dp, if (isAct) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(3.dp))
                                         .clickable { onUpdateTony(tonyState.copy(activeArtLayer = al, visibleArtLayers = tonyState.visibleArtLayers + al)) }
                                         .testTag("tony_art_layer_${al.code}"),
@@ -426,7 +539,7 @@ fun TonyModeWorkspace(
                                 ) {
                                     Text(
                                         al.code,
-                                        color = if (isAct) tokens.accentFgColor else if (isVis) Color(tokens.text) else Color(tokens.textDim),
+                                        color = if (isAct) tokens.accentFgColor else if (isVis) Color(tokens.text).copy(alpha = effectiveAlpha) else Color(tokens.textDim),
                                         fontSize = 8.sp,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -435,7 +548,7 @@ fun TonyModeWorkspace(
                                     modifier = Modifier
                                         .size(7.dp)
                                         .clip(CircleShape)
-                                        .background(if (isVis) Color(tokens.accent) else Color(tokens.border))
+                                        .background(if (isVis) Color(tokens.accent).copy(alpha = effectiveAlpha) else Color(tokens.border))
                                         .clickable {
                                             val next = if (isVis && tonyState.visibleArtLayers.size > 1) {
                                                 tonyState.visibleArtLayers - al
@@ -447,6 +560,27 @@ fun TonyModeWorkspace(
                                         .testTag("tony_art_vis_${al.code}")
                                 )
                             }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        // Classic Toon Boom "Create Colour Art from Line Art" shortcut
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(Color(tokens.panelAlt))
+                                .border(0.5.dp, Color(tokens.accent).copy(0.65f), RoundedCornerShape(3.dp))
+                                .clickable {
+                                    onUpdateTony(
+                                        tonyState.copy(
+                                            activeArtLayer = TonyArtLayer.COLOUR_ART,
+                                            visibleArtLayers = tonyState.visibleArtLayers + TonyArtLayer.LINE_ART + TonyArtLayer.COLOUR_ART
+                                        )
+                                    )
+                                }
+                                .padding(horizontal = 2.dp, vertical = 3.dp)
+                                .testTag("tony_line_to_colour_btn"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("L→C", color = Color(tokens.accent), fontSize = 5.6.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -565,7 +699,18 @@ fun TonyModeWorkspace(
                                     onUpdateTony(tonyState.copy(selectedSwatchId = sw.id))
                                     onSelectColor(sw.argb)
                                 },
-                                onEditSwatchColor = onEditLinkedSwatch
+                                onEditSwatchColor = onEditLinkedSwatch,
+                                onAddSwatch = { name, argb ->
+                                    val newId = "sw_${System.currentTimeMillis() % 100000}"
+                                    val sw = com.example.model.LinkedColourSwatch(newId, name, argb)
+                                    onUpdateTony(
+                                        tonyState.copy(
+                                            linkedPalette = tonyState.linkedPalette + sw,
+                                            selectedSwatchId = newId
+                                        )
+                                    )
+                                    onSelectColor(argb)
+                                }
                             )
                             1 -> Column(
                                 modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(6.dp),
@@ -744,7 +889,8 @@ private fun TonyLinkedColourPanel(
     tonyState: TonyModeState,
     tokens: RustThemeTokens,
     onSelectSwatch: (com.example.model.LinkedColourSwatch) -> Unit,
-    onEditSwatchColor: (swatchId: String, newArgb: Long) -> Unit
+    onEditSwatchColor: (swatchId: String, newArgb: Long) -> Unit,
+    onAddSwatch: (name: String, argb: Long) -> Unit
 ) {
     val quickEdits = listOf(0xFFE5484DL, 0xFFFFB224L, 0xFF30A46CL, 0xFF0090FFL, 0xFF8E4EC6L, 0xFF1C2024L)
     Column(
@@ -754,7 +900,38 @@ private fun TonyLinkedColourPanel(
             .padding(5.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        Text("Linked Palette", color = Color(tokens.textDim), fontSize = 7.5.sp, fontWeight = FontWeight.Bold)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text("Linked Palette", color = Color(tokens.textDim), fontSize = 7.5.sp, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color(tokens.panelAlt))
+                        .border(0.5.dp, Color(tokens.accent).copy(0.6f), RoundedCornerShape(2.dp))
+                        .clickable {
+                            val active = tonyState.linkedPalette.firstOrNull { it.id == tonyState.selectedSwatchId }
+                            onAddSwatch("${active?.name ?: "Cor"} Copy", active?.argb ?: tokens.accent)
+                        }
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                        .testTag("tony_clone_swatch_btn")
+                ) { Text("Clone", color = Color(tokens.text), fontSize = 6.2.sp, fontWeight = FontWeight.Bold) }
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color(tokens.accent))
+                        .clickable {
+                            val nextIdx = tonyState.linkedPalette.size + 1
+                            onAddSwatch("Swatch $nextIdx", quickEdits[nextIdx % quickEdits.size])
+                        }
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                        .testTag("tony_add_swatch_btn")
+                ) { Text("+ Cor", color = tokens.accentFgColor, fontSize = 6.2.sp, fontWeight = FontWeight.Bold) }
+            }
+        }
         tonyState.linkedPalette.forEach { sw ->
             val sel = sw.id == tonyState.selectedSwatchId
             Row(

@@ -365,21 +365,10 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(RoundedCornerShape(9.dp))
-                                        .background(androidx.compose.ui.graphics.Color(wsMode.panelArgb))
-                                        .border(2.dp, wsAccent, RoundedCornerShape(9.dp)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(12.dp)
-                                            .clip(androidx.compose.foundation.shape.CircleShape)
-                                            .background(wsAccent)
-                                    )
-                                }
+                                com.example.ui.components.WorkspaceModeIcon(
+                                    mode = wsMode,
+                                    size = 38.dp
+                                )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,

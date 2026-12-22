@@ -921,6 +921,23 @@ object NativeRustBridge {
     ): String?
 
     @JvmStatic
+    external fun nativeTonyEvalArtLayerAlpha(
+        activeLayerId: Int,
+        targetLayerId: Int,
+        drawingViewIsolated: Boolean
+    ): Float
+
+    @JvmStatic
+    external fun nativeClipExpressionColorArgb(srcArgb: Int, exprModeId: Int): Int
+
+    @JvmStatic
+    external fun nativeFlaxEvalEaseCurvePoints(
+        tweenMode: Int,
+        easeNeg1To1: Float,
+        steps: Int
+    ): FloatArray?
+
+    @JvmStatic
     external fun nativeComputeBrushDabSpacingPx(radiusPx: Float, baseSpacingRatio: Float): Float
 
     @JvmStatic
@@ -4760,12 +4777,24 @@ object NativeRustBridge {
                 lerpC(bg, 0xFF000000.toInt(), 0.14f), 0xFFD93838.toInt(), 0xFFE08A00.toInt(), 0xFFD32F2F.toInt()
             )
         } else {
+            val isOled = lum(bg) < 0.015f && lum(panel) < 0.06f
             intArrayOf(
-                bg, panel, lerpC(panel, 0xFFFFFFFF.toInt(), 0.07f), lerpC(panel, 0xFF000000.toInt(), 0.26f),
-                lerpC(panel, text, 0.18f), accent, if (lum(accent) > 0.58f) 0xFF101216.toInt() else 0xFFFFFFFF.toInt(),
-                (accent and 0x00FFFFFF) or (0x55 shl 24), lerpC(bg, 0xFF000000.toInt(), 0.22f),
-                lerpC(text, panel, 0.10f), text, (text and 0x00FFFFFF) or (0xA8 shl 24),
-                lerpC(bg, 0xFF000000.toInt(), 0.36f), 0xFFE5484D.toInt(), 0xFFFFD166.toInt(), 0xFFFF6B6B.toInt()
+                bg,
+                panel,
+                lerpC(panel, 0xFFFFFFFF.toInt(), if (isOled) 0.08f else 0.07f),
+                if (isOled) lerpC(panel, 0xFFFFFFFF.toInt(), 0.035f) else lerpC(panel, 0xFF000000.toInt(), 0.26f),
+                lerpC(panel, text, if (isOled) 0.22f else 0.18f),
+                accent,
+                if (lum(accent) > 0.58f) 0xFF101216.toInt() else 0xFFFFFFFF.toInt(),
+                (accent and 0x00FFFFFF) or (0x55 shl 24),
+                if (isOled) 0xFF040406.toInt() else lerpC(bg, 0xFF000000.toInt(), 0.22f),
+                lerpC(text, panel, 0.10f),
+                text,
+                (text and 0x00FFFFFF) or (0xA8 shl 24),
+                if (isOled) 0xFF020203.toInt() else lerpC(bg, 0xFF000000.toInt(), 0.36f),
+                0xFFE5484D.toInt(),
+                0xFFFFD166.toInt(),
+                0xFFFF6B6B.toInt()
             )
         }
     }
@@ -5464,6 +5493,57 @@ object NativeRustBridge {
             }
             kotlinTipCache[key] = pair
             return pair
+        }
+    }
+
+    fun tonyEvalArtLayerAlpha(
+        activeLayerId: Int,
+        targetLayerId: Int,
+        drawingViewIsolated: Boolean
+    ): Float {
+        if (isNativeAvailable()) {
+            try {
+                val res = nativeTonyEvalArtLayerAlpha(activeLayerId, targetLayerId, drawingViewIsolated)
+                if (res.isFinite()) return res.coerceIn(0f, 1f)
+            } catch (_: Throwable) {}
+        }
+        return if (!drawingViewIsolated || activeLayerId == targetLayerId) 1.0f else 0.18f
+    }
+
+    fun clipExpressionColorArgb(srcArgb: Int, exprModeId: Int): Int {
+        if (isNativeAvailable()) {
+            try {
+                return nativeClipExpressionColorArgb(srcArgb, exprModeId)
+            } catch (_: Throwable) {}
+        }
+        val a = (srcArgb ushr 24) and 0xFF
+        val r = ((srcArgb ushr 16) and 0xFF) / 255f
+        val g = ((srcArgb ushr 8) and 0xFF) / 255f
+        val b = (srcArgb and 0xFF) / 255f
+        val lum = (0.2126f * r + 0.7152f * g + 0.0722f * b).coerceIn(0f, 1f)
+        return when (exprModeId) {
+            1 -> {
+                val v = kotlin.math.round(lum * 255f).toInt().coerceIn(0, 255)
+                (a shl 24) or (v shl 16) or (v shl 8) or v
+            }
+            2 -> {
+                val v = if (lum >= 0.50f) 255 else 0
+                (a shl 24) or (v shl 16) or (v shl 8) or v
+            }
+            else -> srcArgb
+        }
+    }
+
+    fun flaxEvalEaseCurvePoints(tweenMode: Int, easeNeg1To1: Float, steps: Int = 20): FloatArray {
+        val n = steps.coerceIn(2, 64)
+        if (isNativeAvailable()) {
+            try {
+                val res = nativeFlaxEvalEaseCurvePoints(tweenMode, easeNeg1To1, n)
+                if (res != null && res.size == n + 1) return res
+            } catch (_: Throwable) {}
+        }
+        return FloatArray(n + 1) { i ->
+            evalFlaxTweenProgress(i.toFloat() / n.toFloat(), tweenMode, easeNeg1To1)
         }
     }
 }

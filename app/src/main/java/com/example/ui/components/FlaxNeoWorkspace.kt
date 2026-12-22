@@ -233,6 +233,39 @@ fun FlaxNeoWorkspace(
                         modifier = Modifier.height(14.dp),
                         colors = SliderDefaults.colors(thumbColor = Color(tokens.accent), activeTrackColor = Color(tokens.accent))
                     )
+                    // Live easing curve preview powered by aligned Rust/Kotlin helper
+                    val curveSamples = NativeRustBridge.flaxEvalEaseCurvePoints(flaxState.tweenMode.id, flaxState.tweenEase, 20)
+                    androidx.compose.foundation.Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(34.dp)
+                            .background(Color(tokens.bg).copy(alpha = 0.55f), RoundedCornerShape(3.dp))
+                            .border(0.5.dp, Color(tokens.border), RoundedCornerShape(3.dp))
+                            .padding(3.dp)
+                    ) {
+                        val w = size.width
+                        val h = size.height
+                        // Linear reference diagonal
+                        drawLine(
+                            color = Color(tokens.textDim).copy(alpha = 0.35f),
+                            start = androidx.compose.ui.geometry.Offset(0f, h),
+                            end = androidx.compose.ui.geometry.Offset(w, 0f),
+                            strokeWidth = 1f
+                        )
+                        val step = if (curveSamples.size > 1) w / (curveSamples.size - 1) else w
+                        for (i in 0 until curveSamples.lastIndex) {
+                            val x1 = i * step
+                            val y1 = h * (1f - curveSamples[i].coerceIn(0f, 1f))
+                            val x2 = (i + 1) * step
+                            val y2 = h * (1f - curveSamples[i + 1].coerceIn(0f, 1f))
+                            drawLine(
+                                color = Color(tokens.accent),
+                                start = androidx.compose.ui.geometry.Offset(x1, y1),
+                                end = androidx.compose.ui.geometry.Offset(x2, y2),
+                                strokeWidth = 2f
+                            )
+                        }
+                    }
 
                     FlaxSectionLabel("COLOR EFFECTS", tokens)
                     val previewTint = NativeRustBridge.applyFlaxColorEffectArgb(
@@ -381,6 +414,16 @@ fun FlaxNeoWorkspace(
                         val next = all[(all.indexOf(cur.kind) + 1) % all.size]
                         onUpdateFlax(flaxState.copy(layerMeta = flaxState.layerMeta + (lIdx to cur.copy(kind = next))))
                     },
+                    onToggleLayerOutline = { lIdx ->
+                        val cur = flaxState.layerMeta[lIdx] ?: FlaxLayerMeta()
+                        onUpdateFlax(flaxState.copy(layerMeta = flaxState.layerMeta + (lIdx to cur.copy(outlineOnly = !cur.outlineOnly))))
+                    },
+                    onToggleOnionOutlines = {
+                        onUpdateFlax(flaxState.copy(onionOutlines = !flaxState.onionOutlines))
+                    },
+                    onToggleEditMultipleFrames = {
+                        onUpdateFlax(flaxState.copy(editMultipleFrames = !flaxState.editMultipleFrames))
+                    },
                     onInsertKeyframeF6 = onInsertKeyframeF6,
                     onInsertBlankF7 = onInsertBlankF7,
                     onExtendFrameF5 = onExtendFrameF5,
@@ -398,11 +441,48 @@ fun FlaxNeoWorkspace(
                 )
             } else {
                 Column(
-                    modifier = Modifier.weight(1f).fillMaxWidth().background(Color(tokens.panel)).verticalScroll(rememberScrollState()).padding(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                    modifier = Modifier.weight(1f).fillMaxWidth().background(Color(tokens.panel)).padding(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    flaxState.outputLog.forEach { line ->
-                        Text(line, color = Color(tokens.text), fontSize = 8.sp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("OUTPUT (${flaxState.outputLog.size})", color = Color(tokens.textDim), fontSize = 7.2.sp, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "Validar",
+                                color = tokens.warningColor,
+                                fontSize = 7.2.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clickable {
+                                        val emptyFrames = project.frames.count { fr -> fr.layers.all { it.strokes.isEmpty() } }
+                                        val lockedLayers = project.frames.getOrNull(currentFrameIndex)?.layers?.count { it.isLocked } ?: 0
+                                        val msg = "Publish Check: ${project.frames.size} quadros ($emptyFrames vazios), $lockedLayers camada(s) travada(s) • ${project.fps} fps."
+                                        onUpdateFlax(flaxState.copy(outputLog = flaxState.outputLog + msg))
+                                    }
+                                    .testTag("flax_validate_stage_btn")
+                            )
+                            Text(
+                                "Limpar",
+                                color = Color(tokens.accent),
+                                fontSize = 7.2.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clickable {
+                                    onUpdateFlax(flaxState.copy(outputLog = listOf("Output limpo • ${project.fps} fps")))
+                                }
+                            )
+                        }
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        flaxState.outputLog.forEach { line ->
+                            Text(line, color = Color(tokens.text), fontSize = 8.sp)
+                        }
                     }
                 }
             }
@@ -588,6 +668,24 @@ fun FlaxNeoWorkspace(
                     )
                 }
                 Spacer(Modifier.weight(1f))
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(if (isPlaying) Color(tokens.accent) else Color(tokens.panelAlt))
+                        .border(0.5.dp, Color(tokens.accent).copy(0.7f), RoundedCornerShape(2.dp))
+                        .clickable {
+                            onUpdateFlax(
+                                flaxState.copy(
+                                    outputLog = flaxState.outputLog + "Test Movie • ${project.frames.size} frames @ ${project.fps} fps"
+                                )
+                            )
+                            onTogglePlay()
+                        }
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                        .testTag("flax_test_movie_btn")
+                ) {
+                    Text(if (isPlaying) "■ Stop" else "▶ Test", color = if (isPlaying) tokens.accentFgColor else Color(tokens.accent), fontSize = 7.2.sp, fontWeight = FontWeight.Bold)
+                }
                 listOf(50, 100, 150).forEach { z ->
                     val sel = flaxState.stageZoomPct == z
                     Box(
@@ -705,6 +803,9 @@ private fun FlaxRichTimeline(
     onToggleLayerVis: (Int) -> Unit,
     onToggleLayerLock: (Int) -> Unit,
     onCycleLayerKind: (Int) -> Unit,
+    onToggleLayerOutline: (Int) -> Unit,
+    onToggleOnionOutlines: () -> Unit,
+    onToggleEditMultipleFrames: () -> Unit,
     onInsertKeyframeF6: () -> Unit,
     onInsertBlankF7: () -> Unit,
     onExtendFrameF5: () -> Unit,
@@ -763,6 +864,15 @@ private fun FlaxRichTimeline(
                                 tint = if (layer.isLocked) tokens.warningColor else Color(tokens.textDim),
                                 modifier = Modifier.size(10.dp).clickable { onToggleLayerLock(lIdx) }
                             )
+                            // Classic Adobe Animate colored wireframe outline-only toggle square
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .background(if (meta.outlineOnly) Color.Transparent else Color(tokens.accent))
+                                    .border(1.dp, Color(tokens.accent))
+                                    .clickable { onToggleLayerOutline(lIdx) }
+                                    .testTag("flax_layer_outline_$lIdx")
+                            )
                         }
                     }
                 }
@@ -783,7 +893,7 @@ private fun FlaxRichTimeline(
                             contentAlignment = Alignment.Center
                         ) {
                             if (c == 0 || (c + 1) % 5 == 0 || isCur) {
-                                Text("${c + 1}", color = if (isCur) Color.White else Color(tokens.textDim), fontSize = 6.8.sp, fontWeight = FontWeight.Bold)
+                                Text("${c + 1}", color = if (isCur) contrastOnAccent(tokens.playheadColor) else Color(tokens.textDim), fontSize = 6.8.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -856,6 +966,30 @@ private fun FlaxRichTimeline(
                 fontSize = 7.6.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.clickable(onClick = onToggleOnion).padding(horizontal = 4.dp)
+            )
+            Text(
+                "Outl",
+                color = if (flaxState.onionOutlines) Color(tokens.accent) else Color(tokens.textDim),
+                fontSize = 7.2.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(if (flaxState.onionOutlines) Color(tokens.accent).copy(0.2f) else Color.Transparent)
+                    .clickable(onClick = onToggleOnionOutlines)
+                    .padding(horizontal = 3.dp, vertical = 1.dp)
+                    .testTag("flax_onion_outlines_btn")
+            )
+            Text(
+                "EMF",
+                color = if (flaxState.editMultipleFrames) tokens.warningColor else Color(tokens.textDim),
+                fontSize = 7.2.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(if (flaxState.editMultipleFrames) tokens.warningColor.copy(0.2f) else Color.Transparent)
+                    .clickable(onClick = onToggleEditMultipleFrames)
+                    .padding(horizontal = 3.dp, vertical = 1.dp)
+                    .testTag("flax_edit_multiple_frames_btn")
             )
             Text("${currentFrameIndex + 1} / ${project.frames.size}  •  ${project.fps} fps", color = Color(tokens.textDim), fontSize = 7.4.sp)
             Box(Modifier.width(1.dp).height(12.dp).background(Color(tokens.border)))

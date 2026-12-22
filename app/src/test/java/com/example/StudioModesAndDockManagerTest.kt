@@ -445,4 +445,158 @@ class StudioModesAndDockManagerTest {
         assertTrue((mask1[center].toInt() and 0xFF) > 200)
         assertEquals(0, mask1[0].toInt() and 0xFF)
     }
+
+    @Test
+    fun newPcThemes_pretoOledAndCinzaClaro_resolveDistinctAccessibleTokens() {
+        val oled = com.example.model.KodanimaTheme.PRETO_OLED
+        val oledTokens = NativeRustBridge.resolveThemeTokens(
+            bg = oled.bg,
+            panel = oled.panel,
+            accent = oled.accent,
+            text = oled.text,
+            isLight = oled.isLight
+        )
+        assertEquals(0xFF000000L, oledTokens.bg)
+        assertNotEquals(0xFF000000L, oledTokens.header)
+        assertNotEquals(0xFF000000L, oledTokens.panelAlt)
+        assertNotEquals(0xFF000000L, oledTokens.border)
+        assertNotEquals(oledTokens.bg, oledTokens.accent)
+
+        val gray = com.example.model.KodanimaTheme.CINZA_CLARO_PC
+        assertTrue("CINZA_CLARO_PC must be marked light", gray.isLight)
+        val grayTokens = NativeRustBridge.resolveThemeTokens(
+            bg = gray.bg,
+            panel = gray.panel,
+            accent = gray.accent,
+            text = gray.text,
+            isLight = gray.isLight
+        )
+        assertEquals(0xFFFFFFFFL, grayTokens.accentFg)
+        assertNotEquals(grayTokens.bg, grayTokens.panel)
+        assertNotEquals(grayTokens.text, grayTokens.bg)
+    }
+
+    @Test
+    fun desktopMenus_matchAuthenticStructurePerMode() {
+        fun buildFor(mode: WorkspaceUiTheme) = com.example.ui.components.buildDesktopMenusForTheme(
+            workspaceTheme = mode,
+            studioParams = com.example.ui.components.DesktopStudioParams(),
+            onionSkinEnabled = false,
+            lightTableEnabled = false,
+            mirrorHorizontal = false,
+            gridEnabled = false,
+            flaxTimelineOnTop = false,
+            tonyShowXsheet = false,
+            canUndo = false,
+            canRedo = true,
+            fps = 24,
+            tweenType = com.example.model.CutOutTweenType.CLASSIC,
+            onUpdateStudio = {},
+            onNewFrame = {},
+            onDuplicateFrame = {},
+            onDeleteFrame = {},
+            onClearFrame = {},
+            onSave = {},
+            onExport = {},
+            onOpenProjectSettings = {},
+            onUndo = {},
+            onRedo = {},
+            onCutSelection = {},
+            onCopySelection = {},
+            onPasteSelection = {},
+            onFlipSelectionH = {},
+            onFlipSelectionV = {},
+            onAddLayer = {},
+            onDuplicateLayer = {},
+            onClearLayer = {},
+            onDeleteLayer = {},
+            onOpenLayersDialog = {},
+            onClearSelection = {},
+            onResetZoom = {},
+            onToggleFlipH = {},
+            onToggleGrid = {},
+            onToggleOnion = {},
+            onToggleLightTable = {},
+            onTogglePlay = {},
+            onSetFps = {},
+            onAddPeg = {},
+            onToggleXsheet = {},
+            onToggleFlaxTimelineTop = {},
+            onCycleTween = {},
+            onOpenSymbols = {},
+            onOpenProStudio = {},
+            onOpenColorTheme = {},
+            onOpenLayoutSwitcher = {},
+            onBackHome = {},
+            hasActiveSelection = false,
+            hasMultipleLayers = false
+        )
+
+        val flaxTitles = buildFor(WorkspaceUiTheme.FLAX_NEO).map { it.title }
+        assertTrue("Flax Neo must include Insert", "Insert" in flaxTitles)
+        assertTrue("Flax Neo must include Modify", "Modify" in flaxTitles)
+        assertFalse("Flax Neo must not leak Story(P)", "Story(P)" in flaxTitles)
+
+        val tonyTitles = buildFor(WorkspaceUiTheme.TONY_MODE).map { it.title }
+        assertTrue("Tony Mode must include Play", "Play" in tonyTitles)
+        assertTrue("Tony Mode must include Insert", "Insert" in tonyTitles)
+        assertTrue("Tony Mode must include Scene", "Scene" in tonyTitles)
+        assertTrue("Tony Mode must include Drawing", "Drawing" in tonyTitles)
+        assertTrue("Tony Mode must include Windows", "Windows" in tonyTitles)
+
+        val clipMenus = buildFor(WorkspaceUiTheme.CLIP_MODE)
+        val clipTitles = clipMenus.map { it.title }
+        assertTrue("Clip Mode must include Story(P)", "Story(P)" in clipTitles)
+        assertTrue("Clip Mode must include Layer", "Layer" in clipTitles)
+        val editMenu = clipMenus.first { it.title == "Edit" }
+        assertFalse("Undo should be disabled when canUndo=false", editMenu.items.first { it.label == "Desfazer" }.enabled)
+        assertTrue("Redo should be enabled when canRedo=true", editMenu.items.first { it.label == "Refazer" }.enabled)
+    }
+
+    @Test
+    fun continuousCanvasEngine_buildPlan_producesStableLongCameraKey() {
+        val engine = com.example.engine.ContinuousCanvasEngine()
+        val m1 = android.graphics.Matrix().apply { postScale(1.5f, 1.5f); postTranslate(20f, 30f) }
+        val m2 = android.graphics.Matrix().apply { postScale(1.5f, 1.5f); postTranslate(20f, 30f) }
+        val m3 = android.graphics.Matrix().apply { postScale(2.5f, 2.5f); postTranslate(20f, 30f) }
+
+        val p1 = engine.buildPlan(m1, 800f, 600f, 1.5f, 2048)!!
+        val p2 = engine.buildPlan(m2, 800f, 600f, 1.5f, 2048)!!
+        val p3 = engine.buildPlan(m3, 800f, 600f, 2.5f, 2048)!!
+
+        assertEquals(p1.cameraKey, p2.cameraKey)
+        assertNotEquals(p1.cameraKey, p3.cameraKey)
+    }
+
+    @Test
+    fun alignedModeEngineHelpers_tonyAlpha_clipExpression_flaxEaseCurve() {
+        // Tony Mode Drawing View isolation attenuates inactive Art Layers to 0.18
+        assertEquals(1.0f, NativeRustBridge.tonyEvalArtLayerAlpha(1, 1, true), 0.001f)
+        assertEquals(0.18f, NativeRustBridge.tonyEvalArtLayerAlpha(1, 2, true), 0.001f)
+        assertEquals(1.0f, NativeRustBridge.tonyEvalArtLayerAlpha(1, 2, false), 0.001f)
+
+        // Clip Mode Expression Color: Color=identity, Gray=Rec.709, Mono=binary threshold
+        val redHalfAlpha = 0x80FF0000.toInt()
+        assertEquals(redHalfAlpha, NativeRustBridge.clipExpressionColorArgb(redHalfAlpha, 0))
+        val gray = NativeRustBridge.clipExpressionColorArgb(0xFFFF0000.toInt(), 1)
+        val gr = (gray ushr 16) and 0xFF
+        val gg = (gray ushr 8) and 0xFF
+        val gb = gray and 0xFF
+        assertEquals(gr, gg)
+        assertEquals(gg, gb)
+        assertTrue("Red Rec.709 luminance should sit near 54", gr in 50..60)
+        val monoDark = NativeRustBridge.clipExpressionColorArgb(0xFFFF0000.toInt(), 2)
+        val monoLight = NativeRustBridge.clipExpressionColorArgb(0xFFFFFF00.toInt(), 2)
+        assertEquals(0xFF000000.toInt(), monoDark)
+        assertEquals(0xFFFFFFFF.toInt(), monoLight)
+
+        // Flax Neo ease curve samples clamped & monotonic endpoints
+        val pts = NativeRustBridge.flaxEvalEaseCurvePoints(tweenMode = 3, easeNeg1To1 = 0.5f, steps = 16)
+        assertEquals(17, pts.size)
+        assertEquals(0f, pts.first(), 0.001f)
+        assertEquals(1f, pts.last(), 0.001f)
+        assertTrue("All samples must remain within 0..1", pts.all { it.isFinite() && it in 0f..1f })
+        val clampedSmall = NativeRustBridge.flaxEvalEaseCurvePoints(tweenMode = 1, easeNeg1To1 = 0f, steps = 1)
+        assertEquals(3, clampedSmall.size) // steps clamped >= 2 -> 3 samples
+    }
 }
