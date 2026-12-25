@@ -101,7 +101,26 @@ class ContinuousCanvasEngine {
     }
 
     private val sliceCache = HashMap<String, CachedContinuousSlice>(16)
+    private val retiredBitmaps = ArrayDeque<Bitmap>(8)
     private val blitPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+
+    private fun quarantineBitmap(bmp: Bitmap?) {
+        if (bmp == null || bmp.isRecycled) return
+        retiredBitmaps.addLast(bmp)
+        while (retiredBitmaps.size > 6) {
+            val oldest = retiredBitmaps.removeFirst()
+            if (!oldest.isRecycled) {
+                KodanimaBitmapPool.release(oldest)
+            }
+        }
+    }
+
+    fun invalidateSlice(sliceTag: String) {
+        val removed = synchronized(sliceCache) { sliceCache.remove(sliceTag) }
+        if (removed != null) {
+            quarantineBitmap(removed.bitmap)
+        }
+    }
     private val invCachedMatrix = Matrix()
     private val invPlanScratch = Matrix()
     private val deltaMatrix = Matrix()
@@ -193,11 +212,11 @@ class ContinuousCanvasEngine {
     ) {
         val tag = spec.sliceTag
         val existing = synchronized(sliceCache) { sliceCache[tag] }
-        val hashMatched = existing != null && !existing.bitmap.isRecycled && existing.contentHash == spec.contentHash
-        val exactMatch = hashMatched && existing!!.cameraKey == plan.cameraKey
+        val validExisting = existing?.takeIf { !it.bitmap.isRecycled && it.contentHash == spec.contentHash }
+        val exactMatch = validExisting != null && validExisting.cameraKey == plan.cameraKey
 
-        val chosen: CachedContinuousSlice = if (exactMatch || (isTransforming && hashMatched)) {
-            existing!!
+        val chosen: CachedContinuousSlice = if (validExisting != null && (exactMatch || isTransforming)) {
+            validExisting
         } else {
             // Double-buffer write: allocate a fresh pooled bitmap instead of erasing the live front surface
             val bmp = KodanimaBitmapPool.acquire(plan.bmpW, plan.bmpH, Bitmap.Config.ARGB_8888, Color.TRANSPARENT)
@@ -215,7 +234,7 @@ class ContinuousCanvasEngine {
             )
             val old = synchronized(sliceCache) { sliceCache.put(tag, next) }
             if (old != null && old.bitmap !== bmp && !old.bitmap.isRecycled) {
-                KodanimaBitmapPool.release(old.bitmap)
+                quarantineBitmap(old.bitmap)
             }
             next
         }
@@ -268,18 +287,25 @@ class ContinuousCanvasEngine {
         if (cached.contentHash != expectedOldHash) return false
         if (stroke.points.isEmpty()) return false
 
-        // Compute stroke AABB in project coordinates
+        // Compute stroke AABB in project coordinates (skipping any non-finite points)
         var minPx = Float.POSITIVE_INFINITY
         var minPy = Float.POSITIVE_INFINITY
         var maxPx = Float.NEGATIVE_INFINITY
         var maxPy = Float.NEGATIVE_INFINITY
+        var finiteCount = 0
         for (p in stroke.points) {
+            if (!p.x.isFinite() || !p.y.isFinite()) continue
+            finiteCount++
             if (p.x < minPx) minPx = p.x
             if (p.y < minPy) minPy = p.y
             if (p.x > maxPx) maxPx = p.x
             if (p.y > maxPy) maxPy = p.y
         }
-        val padWorld = (stroke.brushSize * 1.35f).coerceAtLeast(8f) + 6f
+        if (finiteCount == 0 || !minPx.isFinite() || !minPy.isFinite() || !maxPx.isFinite() || !maxPy.isFinite()) {
+            return false
+        }
+        val safeBrushSize = stroke.brushSize.takeIf { it.isFinite() }?.coerceIn(0.5f, 240f) ?: 8f
+        val padWorld = (safeBrushSize * 3.0f).coerceAtLeast(24f) + 24f
         val corners = floatArrayOf(
             minPx - padWorld, minPy - padWorld,
             maxPx + padWorld, minPy - padWorld,
@@ -287,10 +313,10 @@ class ContinuousCanvasEngine {
             maxPx + padWorld, maxPy + padWorld
         )
         cached.projToBmpMatrix.mapPoints(corners)
-        val dx0 = floor(minOf(corners[0], corners[2], corners[4], corners[6]) - 4f).toInt().coerceIn(0, cached.bitmap.width)
-        val dy0 = floor(minOf(corners[1], corners[3], corners[5], corners[7]) - 4f).toInt().coerceIn(0, cached.bitmap.height)
-        val dx1 = ceil(maxOf(corners[0], corners[2], corners[4], corners[6]) + 4f).toInt().coerceIn(0, cached.bitmap.width)
-        val dy1 = ceil(maxOf(corners[1], corners[3], corners[5], corners[7]) + 4f).toInt().coerceIn(0, cached.bitmap.height)
+        val dx0 = floor(minOf(corners[0], corners[2], corners[4], corners[6]) - 6f).toInt().coerceIn(0, cached.bitmap.width)
+        val dy0 = floor(minOf(corners[1], corners[3], corners[5], corners[7]) - 6f).toInt().coerceIn(0, cached.bitmap.height)
+        val dx1 = ceil(maxOf(corners[0], corners[2], corners[4], corners[6]) + 6f).toInt().coerceIn(0, cached.bitmap.width)
+        val dy1 = ceil(maxOf(corners[1], corners[3], corners[5], corners[7]) + 6f).toInt().coerceIn(0, cached.bitmap.height)
 
         if (dx1 <= dx0 || dy1 <= dy0) {
             cached.contentHash = newContentHash
@@ -298,43 +324,51 @@ class ContinuousCanvasEngine {
         }
 
         // Direct atomic dirty-rect blit without per-stroke JNI/JSON roundtrip
-        cached.bitmap.isPremultiplied = true
-        val dstCanvas = Canvas(cached.bitmap)
-        dstCanvas.save()
-        dstCanvas.clipRect(dx0, dy0, dx1, dy1)
-
-        if (stroke.tool == ToolType.ERASER && eraserSnapshotBitmap != null && !eraserSnapshotBitmap.isRecycled && eraserSessionMatrix != null) {
-            val invSrc = Matrix()
-            if (eraserSessionMatrix.invert(invSrc)) {
-                dstCanvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-                val mapMat = Matrix().apply { setConcat(cached.projToBmpMatrix, invSrc) }
-                val invVp = 1f / eraserSessionVpScale.coerceAtLeast(0.01f)
-                val marginScreen = eraserSessionMarginPx * invVp
-                dstCanvas.concat(mapMat)
-                srcRectScratch.set(0, 0, eraserSnapshotBitmap.width, eraserSnapshotBitmap.height)
-                dstRectFScratch.set(
-                    -marginScreen,
-                    -marginScreen,
-                    eraserSnapshotBitmap.width * invVp - marginScreen,
-                    eraserSnapshotBitmap.height * invVp - marginScreen
-                )
-                dstCanvas.drawBitmap(eraserSnapshotBitmap, srcRectScratch, dstRectFScratch, blitPaint)
+        val drawOk = runCatching {
+            cached.bitmap.isPremultiplied = true
+            val dstCanvas = Canvas(cached.bitmap)
+            dstCanvas.save()
+            try {
+                dstCanvas.clipRect(dx0, dy0, dx1, dy1)
+                if (stroke.tool == ToolType.ERASER && eraserSnapshotBitmap != null && !eraserSnapshotBitmap.isRecycled && eraserSessionMatrix != null) {
+                    val invSrc = Matrix()
+                    if (eraserSessionMatrix.invert(invSrc)) {
+                        dstCanvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+                        val mapMat = Matrix().apply { setConcat(cached.projToBmpMatrix, invSrc) }
+                        val invVp = 1f / eraserSessionVpScale.coerceAtLeast(0.01f)
+                        val marginScreen = eraserSessionMarginPx * invVp
+                        dstCanvas.concat(mapMat)
+                        srcRectScratch.set(0, 0, eraserSnapshotBitmap.width, eraserSnapshotBitmap.height)
+                        dstRectFScratch.set(
+                            -marginScreen,
+                            -marginScreen,
+                            eraserSnapshotBitmap.width * invVp - marginScreen,
+                            eraserSnapshotBitmap.height * invVp - marginScreen
+                        )
+                        dstCanvas.drawBitmap(eraserSnapshotBitmap, srcRectScratch, dstRectFScratch, blitPaint)
+                    }
+                } else if (stroke.tool != ToolType.ERASER) {
+                    dstCanvas.concat(cached.projToBmpMatrix)
+                    KodanimaGraphicsEngine.drawStrokeToCanvas(
+                        stroke = stroke,
+                        canvas = dstCanvas,
+                        alphaMultiplier = 1.0f,
+                        colorFilterOverride = null,
+                        densityMultiplier = densityMult
+                    )
+                }
+            } finally {
+                dstCanvas.restore()
             }
-        } else if (stroke.tool != ToolType.ERASER) {
-            dstCanvas.concat(cached.projToBmpMatrix)
-            KodanimaGraphicsEngine.drawStrokeToCanvas(
-                stroke = stroke,
-                canvas = dstCanvas,
-                alphaMultiplier = 1.0f,
-                colorFilterOverride = null,
-                densityMultiplier = densityMult
-            )
+            cached.bitmap.setHasMipMap(true)
+            cached.bitmap.prepareToDraw()
+            cached.contentHash = newContentHash
+            true
+        }.getOrDefault(false)
+        if (!drawOk) {
+            invalidateSlice(sliceTag)
         }
-        dstCanvas.restore()
-        cached.bitmap.setHasMipMap(true)
-        cached.bitmap.prepareToDraw()
-        cached.contentHash = newContentHash
-        return true
+        return drawOk
     }
 
     fun tryBlitCompleteVisibleSlice(
@@ -405,6 +439,10 @@ class ContinuousCanvasEngine {
             if (!entry.bitmap.isRecycled) {
                 KodanimaBitmapPool.release(entry.bitmap)
             }
+        }
+        while (retiredBitmaps.isNotEmpty()) {
+            val b = retiredBitmaps.removeFirst()
+            if (!b.isRecycled) KodanimaBitmapPool.release(b)
         }
     }
 

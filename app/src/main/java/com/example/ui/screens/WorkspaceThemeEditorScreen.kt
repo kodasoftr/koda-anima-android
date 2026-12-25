@@ -3,6 +3,8 @@ package com.example.ui.screens
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -47,8 +49,11 @@ import com.example.engine.WorkspaceAndCutOutEngine
 import com.example.engine.WorkspaceDockController
 import com.example.model.AppScreen
 import com.example.model.BrushPreset
+import com.example.model.CanvasBackgroundStyle
 import com.example.model.CanvasDeformTool
+import com.example.model.CanvasTexturePattern
 import com.example.model.ClipModeState
+import com.example.model.ClipNeoBgMode
 import com.example.model.ClipNeoRulerMode
 import com.example.model.ClipNeoState
 import com.example.model.CutOutPegNode
@@ -57,10 +62,12 @@ import com.example.model.DeformToolSettings
 import com.example.model.DockLayoutState
 import com.example.model.DockPanelState
 import com.example.model.DockRegion
+import com.example.model.FlaxFilterKind
 import com.example.model.FlaxNeoState
 import com.example.model.HarmonyNode
 import com.example.model.HarmonyNodeType
 import com.example.model.HarmonyWorkspaceState
+import com.example.model.LayerBlendEffect
 import com.example.model.LipSyncViseme
 import com.example.model.ProAnimationBundle
 import com.example.model.ProStudioTab
@@ -98,7 +105,9 @@ import com.example.ui.components.ProAnimationStudioSheet
 import com.example.ui.components.ProCanvasLiveOverlay
 import com.example.ui.components.ProQuickSearchAndGuideDialog
 import com.example.ui.components.ProjectSettingsDialog
+import com.example.ui.components.StudioFilterDialog
 import com.example.ui.components.StudioFloatingDockWindow
+import com.example.ui.components.CreateSymbolDialog
 import com.example.ui.components.SymbolLibrarySheet
 import com.example.ui.components.ThreeWheelCustomTheme
 import com.example.ui.components.ThreeWheelThemePickerDialog
@@ -182,6 +191,80 @@ fun WorkspaceThemeEditorScreen(
     var pendingAnimTextPos by remember { mutableStateOf(0f to 0f) }
     var animTextDraft by remember { mutableStateOf("") }
 
+    // Unified brush import launcher (.kpp, .bundle, .sut, .abr, .gbr, .gih, .pat) across all themes
+    val brushImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.importKritaBrushesFromUri(context, uri)
+            Toast.makeText(context, "Importando pincel…", Toast.LENGTH_SHORT).show()
+        }
+    }
+    val onRequestImportBrush: () -> Unit = {
+        runCatching { brushImportLauncher.launch(arrayOf("*/*")) }
+            .onFailure { Toast.makeText(context, "Não foi possível abrir o seletor.", Toast.LENGTH_SHORT).show() }
+    }
+
+    // Real active-layer stroke filters (Invert, Grayscale, Sepia, Remove Dust, Boost Opacity)
+    val applyStrokeFilterToActiveLayer: (String) -> Unit = { kind ->
+        val frame = uiState.project.frames.getOrNull(uiState.currentFrameIndex)
+        val layer = frame?.layers?.getOrNull(uiState.activeLayerIndex)
+        if (layer == null || layer.strokes.isEmpty()) {
+            Toast.makeText(context, "Camada sem traços para filtrar.", Toast.LENGTH_SHORT).show()
+        } else {
+            val transformed = when (kind) {
+                "INVERT" -> layer.strokes.map { st ->
+                    val a = st.color and 0xFF000000L
+                    val r = 255L - ((st.color ushr 16) and 0xFFL)
+                    val g = 255L - ((st.color ushr 8) and 0xFFL)
+                    val b = 255L - (st.color and 0xFFL)
+                    st.copy(color = a or (r shl 16) or (g shl 8) or b)
+                }
+                "GRAYSCALE" -> layer.strokes.map { st ->
+                    val a = st.color and 0xFF000000L
+                    val r = ((st.color ushr 16) and 0xFFL).toInt()
+                    val g = ((st.color ushr 8) and 0xFFL).toInt()
+                    val b = (st.color and 0xFFL).toInt()
+                    val lum = ((r * 77 + g * 150 + b * 29) ushr 8).coerceIn(0, 255).toLong()
+                    st.copy(color = a or (lum shl 16) or (lum shl 8) or lum)
+                }
+                "SEPIA_TINT" -> layer.strokes.map { st ->
+                    val a = st.color and 0xFF000000L
+                    val r = ((st.color ushr 16) and 0xFFL).toFloat()
+                    val g = ((st.color ushr 8) and 0xFFL).toFloat()
+                    val b = (st.color and 0xFFL).toFloat()
+                    val nr = (r * 0.393f + g * 0.769f + b * 0.189f).toInt().coerceIn(0, 255).toLong()
+                    val ng = (r * 0.349f + g * 0.686f + b * 0.168f).toInt().coerceIn(0, 255).toLong()
+                    val nb = (r * 0.272f + g * 0.534f + b * 0.131f).toInt().coerceIn(0, 255).toLong()
+                    st.copy(color = a or (nr shl 16) or (ng shl 8) or nb)
+                }
+                "REMOVE_DUST" -> layer.strokes.filter { it.points.size >= 2 }
+                "BOOST_OPACITY" -> layer.strokes.map { st ->
+                    st.copy(opacity = (st.opacity * 1.25f).coerceIn(0.05f, 1f))
+                }
+                else -> layer.strokes
+            }
+            viewModel.replaceActiveLayerStrokesForPro(transformed)
+            Toast.makeText(context, "Filtro aplicado na camada ativa!", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val applyQuickPostEffect: (String) -> Unit = { kind ->
+        val cur = uiState.project.camera3D.postEffects
+        val next = when (kind) {
+            "BLUR" -> cur.copy(radialBlur = if (cur.radialBlur > 0.05f) 0f else 0.35f)
+            "BLOOM" -> cur.copy(bloom = if (cur.bloom > 0.05f) 0f else 0.4f)
+            "VIGNETTE" -> cur.copy(vignette = if (cur.vignette > 0.05f) 0f else 0.45f)
+            "CHROMATIC" -> cur.copy(chromaticAberration = if (cur.chromaticAberration > 0.05f) 0f else 0.35f)
+            "GRAIN" -> cur.copy(filmGrain = if (cur.filmGrain > 0.05f) 0f else 0.32f)
+            "SEPIA" -> cur.copy(sepia = if (cur.sepia > 0.05f) 0f else 0.6f)
+            "CONTRAST" -> cur.copy(contrastBoost = if (cur.contrastBoost > 0.05f) 0f else 0.25f)
+            else -> cur
+        }
+        viewModel.updateCameraPostEffects(next)
+        Toast.makeText(context, "Efeito $kind alternado!", Toast.LENGTH_SHORT).show()
+    }
+
     // Canonical Rust-synced active tool ID for the current WorkspaceProfile
     var activeToolId by remember(workspaceTheme) {
         mutableStateOf(NativeRustBridge.getActiveToolId(workspaceTheme.id))
@@ -263,7 +346,7 @@ fun WorkspaceThemeEditorScreen(
         updateHarmony(harmonyState.copy(tweenType = next))
     }
 
-    // Tony Mode linked colour palette propagation through Rust
+    // Tony Mode linked colour palette propagation across ALL frames in project
     val editLinkedSwatch: (String, Long) -> Unit = { swatchId, newArgb ->
         val targetSwatch = tonyState.linkedPalette.firstOrNull { it.id == swatchId }
         if (targetSwatch != null) {
@@ -272,25 +355,9 @@ fun WorkspaceThemeEditorScreen(
                 if (sw.id == swatchId) sw.copy(argb = newArgb) else sw
             }
             tonyState = tonyState.copy(linkedPalette = updatedPalette)
-            if (tonyState.selectedSwatchId == swatchId) {
-                viewModel.setColor(newArgb)
-            }
-            val strokes = viewModel.getActiveLayerStrokesForPro()
-            if (strokes.isNotEmpty()) {
-                val colorArr = IntArray(strokes.size) { i -> strokes[i].color.toInt() }
-                val replaced = NativeRustBridge.propagateLinkedSwatchArgb(colorArr, oldArgb.toInt(), newArgb.toInt())
-                var changedCount = 0
-                val nextStrokes = strokes.mapIndexed { i, stroke ->
-                    val nc = replaced.getOrNull(i) ?: colorArr[i]
-                    if (nc != colorArr[i]) {
-                        changedCount++
-                        stroke.copy(color = nc.toLong() and 0xFFFFFFFFL)
-                    } else stroke
-                }
-                if (changedCount > 0) {
-                    viewModel.replaceActiveLayerStrokesForPro(nextStrokes)
-                    Toast.makeText(context, "$changedCount traço(s) atualizado(s) via Linked Palette", Toast.LENGTH_SHORT).show()
-                }
+            val changedCount = viewModel.recolorLinkedSwatchAcrossProject(oldArgb, newArgb)
+            if (changedCount > 0) {
+                Toast.makeText(context, "$changedCount traço(s) atualizado(s) no projeto (Linked Palette)", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -334,6 +401,7 @@ fun WorkspaceThemeEditorScreen(
                     brushSize = curUi.brushSize,
                     brushOpacity = curUi.brushOpacity,
                     brushPresetId = curUi.activeBrushPreset.id,
+                    activeBrushParamsJson = curUi.activeBrushPreset.dynamicParams.toCompactJson(),
                     activeLayerIndex = curUi.activeLayerIndex,
                     activeLocalLayerIndex = curUi.activeLocalLayerIndex,
                     activeTargetIsFrameLocalLayer = curUi.activeTargetIsFrameLocalLayer,
@@ -353,25 +421,38 @@ fun WorkspaceThemeEditorScreen(
                             (curParams.stabilization > 0 || curParams.postCorrection > 0) &&
                             rawStroke.tool in listOf(ToolType.PEN, ToolType.ERASER)
                         ) {
-                            val flat = FloatArray(rawStroke.points.size * 3)
-                            rawStroke.points.forEachIndexed { i, p ->
-                                flat[i * 3] = p.x
-                                flat[i * 3 + 1] = p.y
-                                flat[i * 3 + 2] = p.pressure
-                            }
-                            val corrected = NativeRustBridge.stabilizeAndCorrectStrokeXYP(
-                                rawXyp = flat,
-                                stabilization = curParams.stabilization,
-                                postCorrection = curParams.postCorrection,
-                                antiAliasLevel = curParams.antiAliasingLevel
-                            )
-                            val newPts = rawStroke.points.mapIndexed { i, orig ->
-                                val base = i * 3
-                                if (base + 2 < corrected.size) {
-                                    StrokePoint(corrected[base], corrected[base + 1], corrected[base + 2], orig.timestamp, orig.tiltX, orig.orientationRad)
-                                } else orig
-                            }
-                            rawStroke.copy(points = newPts)
+                            runCatching {
+                                val flat = FloatArray(rawStroke.points.size * 3)
+                                rawStroke.points.forEachIndexed { i, p ->
+                                    flat[i * 3] = if (p.x.isFinite()) p.x else 0f
+                                    flat[i * 3 + 1] = if (p.y.isFinite()) p.y else 0f
+                                    flat[i * 3 + 2] = if (p.pressure.isFinite()) p.pressure.coerceIn(0.05f, 1.5f) else 0.65f
+                                }
+                                val corrected = NativeRustBridge.stabilizeAndCorrectStrokeXYP(
+                                    rawXyp = flat,
+                                    stabilization = curParams.stabilization,
+                                    postCorrection = curParams.postCorrection,
+                                    antiAliasLevel = curParams.antiAliasingLevel
+                                )
+                                val newPts = rawStroke.points.mapIndexed { i, orig ->
+                                    val base = i * 3
+                                    if (base + 2 < corrected.size &&
+                                        corrected[base].isFinite() &&
+                                        corrected[base + 1].isFinite() &&
+                                        corrected[base + 2].isFinite()
+                                    ) {
+                                        StrokePoint(
+                                            corrected[base],
+                                            corrected[base + 1],
+                                            corrected[base + 2].coerceIn(0.05f, 1.5f),
+                                            orig.timestamp,
+                                            orig.tiltX,
+                                            orig.orientationRad
+                                        )
+                                    } else orig
+                                }
+                                rawStroke.copy(points = newPts)
+                            }.getOrDefault(rawStroke)
                         } else rawStroke
 
                         viewModel.addStrokeToCurrentLayer(stroke)
@@ -515,7 +596,8 @@ fun WorkspaceThemeEditorScreen(
             uiState.mirrorCanvasHorizontal, uiState.gridRulerSettings.isEnabled, harmonyState.flaxTimelineOnTop,
             tonyShowXsheet, uiState.canUndo, uiState.canRedo, uiState.project.fps, harmonyState.tweenType,
             dockLayout.profileId, hasActiveSelectionNow, hasMultipleLayersNow,
-            clipState.toneEnabled, clipState.borderMode, clipState.referenceLayerIndices, uiState.activeLayerIndex
+            clipState.toneEnabled, clipState.borderMode, clipState.referenceLayerIndices, uiState.activeLayerIndex,
+            uiState.project.camera3D.isEnabled, uiState.importedKritaBrushes.size
         ) {
             buildDesktopMenusForTheme(
                 workspaceTheme = workspaceTheme,
@@ -628,7 +710,20 @@ fun WorkspaceThemeEditorScreen(
                     clipState = clipState.copy(referenceLayerIndices = next)
                 },
                 isTouchDensity = studioParams.touchDensity,
-                onToggleDenseTouch = { studioParams = studioParams.copy(touchDensity = !studioParams.touchDensity) }
+                onToggleDenseTouch = { studioParams = studioParams.copy(touchDensity = !studioParams.touchDensity) },
+                onImportBrushes = onRequestImportBrush,
+                onOpenFilterDialog = { clipState = clipState.copy(showFilterDialog = true) },
+                onApplyStrokeFilter = applyStrokeFilterToActiveLayer,
+                onApplyQuickPostEffect = applyQuickPostEffect,
+                onToggleCamera2D = { viewModel.toggleCameraEnabled() },
+                onAddCameraKeyframe = { viewModel.addOrUpdateCameraKeyframeAtCurrentFrame() },
+                onResetCamera = { viewModel.resetCameraAtCurrentFrame() },
+                onCreateLayerFolder = {
+                    val count = uiState.project.frames.getOrNull(uiState.currentFrameIndex)?.layers
+                        ?.mapNotNull { it.groupName }?.distinct()?.size ?: 0
+                    viewModel.setLayerGroup(uiState.activeLayerIndex, "Pasta ${count + 1}")
+                },
+                camera2DEnabled = uiState.project.camera3D.isEnabled
             )
         }
 
@@ -755,6 +850,8 @@ fun WorkspaceThemeEditorScreen(
                     onHeaderDragMove = onHeaderDragMove,
                     onHeaderDragEnd = onHeaderDragEnd,
                     onHeaderDragCancel = onHeaderDragCancel,
+                    onCreateColourArtFromLineArt = { viewModel.copyLineArtToColourArtLayer() },
+                    onRequestImportBrush = onRequestImportBrush,
                     modifier = Modifier.weight(1f).fillMaxWidth()
                 )
 
@@ -787,7 +884,9 @@ fun WorkspaceThemeEditorScreen(
                     onSelectTool = { viewModel.selectTool(it) },
                     onSelectCanonicalTool = onSelectCanonicalTool,
                     onSelectBrushPreset = { id ->
-                        BrushPreset.ALL_NATIVE_PRESETS.firstOrNull { it.id == id }?.let { viewModel.selectBrushPreset(it) }
+                        (BrushPreset.ALL_NATIVE_PRESETS + uiState.importedKritaBrushes)
+                            .firstOrNull { it.id == id }
+                            ?.let { viewModel.selectBrushPreset(it) }
                     },
                     onChangeBrushSize = { viewModel.setBrushSize(it) },
                     onChangeBrushOpacity = { viewModel.setBrushOpacity(it) },
@@ -833,6 +932,37 @@ fun WorkspaceThemeEditorScreen(
                     onHeaderDragMove = onHeaderDragMove,
                     onHeaderDragEnd = onHeaderDragEnd,
                     onHeaderDragCancel = onHeaderDragCancel,
+                    importedBrushes = uiState.importedKritaBrushes,
+                    onRequestImportBrush = onRequestImportBrush,
+                    onAssignLayerFolder = { layerIdx, name -> viewModel.setLayerGroup(layerIdx, name) },
+                    onMoveLayerUp = { viewModel.moveLayerUp(it) },
+                    onMoveLayerDown = { viewModel.moveLayerDown(it) },
+                    onToggleCameraEnabled = { viewModel.toggleCameraEnabled() },
+                    onAddCameraKeyframe = { viewModel.addOrUpdateCameraKeyframeAtCurrentFrame() },
+                    onDeleteCameraKeyframe = { viewModel.deleteCameraKeyframeAt(it) },
+                    onNudgeCamera = { dx, dy -> viewModel.nudgeCameraPan(dx, dy) },
+                    onZoomCamera = { f -> viewModel.zoomCameraBy(f) },
+                    onRotateCamera = { deg -> viewModel.rotateCameraBy(deg) },
+                    onResetCamera = { viewModel.resetCameraAtCurrentFrame() },
+                    onToggleLoopPlayback = { clipState = clipState.copy(loopPlayback = !clipState.loopPlayback) },
+                    onChangeFps = { viewModel.setFps(it) },
+                    onOpenFilterDialog = { clipState = clipState.copy(showFilterDialog = true) },
+                    onSpecifyCelFromFrame = { srcIdx -> viewModel.assignSpecifyCelFromFrame(srcIdx, uiState.activeLayerIndex) },
+                    onChangeLayerBlendMode = { layerIdx, modeId ->
+                        val eff = when (modeId) {
+                            1 -> LayerBlendEffect.MULTIPLY
+                            2 -> LayerBlendEffect.SCREEN
+                            3 -> LayerBlendEffect.OVERLAY
+                            4 -> LayerBlendEffect.ADD
+                            5 -> LayerBlendEffect.DARKEN
+                            6 -> LayerBlendEffect.LIGHTEN
+                            else -> LayerBlendEffect.NORMAL
+                        }
+                        viewModel.setLayerBlendEffect(layerIdx, eff)
+                    },
+                    onUpdateLightTableOpacity = { op ->
+                        viewModel.updateOnionSkinSettings(uiState.project.onionSkin.copy(opacity = op))
+                    },
                     modifier = Modifier.weight(1f).fillMaxWidth()
                 )
 
@@ -902,6 +1032,38 @@ fun WorkspaceThemeEditorScreen(
                     onHeaderDragMove = onHeaderDragMove,
                     onHeaderDragEnd = onHeaderDragEnd,
                     onHeaderDragCancel = onHeaderDragCancel,
+                    onChangeLayerBlend = { layerIdx, blendName ->
+                        val eff = when (blendName.lowercase()) {
+                            "multiply" -> LayerBlendEffect.MULTIPLY
+                            "screen" -> LayerBlendEffect.SCREEN
+                            "overlay" -> LayerBlendEffect.OVERLAY
+                            else -> LayerBlendEffect.NORMAL
+                        }
+                        viewModel.setLayerBlendEffect(layerIdx, eff)
+                    },
+                    onUpdateBgMode = { bgm ->
+                        val cur = uiState.project.canvasBackground
+                        val next = when (bgm) {
+                            ClipNeoBgMode.SOLID -> cur.copy(style = CanvasBackgroundStyle.SOLIDO)
+                            ClipNeoBgMode.PAPER -> cur.copy(style = CanvasBackgroundStyle.PAPEL, texturePattern = CanvasTexturePattern.PAPEL_GRANULADO)
+                            ClipNeoBgMode.IMAGE -> cur.copy(style = CanvasBackgroundStyle.IMAGEM)
+                        }
+                        viewModel.updateCanvasBackground(next)
+                    },
+                    onUpdateBgColor = { bgc ->
+                        viewModel.updateCanvasBackground(uiState.project.canvasBackground.copy(style = CanvasBackgroundStyle.SOLIDO, primaryColor = bgc))
+                    },
+                    onUpdateOnionSettings = { before, after, alpha ->
+                        viewModel.updateOnionSkinSettings(
+                            uiState.project.onionSkin.copy(prevFramesCount = before, nextFramesCount = after, opacity = alpha)
+                        )
+                    },
+                    onTogglePaperGrid = { visible ->
+                        viewModel.updateGridRulerSettings(uiState.gridRulerSettings.copy(isEnabled = visible))
+                    },
+                    onMoveFrame = { from, to -> viewModel.moveFrame(from, to) },
+                    onCopyAndPasteFrameFrom = { srcIdx -> viewModel.copyAndReplaceFrameFrom(srcIdx) },
+                    onRequestImportBrush = onRequestImportBrush,
                     modifier = Modifier.weight(1f).fillMaxWidth()
                 )
 
@@ -945,6 +1107,22 @@ fun WorkspaceThemeEditorScreen(
                     onHeaderDragMove = onHeaderDragMove,
                     onHeaderDragEnd = onHeaderDragEnd,
                     onHeaderDragCancel = onHeaderDragCancel,
+                    onSyncFiltersToPostEffects = { activeSet ->
+                        val cur = uiState.project.camera3D.postEffects
+                        viewModel.updateCameraPostEffects(
+                            cur.copy(
+                                radialBlur = if (FlaxFilterKind.BLUR in activeSet) flaxState.activeFilterBlur else 0f,
+                                bloom = if (FlaxFilterKind.GLOW in activeSet) flaxState.activeFilterGlow else 0f,
+                                vignette = if (FlaxFilterKind.DROP_SHADOW in activeSet) flaxState.activeFilterShadow else 0f
+                            )
+                        )
+                    },
+                    onPlaceRealSymbol = { symId ->
+                        viewModel.placeSymbolInstanceFromLibrary(symbolId = symId, createNewSymbolLayer = false)
+                        Toast.makeText(context, "Instância de símbolo inserida no palco!", Toast.LENGTH_SHORT).show()
+                    },
+                    onOpenCreateRealSymbol = { viewModel.openCreateSymbolDialog() },
+                    onRequestImportBrush = onRequestImportBrush,
                     modifier = Modifier.weight(1f).fillMaxWidth()
                 )
 
@@ -1191,6 +1369,24 @@ fun WorkspaceThemeEditorScreen(
         )
     }
 
+    if (uiState.isCreateSymbolDialogOpen) {
+        CreateSymbolDialog(
+            defaultSymbolIndex = uiState.project.symbols.size + 1,
+            selectionSummary = "Quadro ${uiState.currentFrameIndex + 1} (camada ativa)",
+            theme = baseTheme,
+            onDismiss = { viewModel.dismissCreateSymbolDialog() },
+            onConfirm = { name, behavior, symbolType, regPreset ->
+                viewModel.convertSelectionToSymbol(
+                    name = name,
+                    behavior = behavior,
+                    symbolType = symbolType,
+                    registrationPreset = regPreset
+                )
+                Toast.makeText(context, "Símbolo '$name' criado!", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+
     if (uiState.isSymbolLibraryOpen) {
         SymbolLibrarySheet(
             symbols = uiState.project.symbols,
@@ -1355,6 +1551,20 @@ fun WorkspaceThemeEditorScreen(
                     Text("Cancelar", color = palette.textDim)
                 }
             }
+        )
+    }
+
+    if (clipState.showFilterDialog) {
+        StudioFilterDialog(
+            effects = uiState.project.camera3D.postEffects,
+            cameraEnabled = uiState.project.camera3D.isEnabled,
+            tokens = tokens,
+            onUpdateEffects = { viewModel.updateCameraPostEffects(it) },
+            onResetEffects = { viewModel.resetCameraPostEffects() },
+            onApplyStrokeFilter = applyStrokeFilterToActiveLayer,
+            onApplyCameraPreset = { viewModel.applyCameraBuiltInEffect(it) },
+            onToggleCamera = { viewModel.toggleCameraEnabled() },
+            onDismiss = { clipState = clipState.copy(showFilterDialog = false) }
         )
     }
 }

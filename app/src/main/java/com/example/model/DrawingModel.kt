@@ -153,12 +153,31 @@ data class DrawingStroke(
      */
     fun intersects(left: Float, top: Float, right: Float, bottom: Float): Boolean {
         if (points.isEmpty()) return false
-        val halfB = brushSize * 2.4f + 36f
-        val bMinX = (if (minX != Float.MAX_VALUE) minX else points.minOf { it.x }) - halfB
-        val bMinY = (if (minY != Float.MAX_VALUE) minY else points.minOf { it.y }) - halfB
-        val bMaxX = (if (maxX != -Float.MAX_VALUE) maxX else points.maxOf { it.x }) + halfB
-        val bMaxY = (if (maxY != -Float.MAX_VALUE) maxY else points.maxOf { it.y }) + halfB
-        return bMaxX >= left && bMinX <= right && bMaxY >= top && bMinY <= bottom
+        val safeBrush = if (brushSize.isFinite()) brushSize.coerceAtLeast(1f) else 8f
+        val halfB = safeBrush * 3.0f + 48f
+        val hasCached = minX != Float.MAX_VALUE && maxX != -Float.MAX_VALUE &&
+            minY != Float.MAX_VALUE && maxY != -Float.MAX_VALUE &&
+            minX.isFinite() && maxX.isFinite() && minY.isFinite() && maxY.isFinite()
+        val sMinX: Float
+        val sMinY: Float
+        val sMaxX: Float
+        val sMaxY: Float
+        if (hasCached) {
+            sMinX = minX; sMinY = minY; sMaxX = maxX; sMaxY = maxY
+        } else {
+            var x0 = Float.POSITIVE_INFINITY; var y0 = Float.POSITIVE_INFINITY
+            var x1 = Float.NEGATIVE_INFINITY; var y1 = Float.NEGATIVE_INFINITY
+            for (p in points) {
+                if (!p.x.isFinite() || !p.y.isFinite()) continue
+                if (p.x < x0) x0 = p.x
+                if (p.y < y0) y0 = p.y
+                if (p.x > x1) x1 = p.x
+                if (p.y > y1) y1 = p.y
+            }
+            if (!x0.isFinite() || !y0.isFinite() || !x1.isFinite() || !y1.isFinite()) return false
+            sMinX = x0; sMinY = y0; sMaxX = x1; sMaxY = y1
+        }
+        return (sMaxX + halfB) >= left && (sMinX - halfB) <= right && (sMaxY + halfB) >= top && (sMinY - halfB) <= bottom
     }
 }
 

@@ -506,7 +506,7 @@ fun BrushStudioDrawer(
                         Icon(Icons.Default.Add, contentDescription = null, tint = secondaryAccent, modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = "Importar Brush Krita (.kpp / .bundle)",
+                            text = "Importar Pincel (.kpp / .sut / .abr)",
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             color = secondaryAccent

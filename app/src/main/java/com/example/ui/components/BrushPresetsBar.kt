@@ -145,9 +145,9 @@ fun BrushPresetsBar(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            Icon(Icons.Default.Add, contentDescription = "Importar Krita", tint = secondaryAccent, modifier = Modifier.size(13.dp))
+                            Icon(Icons.Default.Add, contentDescription = "Importar pincel (.kpp / .sut / .abr)", tint = secondaryAccent, modifier = Modifier.size(13.dp))
                             Text(
-                                text = "Importar .kpp",
+                                text = "Importar",
                                 fontSize = if (isCompact) 9.sp else 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = secondaryAccent
@@ -207,7 +207,7 @@ fun BrushPresetsBar(
 
                 if (activeTab != 0 && displayList.isEmpty()) {
                     Text(
-                        text = if (activeTab == 2) "Nenhum pacote (.bundle) importado" else "Nenhum brush do Krita importado (.kpp)",
+                        text = if (activeTab == 2) "Nenhum pacote (.bundle) importado" else "Importe .kpp, .sut ou .abr",
                         fontSize = 10.sp,
                         color = textColor.copy(alpha = 0.65f),
                         modifier = Modifier.padding(horizontal = 8.dp)

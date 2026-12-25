@@ -97,7 +97,16 @@ fun buildDesktopMenusForTheme(
     onCycleBorderEffect: () -> Unit = {},
     onToggleReferenceLayer: () -> Unit = {},
     onToggleDenseTouch: () -> Unit = {},
-    isTouchDensity: Boolean = false
+    isTouchDensity: Boolean = false,
+    onImportBrushes: () -> Unit = {},
+    onOpenFilterDialog: () -> Unit = {},
+    onApplyStrokeFilter: (String) -> Unit = {},
+    onApplyQuickPostEffect: (String) -> Unit = {},
+    onToggleCamera2D: () -> Unit = {},
+    onAddCameraKeyframe: () -> Unit = {},
+    onResetCamera: () -> Unit = {},
+    onCreateLayerFolder: () -> Unit = {},
+    camera2DEnabled: Boolean = false
 ): List<DesktopMenuSpec> {
     val fileMenu = DesktopMenuSpec(
         title = "File",
@@ -106,6 +115,7 @@ fun buildDesktopMenusForTheme(
             DesktopMenuItemSpec("Salvar Projeto", "Ctrl+S", icon = Icons.Default.Save, onClick = onSave),
             DesktopMenuItemSpec("", isDivider = true),
             DesktopMenuItemSpec("Configurações da Tela…", icon = Icons.Default.Settings, onClick = onOpenProjectSettings),
+            DesktopMenuItemSpec("Importar Pincéis (.kpp / .sut / .abr)…", icon = Icons.Default.Add, onClick = onImportBrushes),
             DesktopMenuItemSpec("Exportar Vídeo / GIF / PNG…", "Ctrl+E", icon = Icons.Default.IosShare, onClick = onExport),
             DesktopMenuItemSpec("Pro Studio (SVG/APNG/ZIP)…", icon = Icons.Default.Tune, onClick = onOpenProStudio),
             DesktopMenuItemSpec("", isDivider = true),
@@ -322,6 +332,11 @@ fun buildDesktopMenusForTheme(
                     DesktopMenuItemSpec("Duplicar Cel / Keyframe", "F6", onClick = onDuplicateFrame),
                     DesktopMenuItemSpec("Excluir Cel", onClick = onDeleteFrame),
                     DesktopMenuItemSpec("", isDivider = true),
+                    DesktopMenuItemSpec("Câmera 2D", isSectionHeader = true),
+                    DesktopMenuItemSpec("Ativar Câmera 2D", checked = camera2DEnabled, onClick = onToggleCamera2D),
+                    DesktopMenuItemSpec("Adicionar Keyframe de Câmera", onClick = onAddCameraKeyframe),
+                    DesktopMenuItemSpec("Resetar Câmera no Quadro", onClick = onResetCamera),
+                    DesktopMenuItemSpec("", isDivider = true),
                     DesktopMenuItemSpec("Enable Onion Skin", checked = onionSkinEnabled, icon = Icons.Default.Visibility, onClick = onToggleOnion),
                     DesktopMenuItemSpec("Light Table", checked = lightTableEnabled, icon = Icons.Default.Lightbulb, onClick = onToggleLightTable),
                     DesktopMenuItemSpec("", isDivider = true),
@@ -334,6 +349,7 @@ fun buildDesktopMenusForTheme(
                 title = "Layer",
                 items = listOf(
                     DesktopMenuItemSpec("Nova Camada Raster", icon = Icons.Default.Add, onClick = onAddLayer),
+                    DesktopMenuItemSpec("Nova Pasta de Camadas", icon = Icons.Default.Layers, onClick = onCreateLayerFolder),
                     DesktopMenuItemSpec("Duplicar Camada", icon = Icons.Default.ContentCopy, onClick = onDuplicateLayer),
                     DesktopMenuItemSpec("Limpar Camada", onClick = onClearLayer),
                     DesktopMenuItemSpec("Excluir Camada Ativa", enabled = hasMultipleLayers, icon = Icons.Default.Delete, onClick = onDeleteLayer),
@@ -363,6 +379,23 @@ fun buildDesktopMenusForTheme(
             DesktopMenuSpec(
                 title = "Filter",
                 items = listOf(
+                    DesktopMenuItemSpec("Ajustes de Filtros e Efeitos…", icon = Icons.Default.Tune, onClick = onOpenFilterDialog),
+                    DesktopMenuItemSpec("", isDivider = true),
+                    DesktopMenuItemSpec("Efeitos de Imagem", isSectionHeader = true),
+                    DesktopMenuItemSpec("Desfoque Radial (Blur)", onClick = { onApplyQuickPostEffect("BLUR") }),
+                    DesktopMenuItemSpec("Brilho / Glow (Bloom)", onClick = { onApplyQuickPostEffect("BLOOM") }),
+                    DesktopMenuItemSpec("Vinheta", onClick = { onApplyQuickPostEffect("VIGNETTE") }),
+                    DesktopMenuItemSpec("Aberração Cromática", onClick = { onApplyQuickPostEffect("CHROMATIC") }),
+                    DesktopMenuItemSpec("Granulação / Ruído", onClick = { onApplyQuickPostEffect("GRAIN") }),
+                    DesktopMenuItemSpec("Sépia", onClick = { onApplyQuickPostEffect("SEPIA") }),
+                    DesktopMenuItemSpec("Alto Contraste", onClick = { onApplyQuickPostEffect("CONTRAST") }),
+                    DesktopMenuItemSpec("", isDivider = true),
+                    DesktopMenuItemSpec("Camada & Traço", isSectionHeader = true),
+                    DesktopMenuItemSpec("Inverter Cores da Camada", onClick = { onApplyStrokeFilter("INVERT") }),
+                    DesktopMenuItemSpec("Escala de Cinza", onClick = { onApplyStrokeFilter("GRAYSCALE") }),
+                    DesktopMenuItemSpec("Limpar Ruído / Suavizar Traços", onClick = { onApplyStrokeFilter("REMOVE_DUST") }),
+                    DesktopMenuItemSpec("Reforçar Opacidade do Traço", onClick = { onApplyStrokeFilter("BOOST_OPACITY") }),
+                    DesktopMenuItemSpec("", isDivider = true),
                     DesktopMenuItemSpec("Estabilização", isSectionHeader = true),
                     DesktopMenuItemSpec("Stabilization +10", onClick = {
                         onUpdateStudio(studioParams.copy(stabilization = (studioParams.stabilization + 10).coerceAtMost(100)))
@@ -370,22 +403,14 @@ fun buildDesktopMenusForTheme(
                     DesktopMenuItemSpec("Stabilization -10", onClick = {
                         onUpdateStudio(studioParams.copy(stabilization = (studioParams.stabilization - 10).coerceAtLeast(0)))
                     }),
-                    DesktopMenuItemSpec("", isDivider = true),
-                    DesktopMenuItemSpec("Anti-Aliasing", isSectionHeader = true),
-                    DesktopMenuItemSpec("Nenhum", checked = studioParams.antiAliasingLevel == 0) {
-                        onUpdateStudio(studioParams.copy(antiAliasingLevel = 0))
-                    },
-                    DesktopMenuItemSpec("Fraco", checked = studioParams.antiAliasingLevel == 1) {
-                        onUpdateStudio(studioParams.copy(antiAliasingLevel = 1))
-                    },
-                    DesktopMenuItemSpec("Médio", checked = studioParams.antiAliasingLevel == 2) {
+                    DesktopMenuItemSpec("Anti-Aliasing: Médio", checked = studioParams.antiAliasingLevel == 2) {
                         onUpdateStudio(studioParams.copy(antiAliasingLevel = 2))
                     },
-                    DesktopMenuItemSpec("Forte", checked = studioParams.antiAliasingLevel == 3) {
+                    DesktopMenuItemSpec("Anti-Aliasing: Forte", checked = studioParams.antiAliasingLevel == 3) {
                         onUpdateStudio(studioParams.copy(antiAliasingLevel = 3))
                     },
                     DesktopMenuItemSpec("", isDivider = true),
-                    DesktopMenuItemSpec("Pós-FX / Pro Studio…", icon = Icons.Default.Tune, onClick = onOpenProStudio)
+                    DesktopMenuItemSpec("Pro Studio…", icon = Icons.Default.Tune, onClick = onOpenProStudio)
                 )
             ),
             DesktopMenuSpec(

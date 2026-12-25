@@ -112,6 +112,9 @@ import com.example.engine.UnifiedLayerWorldBounds
 import com.example.engine.UnifiedRenderEngine
 import com.example.model.AnimationProject
 import com.example.model.BezierNode
+import com.example.model.BrushDynamicParams
+import com.example.model.BrushPreset
+import com.example.model.KritaBrushEngineKind
 import com.example.model.Camera3DKeyframe
 import com.example.model.Camera3DSettings
 import com.example.model.CameraMode
@@ -264,7 +267,7 @@ private class CanvasBitmapCache {
             current.eraseColor(clearColor)
             return current
         }
-        KodanimaBitmapPool.release(current)
+        quarantine(current)
         return KodanimaBitmapPool.acquire(safeW, safeH, Bitmap.Config.ARGB_8888, clearColor)
     }
 
@@ -375,10 +378,10 @@ private class CanvasBitmapCache {
     fun endActiveSessions() {
         lastErasedPointIdx = 0
         lastRenderedStrokeIdx = 0
-        KodanimaBitmapPool.release(eraserWorkBitmap)
+        quarantine(eraserWorkBitmap)
         eraserWorkBitmap = null
         eraserWorkCanvas = null
-        KodanimaBitmapPool.release(activeStrokeBitmap)
+        quarantine(activeStrokeBitmap)
         activeStrokeBitmap = null
         activeStrokeCanvas = null
     }
@@ -452,6 +455,37 @@ private fun Layer?.isUnallocatedBlankCel(): Boolean {
         imageAttachment == null &&
         referenceImageUri == null &&
         !isBucketLayer
+}
+
+/**
+ * Returns true when a stroke should be previewed in a single coherent pass on Layer 2
+ * instead of incremental segment-by-segment stamping on activeStrokeBitmap.
+ * Eliminates blotchy/dark overlapping saveLayers and mid-stroke glitches on native
+ * Kodanima textured/semi-transparent/custom brushes and imported .kpp/.sut/.abr brushes.
+ */
+private fun shouldUseDirectLiveStrokePreview(
+    tool: ToolType,
+    brushPresetId: Int,
+    opacity: Float,
+    activeParamsJson: String?
+): Boolean {
+    if (tool == ToolType.LINE ||
+        tool == ToolType.RECTANGLE ||
+        tool == ToolType.CIRCLE ||
+        tool == ToolType.LASSO ||
+        tool == ToolType.EYEDROPPER
+    ) return true
+    if (brushPresetId == 3 || brushPresetId >= 100 || opacity < 0.985f) return true
+    val params = if (!activeParamsJson.isNullOrEmpty()) {
+        BrushDynamicParams.fromJsonOrNull(activeParamsJson) ?: BrushPreset.findById(brushPresetId).dynamicParams
+    } else {
+        BrushPreset.findById(brushPresetId).dynamicParams
+    }
+    if (params.hasCustomKritaShapeOrTip() || params.opacityScale < 0.985f) return true
+    return when (params.engineKind) {
+        KritaBrushEngineKind.PIXEL_ROUND_SIZE -> params.grainAmount > 0.05f || params.scatter > 0.05f || params.smudgeRate > 0.08f
+        else -> true
+    }
 }
 
 private class LiveViewportTransform(
@@ -2259,12 +2293,7 @@ fun CanvasView(
                     cacheHolder.lastErasedPointIdx = currentPoints.size
                 }
             } else if (
-                activeTool != ToolType.LINE &&
-                activeTool != ToolType.RECTANGLE &&
-                activeTool != ToolType.CIRCLE &&
-                activeTool != ToolType.LASSO &&
-                activeTool != ToolType.EYEDROPPER &&
-                activePreset != 3
+                !shouldUseDirectLiveStrokePreview(activeTool, activePreset, activeOpacity, activeParams)
             ) {
                 val sCanvas = cacheHolder.activeStrokeCanvas ?: return
                 val activeStroke = DrawingStroke(
@@ -2280,26 +2309,34 @@ fun CanvasView(
                     clipBoundsWidth = pW,
                     clipBoundsHeight = pH
                 )
-                if (cacheHolder.lastRenderedStrokeIdx == 0) {
-                    sCanvas.drawColor(AndroidColor.TRANSPARENT, PorterDuff.Mode.CLEAR)
-                    sCanvas.save()
-                    sCanvas.concat(sessionVpMat)
-                    KodanimaGraphicsEngine.drawStrokeToCanvas(
-                        activeStroke, sCanvas, 1.0f, null, dMult
-                    )
-                    sCanvas.restore()
-                    cacheHolder.lastRenderedStrokeIdx = currentPoints.size
-                } else {
-                    val startIdx = max(0, cacheHolder.lastRenderedStrokeIdx - 2)
-                    val endIdx = currentPoints.lastIndex
-                    if (endIdx > cacheHolder.lastRenderedStrokeIdx - 1 || currentPoints.size == 1) {
+                runCatching {
+                    if (cacheHolder.lastRenderedStrokeIdx == 0) {
+                        sCanvas.drawColor(AndroidColor.TRANSPARENT, PorterDuff.Mode.CLEAR)
                         sCanvas.save()
-                        sCanvas.concat(sessionVpMat)
-                        KodanimaGraphicsEngine.drawStrokeSegmentRange(
-                            activeStroke, sCanvas, startIdx, endIdx, 1.0f, null, dMult
-                        )
-                        sCanvas.restore()
+                        try {
+                            sCanvas.concat(sessionVpMat)
+                            KodanimaGraphicsEngine.drawStrokeToCanvas(
+                                activeStroke, sCanvas, 1.0f, null, dMult
+                            )
+                        } finally {
+                            sCanvas.restore()
+                        }
                         cacheHolder.lastRenderedStrokeIdx = currentPoints.size
+                    } else {
+                        val startIdx = max(0, cacheHolder.lastRenderedStrokeIdx - 2)
+                        val endIdx = currentPoints.lastIndex
+                        if (endIdx > cacheHolder.lastRenderedStrokeIdx - 1 || currentPoints.size == 1) {
+                            sCanvas.save()
+                            try {
+                                sCanvas.concat(sessionVpMat)
+                                KodanimaGraphicsEngine.drawStrokeSegmentRange(
+                                    activeStroke, sCanvas, startIdx, endIdx, 1.0f, null, dMult
+                                )
+                            } finally {
+                                sCanvas.restore()
+                            }
+                            cacheHolder.lastRenderedStrokeIdx = currentPoints.size
+                        }
                     }
                 }
             }
@@ -4208,37 +4245,54 @@ fun CanvasView(
                                             clipBoundsWidth = liveEnv.projWidth,
                                             clipBoundsHeight = liveEnv.projHeight
                                         )
-                                        val canCommitLocally = curActiveLayer?.isLocked != true &&
-                                            (curActiveLayer?.isVisible != false || curActiveLayer.isUnallocatedBlankCel())
+                                        val activeLayerSnapshot = curActiveLayer
+                                        val canCommitLocally = activeLayerSnapshot == null ||
+                                            (!activeLayerSnapshot.isLocked &&
+                                                (activeLayerSnapshot.isVisible || activeLayerSnapshot.isUnallocatedBlankCel()))
                                         if (canCommitLocally) {
-                                            val prevHash = curActiveSpecHash
-                                            val optimisticLayers = if (curEffectiveActiveSlice.isNotEmpty()) {
-                                                val lastIdx = curEffectiveActiveSlice.lastIndex
-                                                curEffectiveActiveSlice.mapIndexed { idx, l ->
-                                                    if (idx == lastIdx) {
-                                                        l.copy(
-                                                            isVisible = true,
-                                                            opacity = if (l.opacity <= 0f) 1f else l.opacity,
-                                                            strokes = l.strokes + completedStroke
-                                                        )
-                                                    } else l
-                                                }
-                                            } else null
-                                            val newActiveHash = if (optimisticLayers != null) {
-                                                31 * KodanimaGraphicsEngine.computeLayersContentHash(optimisticLayers) +
-                                                    listOf(liveEnv.projResWidthInt, liveEnv.projResHeightInt, liveEnv.densityMult).hashCode()
-                                            } else prevHash
-                                            continuousEngine.commitStrokeDirtyRectAtomic(
-                                                sliceTag = "active",
-                                                expectedOldHash = prevHash,
-                                                newContentHash = newActiveHash,
-                                                stroke = completedStroke,
-                                                densityMult = liveEnv.densityMult,
-                                                eraserSnapshotBitmap = if (completedStroke.tool == ToolType.ERASER) cacheHolder.eraserWorkBitmap else null,
-                                                eraserSessionMatrix = if (completedStroke.tool == ToolType.ERASER) cacheHolder.activeSessionMatrix else null,
-                                                eraserSessionVpScale = cacheHolder.activeSessionVpScale,
-                                                eraserSessionMarginPx = cacheHolder.activeSessionMarginPx
-                                            )
+                                            val isSimpleDirtyRectEligible = completedStroke.tool == ToolType.ERASER ||
+                                                !shouldUseDirectLiveStrokePreview(
+                                                    completedStroke.tool,
+                                                    completedStroke.brushPresetId,
+                                                    completedStroke.opacity,
+                                                    completedStroke.customBrushParams
+                                                )
+                                            if (isSimpleDirtyRectEligible &&
+                                                curActiveLayer?.isClippingMask != true &&
+                                                curActiveLayer?.blendEffect == LayerBlendEffect.NORMAL
+                                            ) {
+                                                val prevHash = curActiveSpecHash
+                                                val optimisticLayers = if (curEffectiveActiveSlice.isNotEmpty()) {
+                                                    val lastIdx = curEffectiveActiveSlice.lastIndex
+                                                    curEffectiveActiveSlice.mapIndexed { idx, l ->
+                                                        if (idx == lastIdx) {
+                                                            l.copy(
+                                                                isVisible = true,
+                                                                opacity = if (l.opacity <= 0f) 1f else l.opacity,
+                                                                strokes = l.strokes + completedStroke
+                                                            )
+                                                        } else l
+                                                    }
+                                                } else null
+                                                val newActiveHash = if (optimisticLayers != null) {
+                                                    31 * KodanimaGraphicsEngine.computeLayersContentHash(optimisticLayers) +
+                                                        listOf(liveEnv.projResWidthInt, liveEnv.projResHeightInt, liveEnv.densityMult).hashCode()
+                                                } else prevHash
+                                                val ok = continuousEngine.commitStrokeDirtyRectAtomic(
+                                                    sliceTag = "active",
+                                                    expectedOldHash = prevHash,
+                                                    newContentHash = newActiveHash,
+                                                    stroke = completedStroke,
+                                                    densityMult = liveEnv.densityMult,
+                                                    eraserSnapshotBitmap = if (completedStroke.tool == ToolType.ERASER) cacheHolder.eraserWorkBitmap else null,
+                                                    eraserSessionMatrix = if (completedStroke.tool == ToolType.ERASER) cacheHolder.activeSessionMatrix else null,
+                                                    eraserSessionVpScale = cacheHolder.activeSessionVpScale,
+                                                    eraserSessionMarginPx = cacheHolder.activeSessionMarginPx
+                                                )
+                                                if (!ok) continuousEngine.invalidateSlice("active")
+                                            } else {
+                                                continuousEngine.invalidateSlice("active")
+                                            }
                                             curOnStrokeCompleted(completedStroke)
                                         }
                                     }
@@ -4652,12 +4706,12 @@ fun CanvasView(
                             cacheHolder.playBackCanvas = playC
 
                             val playProj = if (!unclippedPlay) NativeRustBridge.computePlayProjection(playW, playH, projWidth, projHeight) else null
-                            val fullProjW = if (unclippedPlay) project.resolution.width else playProj!![2].roundToInt().coerceAtLeast(1)
-                            val fullProjH = if (unclippedPlay) project.resolution.height else playProj!![3].roundToInt().coerceAtLeast(1)
-                            val playScaleMat = if (unclippedPlay) {
+                            val fullProjW = if (unclippedPlay || playProj == null) project.resolution.width else playProj[2].roundToInt().coerceAtLeast(1)
+                            val fullProjH = if (unclippedPlay || playProj == null) project.resolution.height else playProj[3].roundToInt().coerceAtLeast(1)
+                            val playScaleMat = if (unclippedPlay || playProj == null) {
                                 AndroidMatrix(liveMat).apply { postScale(vpPlayScale, vpPlayScale) }
                             } else {
-                                AndroidMatrix().apply { setScale(playProj!![0], playProj[1]) }
+                                AndroidMatrix().apply { setScale(playProj[0], playProj[1]) }
                             }
 
                             if (onionSlicesData.settings.isEnabled) {
@@ -4981,7 +5035,7 @@ fun CanvasView(
                                         }
                                     }
                                 } else if (advLayer.isVisible && advLayer.opacity > 0f && lastNonClippedSpec != null) {
-                                    val maskSpec = lastNonClippedSpec!!
+                                    val maskSpec = lastNonClippedSpec ?: return@forEach
                                     overlayScratch.layerBlendPaint.alpha = 255
                                     KodanimaGraphicsEngine.applyLayerBlendMode(overlayScratch.layerBlendPaint, advLayer.blendEffect)
                                     val sc = nativeCanvas.saveLayer(0f, 0f, size.width, size.height, overlayScratch.layerBlendPaint)
@@ -5138,11 +5192,7 @@ fun CanvasView(
                             nativeCanvas.drawCircle(pts[0], pts[1], eRadius, overlayScratch.eraserRingDarkPaint)
                             nativeCanvas.drawCircle(pts[0], pts[1], eRadius, overlayScratch.eraserRingLightPaint)
                         } else if (
-                            selectedTool != ToolType.LINE &&
-                            selectedTool != ToolType.RECTANGLE &&
-                            selectedTool != ToolType.CIRCLE &&
-                            selectedTool != ToolType.EYEDROPPER &&
-                            brushPresetId != 3 &&
+                            !shouldUseDirectLiveStrokePreview(selectedTool, brushPresetId, brushOpacity, activeBrushParamsJson) &&
                             cacheHolder.activeStrokeBitmap != null &&
                             !cacheHolder.activeStrokeBitmap!!.isRecycled
                         ) {
@@ -5202,7 +5252,9 @@ fun CanvasView(
                                 val sc = nativeCanvas.saveLayer(0f, 0f, size.width, size.height, null)
                                 nativeCanvas.save()
                                 nativeCanvas.concat(liveMat)
-                                KodanimaGraphicsEngine.drawStrokeToCanvas(previewStroke, nativeCanvas, 1.0f, null, densityMult)
+                                runCatching {
+                                    KodanimaGraphicsEngine.drawStrokeToCanvas(previewStroke, nativeCanvas, 1.0f, null, densityMult)
+                                }
                                 nativeCanvas.restore()
                                 continuousEngine.drawSliceContinuous(
                                     canvas = nativeCanvas,
@@ -5216,7 +5268,9 @@ fun CanvasView(
                             } else {
                                 nativeCanvas.save()
                                 nativeCanvas.concat(liveMat)
-                                KodanimaGraphicsEngine.drawStrokeToCanvas(previewStroke, nativeCanvas, 1.0f, null, densityMult)
+                                runCatching {
+                                    KodanimaGraphicsEngine.drawStrokeToCanvas(previewStroke, nativeCanvas, 1.0f, null, densityMult)
+                                }
                                 nativeCanvas.restore()
                             }
                         }

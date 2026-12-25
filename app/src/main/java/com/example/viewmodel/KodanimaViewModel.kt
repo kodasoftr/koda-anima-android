@@ -2088,7 +2088,7 @@ class KodanimaViewModel : ViewModel() {
                         selectedTool = first.toolType,
                         brushSize = first.defaultSize,
                         brushOpacity = first.defaultOpacity,
-                        statusMessage = "${imported.size} brush(es) do Krita importado(s): ${first.namePt}!"
+                        statusMessage = "${imported.size} pincel(is) importado(s): ${first.namePt}!"
                     )
                 }
                 shareImportedBrushIfNeeded(first)
@@ -2096,7 +2096,7 @@ class KodanimaViewModel : ViewModel() {
                 _uiState.update {
                     it.copy(
                         importedKritaBrushes = updatedList,
-                        statusMessage = "Nenhum brush .kpp, .gbr, .gih, .abr, .pat ou .bundle válido encontrado neste arquivo."
+                        statusMessage = "Nenhum brush .kpp, .sut, .abr, .gbr, .gih, .pat ou .bundle válido encontrado neste arquivo."
                     )
                 }
             }
@@ -6384,6 +6384,216 @@ class KodanimaViewModel : ViewModel() {
             state.copy(
                 project = updatedProj,
                 statusMessage = if (cleanName != null) "Camada adicionada ao grupo '$cleanName'." else "Camada removida do grupo."
+            )
+        }
+        updateUndoRedoAvailability()
+    }
+
+    fun setLayerBlendEffect(layerIndex: Int, effect: LayerBlendEffect) {
+        val currLayers = _uiState.value.project.frames.getOrNull(_uiState.value.currentFrameIndex)?.layers ?: return
+        if (layerIndex !in currLayers.indices) return
+        pushCurrentFrameToUndo()
+        _uiState.update { state ->
+            val updatedFrames = state.project.frames.map { frame ->
+                if (layerIndex in frame.layers.indices) {
+                    val updatedLayers = frame.layers.mapIndexed { idx, layer ->
+                        if (idx == layerIndex) layer.copy(blendEffect = effect) else layer
+                    }
+                    frame.copy(layers = updatedLayers)
+                } else frame
+            }
+            val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
+            multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
+            state.copy(
+                project = updatedProj,
+                statusMessage = "Modo de mesclagem: ${effect.labelPt}"
+            )
+        }
+        updateUndoRedoAvailability()
+    }
+
+    /**
+     * Clip Studio-style Specify Cel: assigns/copies the artwork of a specific source cel (frame)
+     * onto the active frame's active layer (or all layers) with full Undo support.
+     */
+    fun assignSpecifyCelFromFrame(sourceFrameIndex: Int, layerIndex: Int? = null) {
+        val snap = _uiState.value
+        val srcFrame = snap.project.frames.getOrNull(sourceFrameIndex) ?: return
+        val dstIndex = snap.currentFrameIndex
+        if (dstIndex !in snap.project.frames.indices || sourceFrameIndex == dstIndex) return
+        pushCurrentFrameToUndo()
+        _uiState.update { state ->
+            val updatedFrames = state.project.frames.mapIndexed { fIdx, frame ->
+                if (fIdx != dstIndex) return@mapIndexed frame
+                val targetLayerIdx = layerIndex?.coerceIn(0, (frame.layers.size - 1).coerceAtLeast(0))
+                val updatedLayers = if (targetLayerIdx != null) {
+                    val srcStrokes = srcFrame.layers.getOrNull(targetLayerIdx)?.strokes
+                        ?: srcFrame.layers.firstOrNull()?.strokes.orEmpty()
+                    frame.layers.mapIndexed { lIdx, layer ->
+                        if (lIdx == targetLayerIdx) {
+                            layer.copy(strokes = srcStrokes.map { it.copy(id = UUID.randomUUID().toString()) })
+                        } else layer
+                    }
+                } else {
+                    frame.layers.mapIndexed { lIdx, layer ->
+                        val srcStrokes = srcFrame.layers.getOrNull(lIdx)?.strokes ?: return@mapIndexed layer
+                        layer.copy(strokes = srcStrokes.map { it.copy(id = UUID.randomUUID().toString()) })
+                    }
+                }
+                frame.copy(layers = updatedLayers)
+            }
+            val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
+            multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
+            state.copy(
+                project = updatedProj,
+                statusMessage = "Cel ${sourceFrameIndex + 1} atribuído ao quadro ${dstIndex + 1}."
+            )
+        }
+        updateUndoRedoAvailability()
+    }
+
+    /**
+     * Toon Boom Harmony-style Create Colour Art from Line Art: copies visible line strokes
+     * into a dedicated Colour Art layer below the active layer (creating it if missing).
+     */
+    fun copyLineArtToColourArtLayer() {
+        val snap = _uiState.value
+        val curFrame = snap.project.frames.getOrNull(snap.currentFrameIndex) ?: return
+        val lineLayer = curFrame.layers.getOrNull(snap.activeLayerIndex) ?: return
+        pushCurrentFrameToUndo()
+        _uiState.update { state ->
+            val fIdx = state.currentFrameIndex
+            val frame = state.project.frames.getOrNull(fIdx) ?: return@update state
+            val existingColourIdx = frame.layers.indexOfFirst {
+                it.name.contains("Colour Art", ignoreCase = true) || it.name.contains("Cor", ignoreCase = true)
+            }
+            val copiedStrokes = lineLayer.strokes.map { st ->
+                st.copy(
+                    id = UUID.randomUUID().toString(),
+                    opacity = (st.opacity * 0.85f).coerceIn(0.25f, 1f)
+                )
+            }
+            val newLayers = frame.layers.toMutableList()
+            val targetIdx: Int
+            if (existingColourIdx >= 0 && existingColourIdx != state.activeLayerIndex) {
+                val existing = newLayers[existingColourIdx]
+                newLayers[existingColourIdx] = existing.copy(strokes = existing.strokes + copiedStrokes)
+                targetIdx = existingColourIdx
+            } else {
+                val insertAt = state.activeLayerIndex.coerceIn(0, newLayers.size)
+                val created = Layer(
+                    name = "Colour Art",
+                    strokes = copiedStrokes,
+                    groupId = lineLayer.groupId,
+                    groupName = lineLayer.groupName
+                )
+                newLayers.add(insertAt, created)
+                targetIdx = insertAt
+            }
+            val updatedFrames = state.project.frames.mapIndexed { idx, fr ->
+                if (idx == fIdx) fr.copy(layers = newLayers) else fr
+            }
+            val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
+            multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
+            state.copy(
+                project = updatedProj,
+                activeLayerIndex = targetIdx,
+                statusMessage = "Colour Art criado a partir de ${lineLayer.name} (${copiedStrokes.size} traço(s))."
+            )
+        }
+        updateUndoRedoAvailability()
+    }
+
+    /**
+     * Global Linked Palette recolor: updates all strokes matching `oldArgb` (or within close RGB)
+     * across every frame in the active project when a linked swatch changes.
+     */
+    fun recolorLinkedSwatchAcrossProject(oldArgb: Long, newArgb: Long): Int {
+        val oldR = (oldArgb shr 16) and 0xFFL
+        val oldG = (oldArgb shr 8) and 0xFFL
+        val oldB = oldArgb and 0xFFL
+        var replaced = 0
+        pushCurrentFrameToUndo()
+        _uiState.update { state ->
+            val updatedFrames = state.project.frames.map { frame ->
+                frame.copy(
+                    layers = frame.layers.map { layer ->
+                        val newStrokes = layer.strokes.map { st ->
+                            val r = (st.color shr 16) and 0xFFL
+                            val g = (st.color shr 8) and 0xFFL
+                            val b = st.color and 0xFFL
+                            val dr = kotlin.math.abs(r - oldR)
+                            val dg = kotlin.math.abs(g - oldG)
+                            val db = kotlin.math.abs(b - oldB)
+                            if (dr <= 6 && dg <= 6 && db <= 6) {
+                                replaced++
+                                val alpha = st.color and 0xFF000000L
+                                st.copy(color = alpha or (newArgb and 0x00FFFFFFL))
+                            } else st
+                        }
+                        layer.copy(strokes = newStrokes)
+                    }
+                )
+            }
+            val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
+            multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
+            state.copy(
+                project = updatedProj,
+                currentColor = newArgb,
+                statusMessage = if (replaced > 0) "Paleta vinculada atualizou $replaced traço(s)." else "Cor do swatch atualizada."
+            )
+        }
+        updateUndoRedoAvailability()
+        return replaced
+    }
+
+    /**
+     * Reorders frames inside FlipaClip-style Frames Viewer & timelines.
+     */
+    fun moveFrame(fromIndex: Int, toIndex: Int) {
+        val frames = _uiState.value.project.frames
+        if (fromIndex !in frames.indices || toIndex !in frames.indices || fromIndex == toIndex) return
+        pushCurrentFrameToUndo()
+        _uiState.update { state ->
+            val mutable = state.project.frames.toMutableList()
+            val moved = mutable.removeAt(fromIndex)
+            mutable.add(toIndex, moved)
+            val updatedProj = state.project.copy(frames = mutable, updatedAt = System.currentTimeMillis())
+            multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
+            state.copy(
+                project = updatedProj,
+                currentFrameIndex = toIndex,
+                statusMessage = "Quadro movido para posição ${toIndex + 1}."
+            )
+        }
+        updateUndoRedoAvailability()
+    }
+
+    /**
+     * Pastes a copied frame's layers into the current frame (FlipaClip Frames Viewer).
+     */
+    fun copyAndReplaceFrameFrom(sourceFrameIndex: Int) {
+        val snap = _uiState.value
+        val src = snap.project.frames.getOrNull(sourceFrameIndex) ?: return
+        val dstIdx = snap.currentFrameIndex
+        if (dstIdx !in snap.project.frames.indices) return
+        pushCurrentFrameToUndo()
+        _uiState.update { state ->
+            val clonedLayers = src.layers.map { l ->
+                l.copy(
+                    id = UUID.randomUUID().toString(),
+                    strokes = l.strokes.map { it.copy(id = UUID.randomUUID().toString()) }
+                )
+            }
+            val updatedFrames = state.project.frames.mapIndexed { idx, f ->
+                if (idx == dstIdx) f.copy(layers = clonedLayers) else f
+            }
+            val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
+            multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
+            state.copy(
+                project = updatedProj,
+                activeLayerIndex = state.activeLayerIndex.coerceIn(0, (clonedLayers.size - 1).coerceAtLeast(0)),
+                statusMessage = "Quadro ${sourceFrameIndex + 1} colado no quadro ${dstIdx + 1}."
             )
         }
         updateUndoRedoAvailability()

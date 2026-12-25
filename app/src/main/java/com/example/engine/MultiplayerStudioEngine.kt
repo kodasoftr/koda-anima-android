@@ -866,7 +866,7 @@ class MultiplayerStudioEngine(
     }
 
     private fun startControlServerIfNeeded() {
-        if (controlServerJob?.isActive == true && controlServerSocket != null && !controlServerSocket!!.isClosed) {
+        if (controlServerJob?.isActive == true && controlServerSocket?.isClosed == false) {
             return
         }
         controlServerJob = scope.launch(KodanimaDispatchers.networkIo) {

@@ -110,7 +110,7 @@ object RustKritaBrushEngine {
         val list = parseViaNativeRustOrNull(rawBytes, fileName, startingId)
             ?: parseFallbackPackage(rawBytes, fileName, startingId, emptyMap(), null)
         return if (list.isEmpty()) {
-            KritaBrushParseResult.Error("Nenhum brush .kpp, .bundle, .gbr, .gih, .abr ou .pat válido encontrado.")
+            KritaBrushParseResult.Error("Nenhum brush .kpp, .bundle, .sut, .gbr, .gih, .abr ou .pat válido encontrado.")
         } else {
             KritaBrushParseResult.Success(list)
         }
@@ -419,6 +419,8 @@ object RustKritaBrushEngine {
             }
             displayName.endsWith(".abr", ignoreCase = true) || isAbrSignature(rawBytes) ->
                 parseAbrBytes(rawBytes, displayName, startingId)
+            displayName.endsWith(".sut", ignoreCase = true) || isSqliteSignature(rawBytes) ->
+                parseSutBytes(rawBytes, displayName, startingId)
             isRawXmlPreset(rawBytes) -> listOfNotNull(parseRawPresetXmlBytes(rawBytes, displayName, startingId, sharedTips))
             isJsonContent(rawBytes) -> parseJsonPresetBytes(rawBytes, startingId)
             displayName.endsWith(".bundle", ignoreCase = true) || displayName.endsWith(".zip", ignoreCase = true) ->
@@ -442,7 +444,10 @@ object RustKritaBrushEngine {
                     ?: parseGihPresetBytes(rawBytes, displayName, startingId)
                     ?: parsePatPresetBytes(rawBytes, displayName, startingId)
                     ?: (if (!isKppExt) parsePngTipPresetBytes(rawBytes, displayName, startingId) else null)
-            ).ifEmpty { parseAbrBytes(rawBytes, displayName, startingId) }
+            ).ifEmpty {
+                parseAbrBytes(rawBytes, displayName, startingId)
+                    .ifEmpty { parseSutBytes(rawBytes, displayName, startingId) }
+            }
         }
     }
 
@@ -462,6 +467,7 @@ object RustKritaBrushEngine {
         val xmlEntries = mutableListOf<Pair<String, ByteArray>>()
         val jsonEntries = mutableListOf<Pair<String, ByteArray>>()
         val abrEntries = mutableListOf<Pair<String, ByteArray>>()
+        val sutEntries = mutableListOf<Pair<String, ByteArray>>()
         val tipEntries = mutableListOf<Pair<String, ByteArray>>()
         val brushTipMap = HashMap<String, ByteArray>(externalTipsIn)
 
@@ -476,6 +482,7 @@ object RustKritaBrushEngine {
                             when {
                                 lower.endsWith(".kpp") -> kppEntries.add(name to zis.readBytes())
                                 lower.endsWith(".abr") -> abrEntries.add(name to zis.readBytes())
+                                lower.endsWith(".sut") -> sutEntries.add(name to zis.readBytes())
                                 lower.endsWith(".json") && !lower.endsWith("manifest.json") -> jsonEntries.add(name to zis.readBytes())
                                 lower.endsWith(".xml") && !lower.endsWith("manifest.xml") -> {
                                     val b = zis.readBytes()
@@ -521,6 +528,11 @@ object RustKritaBrushEngine {
                 val parsedAbr = parseAbrBytes(bytes, name.substringAfterLast('/'), currentId)
                 results.addAll(parsedAbr)
                 currentId += parsedAbr.size
+            }
+            for ((name, bytes) in sutEntries) {
+                val parsedSut = parseSutBytes(bytes, name.substringAfterLast('/'), currentId)
+                results.addAll(parsedSut)
+                currentId += parsedSut.size
             }
             if (results.isEmpty()) {
                 for ((name, bytes) in tipEntries) {
@@ -1260,6 +1272,173 @@ object RustKritaBrushEngine {
     private fun isJsonContent(b: ByteArray): Boolean {
         val s = String(b, 0, minOf(b.size, 32), Charsets.UTF_8).trimStart()
         return s.startsWith("{") || s.startsWith("[")
+    }
+
+    private fun isSqliteSignature(b: ByteArray): Boolean {
+        if (b.size < 16) return false
+        val magic = "SQLite format 3\u0000"
+        return String(b, 0, 16, Charsets.US_ASCII) == magic
+    }
+
+    /**
+     * Parses Clip Studio `.sut` (SQLite 3 sub-tool) brush files in read-only mode.
+     * Deletes the temporary copy in `finally` and provides a safe byte-scan fallback
+     * when running on pure JVM unit tests without Android SQLite.
+     */
+    fun parseSutBytes(rawBytes: ByteArray, fileName: String, startingId: Int = 1001): List<BrushPreset> {
+        if (!isSqliteSignature(rawBytes) && !fileName.endsWith(".sut", ignoreCase = true)) {
+            return emptyList()
+        }
+        val fallbackName = urlDecodeSafe(fileName).substringBeforeLast('.')
+            .replace('_', ' ')
+            .trim()
+            .ifBlank { "Sub Tool #$startingId" }
+
+        var parsedName = fallbackName
+        var brushSize = 14f
+        var opacity = 1f
+        var spacing = 0.08f
+        var hardness = 0.85f
+        var flow = 1f
+        var pressureSize = true
+        var pressureOpacity = false
+        var readFromSqlite = false
+
+        val tmpFile = try {
+            File.createTempFile("sut_import_", ".sut").apply { writeBytes(rawBytes) }
+        } catch (_: Exception) {
+            null
+        }
+
+        if (tmpFile != null) {
+            var db: android.database.sqlite.SQLiteDatabase? = null
+            try {
+                db = android.database.sqlite.SQLiteDatabase.openDatabase(
+                    tmpFile.absolutePath,
+                    null,
+                    android.database.sqlite.SQLiteDatabase.OPEN_READONLY
+                )
+                // Read Node name
+                try {
+                    db.rawQuery("SELECT NodeName FROM Node WHERE NodeName IS NOT NULL AND length(NodeName) > 0 LIMIT 1", null).use { c ->
+                        if (c.moveToFirst()) {
+                            val n = c.getString(0)?.trim()
+                            if (!n.isNullOrBlank()) {
+                                parsedName = n
+                                readFromSqlite = true
+                            }
+                        }
+                    }
+                } catch (_: Exception) {}
+
+                // Read Variant parameters if table exists
+                try {
+                    db.rawQuery("SELECT * FROM Variant LIMIT 1", null).use { c ->
+                        if (c.moveToFirst()) {
+                            readFromSqlite = true
+                            val cols = c.columnNames
+                            fun doubleCol(vararg names: String): Double? {
+                                for (target in names) {
+                                    val idx = cols.indexOfFirst { it.equals(target, ignoreCase = true) }
+                                    if (idx >= 0 && !c.isNull(idx)) {
+                                        return try { c.getDouble(idx) } catch (_: Exception) { null }
+                                    }
+                                }
+                                return null
+                            }
+                            fun intCol(vararg names: String): Int? {
+                                for (target in names) {
+                                    val idx = cols.indexOfFirst { it.equals(target, ignoreCase = true) }
+                                    if (idx >= 0 && !c.isNull(idx)) {
+                                        return try { c.getInt(idx) } catch (_: Exception) { null }
+                                    }
+                                }
+                                return null
+                            }
+                            doubleCol("BrushSize", "Size")?.let {
+                                if (it.isFinite() && it > 0.2) brushSize = it.toFloat().coerceIn(1f, 120f)
+                            }
+                            intCol("Opacity", "BrushOpacity")?.let {
+                                opacity = (if (it > 1) it / 100f else it.toFloat()).coerceIn(0.05f, 1f)
+                            }
+                            doubleCol("BrushInterval", "Interval")?.let {
+                                spacing = (if (it > 1.0) (it / 100.0).toFloat() else it.toFloat()).coerceIn(0.01f, 1.5f)
+                            }
+                            intCol("BrushHardness", "Hardness")?.let {
+                                hardness = (it / 100f).coerceIn(0.05f, 1f)
+                            }
+                            intCol("BrushFlow", "Flow")?.let {
+                                flow = (if (it > 1) it / 100f else it.toFloat()).coerceIn(0.05f, 1f)
+                            }
+                            intCol("BrushUseSize", "UsePressureSize")?.let { pressureSize = it != 0 }
+                            intCol("BrushUseOpacity", "UsePressureOpacity")?.let { pressureOpacity = it != 0 }
+                        }
+                    }
+                } catch (_: Exception) {}
+            } catch (_: Throwable) {
+                // Pure JVM unit test or invalid SQLite container; fallback scan below.
+            } finally {
+                try { db?.close() } catch (_: Exception) {}
+                try { tmpFile.delete() } catch (_: Exception) {}
+            }
+        }
+
+        if (!readFromSqlite && isSqliteSignature(rawBytes)) {
+            // Safe lightweight metadata inference from SQLite pages
+            val ascii = String(rawBytes, 0, minOf(rawBytes.size, 65536), Charsets.ISO_8859_1)
+            val lower = ascii.lowercase(Locale.ROOT)
+            if (lower.contains("eraser") || lower.contains("borracha")) {
+                hardness = 0.9f
+            } else if (lower.contains("airbrush") || lower.contains("aerog")) {
+                hardness = 0.18f
+                opacity = 0.55f
+            } else if (lower.contains("pencil") || lower.contains("lapis")) {
+                hardness = 0.72f
+                opacity = 0.85f
+            }
+        }
+
+        val lowerName = parsedName.lowercase(Locale.ROOT)
+        val toolType = when {
+            lowerName.contains("eraser") || lowerName.contains("borracha") -> ToolType.ERASER
+            lowerName.contains("pencil") || lowerName.contains("lápis") || lowerName.contains("lapis") -> ToolType.PENCIL
+            lowerName.contains("pen") || lowerName.contains("ink") || lowerName.contains("nanquim") -> ToolType.PEN
+            else -> ToolType.BRUSH
+        }
+        val engineKind = when {
+            lowerName.contains("airbrush") || hardness < 0.3f -> KritaBrushEngineKind.AIRBRUSH_SOFT
+            lowerName.contains("water") || lowerName.contains("blend") || lowerName.contains("aquarela") -> KritaBrushEngineKind.BLENDER_WET_SOFT
+            lowerName.contains("pencil") || lowerName.contains("charcoal") || lowerName.contains("chalk") -> KritaBrushEngineKind.CHALK_GRAINY
+            lowerName.contains("pen") || lowerName.contains("ink") || lowerName.contains("g-pen") -> KritaBrushEngineKind.INK_GPEN
+            else -> KritaBrushEngineKind.PIXEL_ROUND_SIZE
+        }
+
+        val params = BrushDynamicParams(
+            engineKind = engineKind,
+            spacing = spacing,
+            hardness = hardness,
+            flow = flow,
+            opacityScale = if (pressureOpacity) 0.85f else 1f,
+            taperStrength = if (toolType == ToolType.PEN && pressureSize) 0.65f else if (pressureSize) 0.25f else 0f
+        )
+
+        return listOf(
+            BrushPreset(
+                id = startingId,
+                namePt = parsedName,
+                shortLabel = parsedName.take(12),
+                defaultSize = brushSize,
+                defaultOpacity = opacity,
+                toolType = toolType,
+                textureNamePt = "Sub Tool (.sut)",
+                textureSymbol = "S",
+                descriptionPt = "Pincel importado (.sut)",
+                engineKind = engineKind,
+                dynamicParams = params,
+                isImportedKrita = true,
+                kritaPaintOpId = "sut_subtool"
+            )
+        )
     }
 
     private fun isAbrSignature(b: ByteArray): Boolean {

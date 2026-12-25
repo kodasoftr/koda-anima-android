@@ -564,7 +564,7 @@ fun ProcreateBrushPickerSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            Icon(Icons.Default.Add, contentDescription = "Importar Krita", tint = secondaryAccent, modifier = Modifier.size(14.dp))
+                            Icon(Icons.Default.Add, contentDescription = "Importar pincel (.kpp / .sut / .abr)", tint = secondaryAccent, modifier = Modifier.size(14.dp))
                             Text("Importar", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = secondaryAccent)
                         }
                     }
@@ -853,19 +853,18 @@ fun ProcreateBrushPickerSheet(
                             .fillMaxWidth()
                             .height(140.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(bgColor.copy(alpha = 0.45f))
-                            .clickable { onRequestImportKrita() },
+                            .background(bgColor.copy(alpha = 0.45f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                text = "Nenhum brush Krita importado ainda",
+                                text = "Nenhum pincel importado ainda",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = textColor
                             )
                             Text(
-                                text = "Toque em + Importar para carregar .kpp ou .bundle do Krita",
+                                text = "Use o botão + Importar acima (.kpp / .sut / .abr / .bundle)",
                                 fontSize = 10.sp,
                                 color = secondaryAccent
                             )

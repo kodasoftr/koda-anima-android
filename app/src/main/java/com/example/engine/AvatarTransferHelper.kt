@@ -84,8 +84,9 @@ object AvatarTransferHelper {
     private fun loadScaledBitmapFromUri(context: Context, uriString: String): Bitmap? {
         return try {
             val uri = Uri.parse(uriString)
-            if (uri.scheme == "file" && uri.path != null) {
-                val f = File(uri.path!!)
+            val filePath = uri.path
+            if (uri.scheme == "file" && filePath != null) {
+                val f = File(filePath)
                 if (!f.exists()) return null
             }
 

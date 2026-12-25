@@ -1,5 +1,12 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -120,20 +127,21 @@ fun Studio3DOutlinerPanel(
 
     Surface(
         modifier = modifier
-            .widthIn(min = 276.dp, max = 338.dp)
-            .heightIn(max = 520.dp)
-            .shadow(18.dp, RoundedCornerShape(22.dp))
+            .widthIn(min = 256.dp, max = 312.dp)
+            .heightIn(max = 480.dp)
+            .shadow(10.dp, RoundedCornerShape(16.dp))
             .testTag("studio3d_outliner_panel"),
         color = panelColor.copy(alpha = 0.96f),
-        tonalElevation = 8.dp,
-        shape = RoundedCornerShape(22.dp)
+        tonalElevation = 4.dp,
+        border = BorderStroke(0.8.dp, textColor.copy(alpha = 0.14f)),
+        shape = RoundedCornerShape(16.dp)
     ) {
         Column(
             modifier = Modifier
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
-            // Header
+            // Compact Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -141,18 +149,18 @@ fun Studio3DOutlinerPanel(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.AccountTree,
                         contentDescription = "Outliner 3D",
                         tint = CyanAccent,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = "Estúdio 3D",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.ExtraBold,
+                        text = "Hierarquia 3D",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
                         color = textColor
                     )
                 }
@@ -160,55 +168,72 @@ fun Studio3DOutlinerPanel(
                     onClick = onClose,
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
+                        .size(40.dp)
                         .testTag("studio3d_outliner_close")
                 ) {
-                    Icon(Icons.Default.Close, contentDescription = "Fechar Hierarquia", tint = mutedColor)
+                    Icon(Icons.Default.Close, contentDescription = "Fechar Hierarquia", tint = mutedColor, modifier = Modifier.size(17.dp))
                 }
             }
 
-            // Clean 3-Tab Segmented Bar
+            // Sleek 3-Tab Segmented Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(bgColor.copy(alpha = 0.55f))
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 val tabs = listOf(0 to "Cena", 1 to "Câmera", 2 to "Gizmo")
                 tabs.forEach { (idx, label) ->
                     val sel = activeTab == idx
+                    val tabBg by animateColorAsState(
+                        if (sel) accent.copy(alpha = 0.22f) else Color.Transparent,
+                        animationSpec = tween(150),
+                        label = "outliner_tab_bg"
+                    )
+                    val tabFg by animateColorAsState(
+                        if (sel) accent else textColor.copy(alpha = 0.78f),
+                        animationSpec = tween(150),
+                        label = "outliner_tab_fg"
+                    )
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (sel) accent.copy(alpha = 0.24f) else Color.Transparent)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(tabBg)
                             .clickable { activeTab = idx }
-                            .padding(vertical = 8.dp)
+                            .padding(vertical = 6.dp)
                             .testTag("outliner_tab_$idx"),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = label,
-                            fontSize = 11.sp,
-                            fontWeight = if (sel) FontWeight.ExtraBold else FontWeight.Medium,
-                            color = if (sel) accent else textColor.copy(alpha = 0.8f),
+                            fontSize = 10.5.sp,
+                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                            color = tabFg,
                             maxLines = 1
                         )
                     }
                 }
             }
 
-            // Tab Content (scrollable)
+            // Tab Content (scrollable + animated)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                when (activeTab) {
+                AnimatedContent(
+                    targetState = activeTab,
+                    transitionSpec = { fadeIn(tween(170)) togetherWith fadeOut(tween(120)) },
+                    label = "outliner_tab_content"
+                ) { currentTab ->
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        when (currentTab) {
                     0 -> {
                         // TAB 0: CENA (Hierarchy + 2D layers + Shading + Selected Object Light)
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -699,6 +724,8 @@ fun Studio3DOutlinerPanel(
                                     .padding(10.dp)
                             )
                         }
+                        }
+                        }
                     }
                 }
             }
@@ -717,22 +744,32 @@ private fun OutlinerChip(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val chipBg by animateColorAsState(
+        if (selected) accent.copy(alpha = 0.22f) else bgColor.copy(alpha = 0.48f),
+        animationSpec = tween(150),
+        label = "outliner_chip_bg"
+    )
+    val chipFg by animateColorAsState(
+        if (selected) accent else textColor.copy(alpha = 0.9f),
+        animationSpec = tween(150),
+        label = "outliner_chip_fg"
+    )
     Box(
         modifier = modifier
             .minimumInteractiveComponentSize()
-            .heightIn(min = 40.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) accent.copy(alpha = 0.24f) else bgColor.copy(alpha = 0.48f))
+            .heightIn(min = 34.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(chipBg)
             .clickable { onClick() }
-            .padding(horizontal = 10.dp, vertical = 7.dp)
+            .padding(horizontal = 9.dp, vertical = 5.dp)
             .testTag(testTag),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
-            fontSize = 10.5.sp,
+            fontSize = 10.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) accent else textColor,
+            color = chipFg,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

@@ -1012,21 +1012,30 @@ fun CameraTimelinePanel(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = when {
-                                    dragSourceFrame != null && dragTargetFrame != null ->
-                                        "Movendo ◆ T${dragSourceFrame!! + 1} → T${dragTargetFrame!! + 1}"
-                                    movingCamCel != null && liveMoveCamCelTick != null ->
-                                        "Movendo Cel Q${movingCamCel!! + 1} → T${liveMoveCamCelTick!! + 1}"
-                                    draggingCamCel != null && liveCamCelHold != null ->
-                                        "Esticando Cel Q${draggingCamCel!! + 1}: ${liveCamCelHold}q"
-                                    draggingKfTick != null && liveDraggingKfHold != null ->
-                                        "Sustentar ◆ T${draggingKfTick!! + 1}: ${liveDraggingKfHold}q"
-                                    isPairSelectMode && selectedPairA != null && selectedPairB == null ->
-                                        "Ponto 1: T${selectedPairA!! + 1} • Toque no Ponto 2"
-                                    pairMin != null && pairMax != null ->
-                                        "2 Pontos: T${pairMin + 1} ━━► T${pairMax + 1}"
-                                    else ->
-                                        "T${currentTimelineTick + 1} ($curSecText) • ◆${sortedKeyFrames.size}"
+                                text = run {
+                                    val srcF = dragSourceFrame
+                                    val dstF = dragTargetFrame
+                                    val mvCel = movingCamCel
+                                    val mvTick = liveMoveCamCelTick
+                                    val drCel = draggingCamCel
+                                    val drKfTick = draggingKfTick
+                                    val selA = selectedPairA
+                                    when {
+                                        srcF != null && dstF != null ->
+                                            "Movendo ◆ T${srcF + 1} → T${dstF + 1}"
+                                        mvCel != null && mvTick != null ->
+                                            "Movendo Cel Q${mvCel + 1} → T${mvTick + 1}"
+                                        drCel != null && liveCamCelHold != null ->
+                                            "Esticando Cel Q${drCel + 1}: ${liveCamCelHold}q"
+                                        drKfTick != null && liveDraggingKfHold != null ->
+                                            "Sustentar ◆ T${drKfTick + 1}: ${liveDraggingKfHold}q"
+                                        isPairSelectMode && selA != null && selectedPairB == null ->
+                                            "Ponto 1: T${selA + 1} • Toque no Ponto 2"
+                                        pairMin != null && pairMax != null ->
+                                            "2 Pontos: T${pairMin + 1} ━━► T${pairMax + 1}"
+                                        else ->
+                                            "T${currentTimelineTick + 1} ($curSecText) • ◆${sortedKeyFrames.size}"
+                                    }
                                 },
                                 fontSize = 9.5.sp,
                                 fontWeight = FontWeight.Bold,
@@ -1099,8 +1108,9 @@ fun CameraTimelinePanel(
                                 ) { onConnectTwoKeyframes() }
 
                                 if (hasKeyAtCurrent) {
-                                    val shownHold = if (draggingKfTick == currentTimelineTick && liveDraggingKfHold != null) {
-                                        liveDraggingKfHold!!
+                                    val dragHoldNow = liveDraggingKfHold
+                                    val shownHold = if (draggingKfTick == currentTimelineTick && dragHoldNow != null) {
+                                        dragHoldNow
                                     } else currentKfHold
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -1423,11 +1433,13 @@ fun CameraTimelinePanel(
                                                         }
                                                     }
                                                     activeCels.forEach { cel ->
-                                                        val displayStart = if (movingCamCel == cel.frameIndex && liveMoveCamCelTick != null) {
-                                                            liveMoveCamCelTick!!
+                                                        val mvTickNow = liveMoveCamCelTick
+                                                        val displayStart = if (movingCamCel == cel.frameIndex && mvTickNow != null) {
+                                                            mvTickNow
                                                         } else cel.startTick
-                                                        val displayHold = if (draggingCamCel == cel.frameIndex && liveCamCelHold != null) {
-                                                            liveCamCelHold!!
+                                                        val drHoldNow = liveCamCelHold
+                                                        val displayHold = if (draggingCamCel == cel.frameIndex && drHoldNow != null) {
+                                                            drHoldNow
                                                         } else cel.durationTicks
                                                         val isCurrentCel = currentTimelineTick in displayStart until (displayStart + displayHold)
                                                         val hasInk = cel.layer.strokes.isNotEmpty() || cel.layer.imageAttachment != null
@@ -1636,8 +1648,9 @@ fun CameraTimelinePanel(
                                                         if (kEnd <= kStart || kStart >= totalRulerTicks) continue
                                                         val isThisSpanSelected = activeSpanStart == kStart && activeSpanEnd == kEnd
                                                         val isTweenActive = cameraSettings.autoInterpolate && kEasing != CameraEasingCurve.DEGRAU
-                                                        val effectiveHold = if (draggingKfTick == kStart && liveDraggingKfHold != null) {
-                                                            liveDraggingKfHold!!
+                                                        val kfDragHoldNow = liveDraggingKfHold
+                                                        val effectiveHold = if (draggingKfTick == kStart && kfDragHoldNow != null) {
+                                                            kfDragHoldNow
                                                         } else kHold
 
                                                         val barColor = when {
@@ -1927,9 +1940,10 @@ fun CameraTimelinePanel(
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
+                                            val selAPair = selectedPairA
                                             val headerInfo = when {
-                                                isPairSelectMode && selectedPairA != null && selectedPairB == null ->
-                                                    "Ponto 1: T${selectedPairA!! + 1} ◆ — Toque no Ponto 2 na linha do tempo"
+                                                isPairSelectMode && selAPair != null && selectedPairB == null ->
+                                                    "Ponto 1: T${selAPair + 1} ◆ — Toque no Ponto 2 na linha do tempo"
                                                 activeSpanStart != null && activeSpanEnd != null -> {
                                                     val durSpan = (activeSpanEnd - activeSpanStart).coerceAtLeast(1)
                                                     val curveTxt = if (!cameraSettings.autoInterpolate) "Desligada"

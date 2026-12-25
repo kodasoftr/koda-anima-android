@@ -1,11 +1,17 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -45,8 +51,6 @@ import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -126,12 +130,16 @@ fun FlaxNeoWorkspace(
     onHeaderDragMove: ((panelId: String, rootXDp: Float, rootYDp: Float) -> Unit)? = null,
     onHeaderDragEnd: ((panelId: String, rootXDp: Float, rootYDp: Float) -> Unit)? = null,
     onHeaderDragCancel: (() -> Unit)? = null,
+    onSyncFiltersToPostEffects: (Set<FlaxFilterKind>) -> Unit = {},
+    onPlaceRealSymbol: (String) -> Unit = {},
+    onOpenCreateRealSymbol: () -> Unit = {},
+    onRequestImportBrush: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val leftDockW = dockLayout.leftDockDp.coerceIn(110f, 300f)
-    val rightDockW = dockLayout.rightDockDp.coerceIn(124f, 320f)
+    val rawLeftDockW = dockLayout.leftDockDp.coerceIn(110f, 240f)
+    val rawRightDockW = dockLayout.rightDockDp.coerceIn(118f, 220f)
     val topDockH = dockLayout.topDockDp.coerceIn(88f, 220f)
-    val bottomDockH = dockLayout.bottomDockDp.coerceIn(88f, 260f)
+    val bottomDockH = dockLayout.bottomDockDp.coerceIn(88f, 240f)
 
     val propPanel = dockLayout.panel("flax_properties")
     val timelinePanel = dockLayout.panel("flax_timeline")
@@ -142,7 +150,8 @@ fun FlaxNeoWorkspace(
     val isTimelineActive = timelinePanel?.let { !it.collapsed } ?: true
     val timelineRegion = timelinePanel?.region ?: DockRegion.BOTTOM
     val isToolsActive = toolsPanel?.let { !it.collapsed } ?: true
-    val toolsRegion = toolsPanel?.region ?: DockRegion.RIGHT
+    // Adobe Animate CC 2019 authenticity: Tools bar lives on the far-RIGHT edge unless user floats/moves to top/bottom
+    val toolsRegion = toolsPanel?.region?.let { if (it == DockRegion.LEFT) DockRegion.RIGHT else it } ?: DockRegion.RIGHT
 
     val propOnLeft = isPropActive && propRegion == DockRegion.LEFT
     val propOnRight = isPropActive && propRegion == DockRegion.RIGHT
@@ -154,8 +163,8 @@ fun FlaxNeoWorkspace(
     val timelineOnLeft = isTimelineActive && timelineRegion == DockRegion.LEFT
     val timelineOnRight = isTimelineActive && timelineRegion == DockRegion.RIGHT
 
-    val toolsOnLeft = isToolsActive && toolsRegion == DockRegion.LEFT
-    val toolsOnRight = isToolsActive && toolsRegion == DockRegion.RIGHT
+    val toolsOnLeft = false
+    val toolsOnRight = isToolsActive && (toolsRegion == DockRegion.RIGHT || toolsRegion == DockRegion.LEFT)
     val toolsOnTop = isToolsActive && toolsRegion == DockRegion.TOP
     val toolsOnBottom = isToolsActive && toolsRegion == DockRegion.BOTTOM
 
@@ -202,13 +211,29 @@ fun FlaxNeoWorkspace(
                     )
                     FlaxSectionLabel("DOCUMENT / STAGE", tokens)
                     Text("${project.name} (${project.resolution.width} × ${project.resolution.height}px)", color = Color(tokens.text), fontSize = 8.sp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text("FPS:", color = Color(tokens.textDim), fontSize = 7.4.sp, fontWeight = FontWeight.Bold)
+                        EditableFpsInput(
+                            fps = project.fps,
+                            onChangeFps = onChangeFps,
+                            accentColor = Color(tokens.accent),
+                            bgColor = Color(tokens.bg),
+                            borderColor = Color(tokens.border),
+                            textColor = Color(tokens.text),
+                            dimTextColor = Color(tokens.textDim),
+                            testTag = "flax_fps_input"
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        listOf(12, 24, 30).forEach { f ->
+                        listOf(12, 24, 30, 60).forEach { f ->
                             val sel = project.fps == f
                             Box(
                                 Modifier.clip(RoundedCornerShape(2.dp)).background(if (sel) Color(tokens.accent) else Color(tokens.panelAlt))
-                                    .clickable { onChangeFps(f) }.padding(horizontal = 5.dp, vertical = 2.dp)
-                            ) { Text("${f} fps", color = if (sel) tokens.accentFgColor else Color(tokens.text), fontSize = 7.2.sp, fontWeight = FontWeight.Bold) }
+                                    .clickable { onChangeFps(f) }.padding(horizontal = 4.dp, vertical = 1.5.dp)
+                            ) { Text("$f", color = if (sel) tokens.accentFgColor else Color(tokens.text), fontSize = 6.8.sp, fontWeight = FontWeight.Bold) }
                         }
                     }
 
@@ -226,12 +251,14 @@ fun FlaxNeoWorkspace(
                         }
                     }
                     Text("Ease: ${(flaxState.tweenEase * 100).toInt()}%", color = Color(tokens.textDim), fontSize = 7.sp)
-                    Slider(
+                    StudioThinSlider(
                         value = flaxState.tweenEase,
                         onValueChange = { onUpdateFlax(flaxState.copy(tweenEase = it)) },
                         valueRange = -1f..1f,
-                        modifier = Modifier.height(14.dp),
-                        colors = SliderDefaults.colors(thumbColor = Color(tokens.accent), activeTrackColor = Color(tokens.accent))
+                        accentColor = Color(tokens.accent),
+                        trackColor = Color(tokens.bg),
+                        thumbColor = Color(tokens.text),
+                        barHeightDp = 3f
                     )
                     // Live easing curve preview powered by aligned Rust/Kotlin helper
                     val curveSamples = NativeRustBridge.flaxEvalEaseCurvePoints(flaxState.tweenMode.id, flaxState.tweenEase, 20)
@@ -287,12 +314,14 @@ fun FlaxNeoWorkspace(
                         }
                     }
                     if (flaxState.colorEffectMode != FlaxColorEffectMode.NONE) {
-                        Slider(
+                        StudioThinSlider(
                             value = flaxState.colorEffectAmount,
                             onValueChange = { onUpdateFlax(flaxState.copy(colorEffectAmount = it)) },
                             valueRange = -1f..1f,
-                            modifier = Modifier.height(14.dp),
-                            colors = SliderDefaults.colors(thumbColor = Color(tokens.accent), activeTrackColor = Color(tokens.accent))
+                            accentColor = Color(tokens.accent),
+                            trackColor = Color(tokens.bg),
+                            thumbColor = Color(tokens.text),
+                            barHeightDp = 3f
                         )
                     }
 
@@ -306,6 +335,7 @@ fun FlaxNeoWorkspace(
                                     .clickable {
                                         val next = if (active) flaxState.activeFilters - fk else flaxState.activeFilters + fk
                                         onUpdateFlax(flaxState.copy(activeFilters = next))
+                                        onSyncFiltersToPostEffects(next)
                                     }.padding(vertical = 3.dp),
                                 contentAlignment = Alignment.Center
                             ) { Text(fk.labelPt.take(6), color = if (active) tokens.accentFgColor else Color(tokens.text), fontSize = 6.6.sp, fontWeight = FontWeight.Bold) }
@@ -343,11 +373,20 @@ fun FlaxNeoWorkspace(
                             }
                         }
                     }
-                    Box(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(3.dp)).background(Color(tokens.accent))
-                            .clickable(onClick = onOpenSymbolLibrary).padding(vertical = 4.dp),
-                        contentAlignment = Alignment.Center
-                    ) { Text("Abrir Biblioteca Completa", color = tokens.accentFgColor, fontSize = 7.6.sp, fontWeight = FontWeight.Bold) }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Box(
+                            Modifier.weight(1f).clip(RoundedCornerShape(3.dp)).background(Color(tokens.accent))
+                                .clickable(onClick = onOpenSymbolLibrary).padding(vertical = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) { Text("Biblioteca", color = tokens.accentFgColor, fontSize = 7.2.sp, fontWeight = FontWeight.Bold) }
+                        Box(
+                            Modifier.weight(1f).clip(RoundedCornerShape(3.dp)).background(Color(tokens.panelAlt))
+                                .border(0.5.dp, Color(tokens.accent), RoundedCornerShape(3.dp))
+                                .clickable(onClick = onOpenCreateRealSymbol).padding(vertical = 4.dp)
+                                .testTag("flax_convert_real_symbol_btn"),
+                            contentAlignment = Alignment.Center
+                        ) { Text("+ Converter", color = Color(tokens.accent), fontSize = 7.2.sp, fontWeight = FontWeight.Bold) }
+                    }
                     flaxState.customSymbols.forEach { sym ->
                         Row(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(3.dp)).background(Color(tokens.panelAlt)).border(0.4.dp, Color(tokens.border), RoundedCornerShape(3.dp))
@@ -362,7 +401,16 @@ fun FlaxNeoWorkspace(
                         }
                     }
                     project.symbols.forEach { s ->
-                        Text("▸ ${s.name}", color = Color(tokens.textDim), fontSize = 7.6.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(3.dp)).background(Color(tokens.panelAlt)).border(0.4.dp, Color(tokens.accent).copy(0.45f), RoundedCornerShape(3.dp))
+                                .clickable { onPlaceRealSymbol(s.id) }
+                                .padding(horizontal = 5.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("▸ ${s.name}", color = Color(tokens.text), fontSize = 7.6.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Text("Inserir", color = Color(tokens.accent), fontSize = 6.4.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
@@ -395,7 +443,13 @@ fun FlaxNeoWorkspace(
                     }
                 }
             )
-            if (flaxState.bottomTab == 0) {
+            AnimatedContent(
+                targetState = flaxState.bottomTab,
+                transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(100)) },
+                label = "flax_bottom_tab",
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            ) { bTab ->
+            if (bTab == 0) {
                 FlaxRichTimeline(
                     project = project,
                     currentFrameIndex = currentFrameIndex,
@@ -436,12 +490,13 @@ fun FlaxNeoWorkspace(
                         val next = all[(all.indexOf(flaxState.tweenMode) + 1) % all.size]
                         onUpdateFlax(flaxState.copy(tweenMode = next))
                     },
+                    onChangeFps = onChangeFps,
                     onSelectShortcutTool = onSelectCanonicalTool,
-                    modifier = Modifier.weight(1f).fillMaxWidth()
+                    modifier = Modifier.fillMaxSize()
                 )
             } else {
                 Column(
-                    modifier = Modifier.weight(1f).fillMaxWidth().background(Color(tokens.panel)).padding(6.dp),
+                    modifier = Modifier.fillMaxSize().background(Color(tokens.panel)).padding(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Row(
@@ -486,6 +541,7 @@ fun FlaxNeoWorkspace(
                     }
                 }
             }
+            }
         }
     }
 
@@ -509,7 +565,7 @@ fun FlaxNeoWorkspace(
     val renderToolsVertical: @Composable () -> Unit = {
         Column(
             modifier = Modifier
-                .width(64.dp)
+                .width(48.dp)
                 .fillMaxHeight()
                 .zIndex(8f)
                 .clipToBounds()
@@ -518,31 +574,30 @@ fun FlaxNeoWorkspace(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            StudioDockPanelHeader(
-                title = "Tools",
-                panelId = "flax_tools",
-                tokens = tokens,
-                onCollapse = { onDockAction("TOGGLE_COLLAPSE", it, DockRegion.COLLAPSED_EDGE, 0f, 0f) },
-                onMoveRegion = { pid, reg -> onDockAction("MOVE_REGION", pid, reg, 0f, 0f) },
-                onHeaderDragStart = onHeaderDragStart,
-                onHeaderDragMove = onHeaderDragMove,
-                onHeaderDragEnd = onHeaderDragEnd,
-                onHeaderDragCancel = onHeaderDragCancel
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(14.dp)
+                    .background(Color(tokens.header))
+                    .border(0.4.dp, Color(tokens.border)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("»", color = Color(tokens.textDim), fontSize = 8.sp, fontWeight = FontWeight.Bold)
+            }
             Column(
-                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 3.dp, horizontal = 3.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 2.dp, horizontal = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 gridTools.chunked(2).forEach { pair ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                         pair.forEach { (id, icon, tool) ->
                             val active = activeToolId.equals(id, ignoreCase = true)
                             Box(
                                 Modifier
-                                    .size(26.dp)
-                                    .clip(RoundedCornerShape(3.dp))
+                                    .size(20.dp)
+                                    .clip(RoundedCornerShape(2.dp))
                                     .background(if (active) Color(tokens.accent) else Color(tokens.panel))
-                                    .border(if (active) 1.dp else 0.4.dp, if (active) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(3.dp))
+                                    .border(if (active) 1.dp else 0.4.dp, if (active) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(2.dp))
                                     .clickable { onSelectCanonicalTool(id, tool) }
                                     .testTag("flax_tool_$id"),
                                 contentAlignment = Alignment.Center
@@ -551,7 +606,7 @@ fun FlaxNeoWorkspace(
                                     icon,
                                     contentDescription = tool.labelPt,
                                     tint = if (active) tokens.accentFgColor else tokens.iconColor,
-                                    modifier = Modifier.size(14.dp)
+                                    modifier = Modifier.size(12.dp)
                                 )
                             }
                         }
@@ -619,7 +674,12 @@ fun FlaxNeoWorkspace(
         }
     }
 
-    Row(modifier = modifier.fillMaxSize().background(Color(tokens.bg))) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize().background(Color(tokens.bg))) {
+        val totalW = maxWidth.value.coerceAtLeast(300f)
+        val isNarrow = totalW < 560f
+        val leftDockW = if (isNarrow) rawLeftDockW.coerceAtMost((totalW * 0.28f).coerceAtLeast(92f)) else rawLeftDockW
+        val rightDockW = if (isNarrow) rawRightDockW.coerceAtMost((totalW * 0.30f).coerceAtLeast(108f)) else rawRightDockW
+    Row(modifier = Modifier.fillMaxSize()) {
         // Dynamic LEFT slot (Tools / Properties / Timeline when snapped left)
         if (toolsOnLeft) {
             renderToolsVertical()
@@ -701,6 +761,17 @@ fun FlaxNeoWorkspace(
                         Text("$z%", color = if (sel) tokens.accentFgColor else Color(tokens.text), fontSize = 7.2.sp, fontWeight = FontWeight.Bold)
                     }
                 }
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(if (isPropActive) Color(tokens.accent).copy(0.22f) else Color(tokens.panelAlt))
+                        .border(0.4.dp, Color(tokens.border), RoundedCornerShape(2.dp))
+                        .clickable { onDockAction("TOGGLE_COLLAPSE", "flax_properties", DockRegion.COLLAPSED_EDGE, 0f, 0f) }
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                        .testTag("flax_toggle_props_btn")
+                ) {
+                    Text(if (isPropActive) "Props ▸" else "◂ Props", color = Color(tokens.text), fontSize = 7.sp, fontWeight = FontWeight.Bold)
+                }
             }
 
             // Dynamic TOP slot (Tools / Timeline / Properties when snapped to Top)
@@ -715,7 +786,7 @@ fun FlaxNeoWorkspace(
                 }
             }
 
-            // Pasteboard surrounding framed Stage (matches reference image #4!)
+            // Spacious Stage surrounded by tight Adobe Animate CC 2019 pasteboard
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -723,14 +794,14 @@ fun FlaxNeoWorkspace(
                     .zIndex(0f)
                     .clipToBounds()
                     .background(tokens.pasteboardColor)
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .shadow(8.dp)
-                        .border(1.dp, Color(tokens.border))
+                        .shadow(4.dp)
+                        .border(0.8.dp, Color(tokens.border))
                         .clipToBounds()
                 ) {
                     canvasStage(Modifier.fillMaxSize().clipToBounds())
@@ -771,6 +842,7 @@ fun FlaxNeoWorkspace(
         if (toolsOnRight) {
             renderToolsVertical()
         }
+    }
     }
 }
 
@@ -814,6 +886,7 @@ private fun FlaxRichTimeline(
     onNextFrame: () -> Unit,
     onToggleOnion: () -> Unit,
     onCycleTween: () -> Unit,
+    onChangeFps: (Int) -> Unit,
     onSelectShortcutTool: (rawId: String, mappedTool: ToolType) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -991,7 +1064,17 @@ private fun FlaxRichTimeline(
                     .padding(horizontal = 3.dp, vertical = 1.dp)
                     .testTag("flax_edit_multiple_frames_btn")
             )
-            Text("${currentFrameIndex + 1} / ${project.frames.size}  •  ${project.fps} fps", color = Color(tokens.textDim), fontSize = 7.4.sp)
+            Text("${currentFrameIndex + 1} / ${project.frames.size}", color = Color(tokens.textDim), fontSize = 7.4.sp)
+            EditableFpsInput(
+                fps = project.fps,
+                onChangeFps = onChangeFps,
+                accentColor = Color(tokens.accent),
+                bgColor = Color(tokens.bg),
+                borderColor = Color(tokens.border),
+                textColor = Color(tokens.text),
+                dimTextColor = Color(tokens.textDim),
+                testTag = "flax_tl_fps_input"
+            )
             Box(Modifier.width(1.dp).height(12.dp).background(Color(tokens.border)))
             listOf("V", "A", "Q", "P", "B", "K", "M").forEach { key ->
                 val resolved = NativeRustBridge.resolveKeymapAction("FLAX_NEO", key)

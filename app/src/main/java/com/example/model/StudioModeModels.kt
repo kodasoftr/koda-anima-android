@@ -167,7 +167,13 @@ data class TonyModeState(
     val safeFrameEnabled: Boolean = false,
     val stopMotionKeyframes: Boolean = false,
     val playStartFrame: Int = 0,
-    val playStopFrame: Int = -1 // -1 = last project frame
+    val playStopFrame: Int = -1, // -1 = last project frame
+    val shiftAndTraceEnabled: Boolean = false,
+    val shiftOffsetX: Float = 0f,
+    val shiftOffsetY: Float = 0f,
+    val shiftRotationDeg: Float = 0f,
+    val shiftPrevAlpha: Float = 0.35f,
+    val lightTableEnabled: Boolean = false
 )
 
 // ----------------------------------------------------------------------------
@@ -220,7 +226,17 @@ data class ClipModeState(
     val timelineTab: Int = 0, // 0=Timeline, 1=All sides view
     val subViewOpen: Boolean = false,
     val postCorrection: Int = 2,
-    val subViewFlipH: Boolean = false
+    val subViewFlipH: Boolean = false,
+    val collapsedFolderIds: Set<String> = emptySet(),
+    val camera2DFolderOpen: Boolean = false,
+    val camera2DTrackVisible: Boolean = true,
+    val loopPlayback: Boolean = true,
+    val keyframeLayerIndices: Set<Int> = emptySet(),
+    val selectedFolderName: String = "Anim. Folder",
+    val showFilterDialog: Boolean = false,
+    val specifyCelDialogOpen: Boolean = false,
+    val lightTableOpen: Boolean = false,
+    val lightTableOpacity: Float = 0.4f
 )
 
 // ----------------------------------------------------------------------------
@@ -253,7 +269,9 @@ data class ClipNeoState(
     val layerBlendLabels: Map<Int, String> = emptyMap(),
     val moreMenuExpanded: Boolean = false,
     val paperGridVisible: Boolean = false,
-    val stageSettingsOpen: Boolean = false
+    val stageSettingsOpen: Boolean = false,
+    val framesViewerOpen: Boolean = false,
+    val copiedFrameIndex: Int? = null
 )
 
 // ----------------------------------------------------------------------------
@@ -325,5 +343,8 @@ data class FlaxNeoState(
     ),
     val outputLog: List<String> = listOf("Stage ready • 24.0 fps • No errors."),
     val onionOutlines: Boolean = false,
-    val editMultipleFrames: Boolean = false
+    val editMultipleFrames: Boolean = false,
+    val activeFilterBlur: Float = 0.35f,
+    val activeFilterGlow: Float = 0.4f,
+    val activeFilterShadow: Float = 0.35f
 )

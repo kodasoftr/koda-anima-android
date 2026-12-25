@@ -1,11 +1,17 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,6 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Colorize
@@ -34,9 +41,8 @@ import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Timeline
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -151,11 +157,29 @@ fun ClipModeWorkspace(
     onHeaderDragMove: ((panelId: String, rootXDp: Float, rootYDp: Float) -> Unit)? = null,
     onHeaderDragEnd: ((panelId: String, rootXDp: Float, rootYDp: Float) -> Unit)? = null,
     onHeaderDragCancel: (() -> Unit)? = null,
+    importedBrushes: List<BrushPreset> = emptyList(),
+    onRequestImportBrush: () -> Unit = {},
+    onAssignLayerFolder: (Int, String?) -> Unit = { _, _ -> },
+    onMoveLayerUp: (Int) -> Unit = {},
+    onMoveLayerDown: (Int) -> Unit = {},
+    onToggleCameraEnabled: () -> Unit = {},
+    onAddCameraKeyframe: () -> Unit = {},
+    onDeleteCameraKeyframe: (Int) -> Unit = {},
+    onNudgeCamera: (Float, Float) -> Unit = { _, _ -> },
+    onZoomCamera: (Float) -> Unit = {},
+    onRotateCamera: (Float) -> Unit = {},
+    onResetCamera: () -> Unit = {},
+    onToggleLoopPlayback: () -> Unit = {},
+    onChangeFps: (Int) -> Unit = {},
+    onOpenFilterDialog: () -> Unit = {},
+    onSpecifyCelFromFrame: (Int) -> Unit = {},
+    onChangeLayerBlendMode: (Int, Int) -> Unit = { _, _ -> },
+    onUpdateLightTableOpacity: (Float) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = tokens.toWorkspacePalette()
-    val leftDockW = dockLayout.leftDockDp.coerceIn(92f, 280f)
-    val rightDockW = dockLayout.rightDockDp.coerceIn(108f, 300f)
+    val rawLeftDockW = dockLayout.leftDockDp.coerceIn(92f, 280f)
+    val rawRightDockW = dockLayout.rightDockDp.coerceIn(108f, 300f)
     val bottomDockH = dockLayout.bottomDockDp.coerceIn(88f, 260f)
 
     val showLeftDock = studioParams.showSubTool || studioParams.showToolProperty || studioParams.showColorWheel
@@ -165,6 +189,9 @@ fun ClipModeWorkspace(
         (timelinePanel?.let { !it.collapsed && it.region == DockRegion.BOTTOM } ?: true)
     val showTopTimeline = studioParams.showTimeline &&
         (timelinePanel?.let { !it.collapsed && it.region == DockRegion.TOP } ?: false)
+
+    val cam = project.camera3D
+    val camKeyframes = cam.keyframes.map { it.frameIndex }.toSet()
 
     Column(modifier = modifier.fillMaxSize().background(Color(tokens.bg))) {
         if (showTopTimeline) {
@@ -199,18 +226,58 @@ fun ClipModeWorkspace(
                     onDeleteCel = onDeleteCel,
                     onToggleOnion = onToggleOnion,
                     onToggleLightTable = onToggleLightTable,
-                    modifier = Modifier.weight(1f).fillMaxWidth()
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    loopPlayback = clipState.loopPlayback,
+                    onToggleLoop = onToggleLoopPlayback,
+                    collapsedFolderIds = clipState.collapsedFolderIds,
+                    onToggleFolderCollapse = { fId ->
+                        val next = if (fId in clipState.collapsedFolderIds) clipState.collapsedFolderIds - fId else clipState.collapsedFolderIds + fId
+                        onUpdateClip(clipState.copy(collapsedFolderIds = next))
+                    },
+                    onCreateFolder = { onAssignLayerFolder(activeLayerIndex, "Pasta ${currentFrameIndex + 1}") },
+                    camera2DEnabled = cam.isEnabled,
+                    camera2DKeyFrames = camKeyframes,
+                    onToggleCamera2D = onToggleCameraEnabled,
+                    onAddCameraKeyframe = onAddCameraKeyframe,
+                    onDeleteCameraKeyframe = onDeleteCameraKeyframe,
+                    onChangeFps = onChangeFps,
+                    onOpenSpecifyCel = { onUpdateClip(clipState.copy(specifyCelDialogOpen = true)) },
+                    layerKeyframesEnabled = activeLayerIndex in clipState.keyframeLayerIndices,
+                    onToggleLayerKeyframes = {
+                        val next = if (activeLayerIndex in clipState.keyframeLayerIndices) {
+                            clipState.keyframeLayerIndices - activeLayerIndex
+                        } else {
+                            clipState.keyframeLayerIndices + activeLayerIndex
+                        }
+                        onUpdateClip(clipState.copy(keyframeLayerIndices = next))
+                    }
                 )
             }
             DockSplitterHorizontal(Color(tokens.border), Color(tokens.accent)) { dy ->
                 onDockAction("RESIZE_TOP_DOCK", "", DockRegion.TOP, 0f, dy / density)
             }
         }
-        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            // 1. Far-left Tool icon strip (elevated above splitters & canvas stage)
-            Column(
-                modifier = Modifier
-                    .width(36.dp)
+        BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            val isNarrowPortrait = maxWidth < 600.dp
+            val toolStripW = if (isNarrowPortrait) 28.dp else 36.dp
+            val availW = maxWidth.value
+            // On compact portrait screens cap side docks so center canvas always stays spacious and usable
+            val leftDockW = if (isNarrowPortrait && showLeftDock) {
+                rawLeftDockW.coerceIn(82f, if (showRightDock) (availW * 0.27f).coerceAtLeast(86f) else (availW * 0.38f).coerceAtLeast(96f))
+            } else {
+                rawLeftDockW
+            }
+            val rightDockW = if (isNarrowPortrait && showRightDock) {
+                rawRightDockW.coerceIn(86f, if (showLeftDock) (availW * 0.28f).coerceAtLeast(90f) else (availW * 0.40f).coerceAtLeast(100f))
+            } else {
+                rawRightDockW
+            }
+
+            Row(modifier = Modifier.fillMaxSize()) {
+                // 1. Far-left Tool icon strip (elevated above splitters & canvas stage)
+                Column(
+                    modifier = Modifier
+                        .width(toolStripW)
                     .fillMaxHeight()
                     .zIndex(8f)
                     .clipToBounds()
@@ -307,10 +374,25 @@ fun ClipModeWorkspace(
                             onHeaderDragStart = onHeaderDragStart,
                             onHeaderDragMove = onHeaderDragMove,
                             onHeaderDragEnd = onHeaderDragEnd,
-                            onHeaderDragCancel = onHeaderDragCancel
+                            onHeaderDragCancel = onHeaderDragCancel,
+                            trailing = {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(Color(tokens.accent).copy(alpha = 0.22f))
+                                        .clickable(onClick = onRequestImportBrush)
+                                        .padding(horizontal = 3.dp, vertical = 1.dp)
+                                        .testTag("clip_import_brush_btn"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(1.dp)
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = "Importar pincel", tint = Color(tokens.accent), modifier = Modifier.size(9.dp))
+                                    Text("Imp", color = Color(tokens.accent), fontSize = 6.2.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
                         )
                         Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            listOf("Pen", "Marker", "Brush", "Eraser").forEach { cat ->
+                            listOf("Pen", "Pencil", "Marker", "Brush", "Airbrush", "Eraser", "Import").forEach { cat ->
                                 val sel = clipState.toolCategory == cat
                                 Box(
                                     Modifier
@@ -319,7 +401,12 @@ fun ClipModeWorkspace(
                                         .clickable { onUpdateClip(clipState.copy(toolCategory = cat)) }
                                         .padding(horizontal = 4.dp, vertical = 2.dp)
                                 ) {
-                                    Text(cat, color = if (sel) tokens.accentFgColor else Color(tokens.textDim), fontSize = 6.8.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        if (cat == "Import" && importedBrushes.isNotEmpty()) "Imp(${importedBrushes.size})" else cat,
+                                        color = if (sel) tokens.accentFgColor else Color(tokens.textDim),
+                                        fontSize = 6.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
                             }
                         }
@@ -327,41 +414,74 @@ fun ClipModeWorkspace(
                             modifier = Modifier.fillMaxWidth().background(Color(tokens.bg).copy(0.45f)).border(0.5.dp, Color(tokens.border)).padding(2.dp),
                             verticalArrangement = Arrangement.spacedBy(1.dp)
                         ) {
+                            val allBrushes = BrushPreset.ALL_NATIVE_PRESETS + importedBrushes
                             val catPresets = when (clipState.toolCategory) {
-                                "Pen" -> BrushPreset.ALL_NATIVE_PRESETS.filter {
+                                "Pen" -> allBrushes.filter {
                                     it.toolType == ToolType.PEN || it.shortLabel.contains("Pen", true) || it.shortLabel.contains("Ink", true)
                                 }
-                                "Marker" -> BrushPreset.ALL_NATIVE_PRESETS.filter {
-                                    it.shortLabel.contains("Marker", true) || it.shortLabel.contains("Chalk", true) || it.shortLabel.contains("Basic", true) || it.shortLabel.contains("Pencil", true)
+                                "Pencil" -> allBrushes.filter {
+                                    it.toolType == ToolType.PENCIL || it.shortLabel.contains("Pencil", true) || it.shortLabel.contains("Charcoal", true) || it.shortLabel.contains("Chalk", true)
                                 }
-                                "Eraser" -> BrushPreset.ALL_NATIVE_PRESETS.filter {
-                                    it.shortLabel.contains("Airbrush", true) || it.shortLabel.contains("Wet", true) || it.shortLabel.contains("Basic", true) || it.shortLabel.contains("Glaze", true)
+                                "Marker" -> allBrushes.filter {
+                                    it.shortLabel.contains("Marker", true) || it.shortLabel.contains("Chalk", true) || it.shortLabel.contains("Basic", true) || it.shortLabel.contains("Flat", true)
                                 }
-                                else -> BrushPreset.ALL_NATIVE_PRESETS.filter {
+                                "Airbrush" -> allBrushes.filter {
+                                    it.shortLabel.contains("Airbrush", true) || it.shortLabel.contains("Soft", true) || it.shortLabel.contains("Glow", true)
+                                }
+                                "Eraser" -> allBrushes.filter {
+                                    it.toolType == ToolType.ERASER || it.shortLabel.contains("Airbrush", true) || it.shortLabel.contains("Wet", true) || it.shortLabel.contains("Basic", true)
+                                }
+                                "Import" -> importedBrushes
+                                else -> allBrushes.filter {
                                     it.toolType == ToolType.BRUSH || it.shortLabel.contains("Peaches", true) || it.shortLabel.contains("Dry", true) || it.shortLabel.contains("Glaze", true)
                                 }
-                            }.ifEmpty { BrushPreset.ALL_NATIVE_PRESETS }.take(7)
-                            catPresets.forEach { preset ->
-                                val sel = preset.id == activePresetId
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(21.dp)
-                                        .background(if (sel) tokens.timelineSelectionColor else Color.Transparent)
-                                        .clickable { onSelectBrushPreset(preset.id) }
-                                        .padding(horizontal = 3.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    CspStrokeWaveformPreview(
-                                        preset = preset,
-                                        brushSize = preset.defaultSize.coerceIn(4f, 18f),
-                                        stabilization = studioParams.stabilization,
-                                        antiAliasLevel = studioParams.antiAliasingLevel,
-                                        inkColor = if (sel) Color(tokens.accent) else Color(tokens.text),
-                                        modifier = Modifier.width(32.dp).height(14.dp)
-                                    )
-                                    Text(preset.shortLabel, color = if (sel) Color(tokens.accent) else Color(tokens.text), fontSize = 7.8.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }.let { if (clipState.toolCategory == "Import") it else it.ifEmpty { BrushPreset.ALL_NATIVE_PRESETS } }.take(18)
+
+                            if (clipState.toolCategory == "Import" && catPresets.isEmpty()) {
+                                Text(
+                                    "Use o botão + Imp acima (.kpp / .sut / .abr / .bundle)",
+                                    color = Color(tokens.textDim),
+                                    fontSize = 6.6.sp,
+                                    modifier = Modifier.padding(4.dp)
+                                )
+                            } else {
+                                catPresets.forEach { preset ->
+                                    val sel = preset.id == activePresetId
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(20.dp)
+                                            .background(if (sel) tokens.timelineSelectionColor else Color.Transparent)
+                                            .clickable { onSelectBrushPreset(preset.id) }
+                                            .padding(horizontal = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        CspStrokeWaveformPreview(
+                                            preset = preset,
+                                            brushSize = preset.defaultSize.coerceIn(4f, 18f),
+                                            stabilization = studioParams.stabilization,
+                                            antiAliasLevel = studioParams.antiAliasingLevel,
+                                            inkColor = if (sel) Color(tokens.accent) else Color(tokens.text),
+                                            modifier = Modifier.width(28.dp).height(13.dp)
+                                        )
+                                        Text(
+                                            preset.shortLabel,
+                                            color = if (sel) Color(tokens.accent) else Color(tokens.text),
+                                            fontSize = 7.4.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (preset.isImportedKrita) {
+                                            Text(
+                                                preset.textureSymbol.take(1),
+                                                color = Color(tokens.accent),
+                                                fontSize = 6.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -474,7 +594,12 @@ fun ClipModeWorkspace(
                                 ) { Text(lbl, color = if (sel) tokens.accentFgColor else Color(tokens.textDim), fontSize = 6.8.sp, fontWeight = FontWeight.Bold) }
                             }
                         }
-                        when (clipState.colorTab) {
+                        AnimatedContent(
+                            targetState = clipState.colorTab,
+                            transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(100)) },
+                            label = "clip_color_tab"
+                        ) { colorTab ->
+                        when (colorTab) {
                             0 -> CspColorWheelWidget(currentColor, studioParams.secondaryColor, palette, onSelectColor, onSwapColors)
                             1 -> {
                                 val set = listOf(0xFF000000L, 0xFF333333L, 0xFF888888L, 0xFFFFFFFFL, 0xFFFF3B5CL, 0xFF3FA9F5L, 0xFF4CD964L, 0xFFFFCC00L, 0xFF9B7BFFL, 0xFFFF7A00L, 0xFF795548L, 0xFFE91E63L)
@@ -507,6 +632,7 @@ fun ClipModeWorkspace(
                                 }
                             }
                         }
+                        }
                     }
                 }
                 DockSplitterVertical(Color(tokens.border), Color(tokens.accent)) { dx ->
@@ -528,6 +654,20 @@ fun ClipModeWorkspace(
                 }
                 Box(modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
                     canvasStage(Modifier.fillMaxSize().clipToBounds())
+                    // Subtle Clip Studio EX inner blue frame guide (matches reference screenshot)
+                    androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                        val insetX = size.width * 0.08f
+                        val insetY = size.height * 0.10f
+                        drawRect(
+                            color = Color(0xFF5A6EC8).copy(alpha = 0.45f),
+                            topLeft = androidx.compose.ui.geometry.Offset(insetX, insetY),
+                            size = androidx.compose.ui.geometry.Size(
+                                (size.width - insetX * 2f).coerceAtLeast(1f),
+                                (size.height - insetY * 2f).coerceAtLeast(1f)
+                            ),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1f)
+                        )
+                    }
                     if (hasActiveSelection) {
                         SelectionLauncherBar(
                             tokens = tokens,
@@ -598,7 +738,12 @@ fun ClipModeWorkspace(
                                 )
                             }
                         )
-                        if (clipState.subViewOpen) {
+                        AnimatedContent(
+                            targetState = clipState.subViewOpen,
+                            transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(110)) },
+                            label = "clip_subview_nav"
+                        ) { showSub ->
+                        if (showSub) {
                             CspSubViewWidget(
                                 project = project,
                                 currentFrameIndex = currentFrameIndex,
@@ -611,6 +756,7 @@ fun ClipModeWorkspace(
                             )
                         } else {
                             CspNavigatorWidget(project, currentFrameIndex, zoom, panX, panY, rotation, palette, onSetZoom, onSetRotation, onFlipH, onResetView)
+                        }
                         }
                     }
 
@@ -721,6 +867,83 @@ fun ClipModeWorkspace(
                                 }
                             }
                         }
+                        // Compact 2D Camera & Filter quick controls
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 1.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                Modifier
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(if (cam.isEnabled) Color(tokens.accent).copy(0.24f) else Color(tokens.panelAlt))
+                                    .border(0.4.dp, if (cam.isEnabled) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(2.dp))
+                                    .clickable {
+                                        onUpdateClip(clipState.copy(camera2DFolderOpen = !clipState.camera2DFolderOpen))
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                                    .testTag("clip_camera2d_toggle"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Icon(Icons.Default.Videocam, contentDescription = "Camera 2D", tint = if (cam.isEnabled) Color(tokens.accent) else Color(tokens.textDim), modifier = Modifier.size(9.dp))
+                                Text("Cam", color = if (cam.isEnabled) Color(tokens.accent) else Color(tokens.text), fontSize = 6.2.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(if (currentFrameIndex in camKeyframes) Color(tokens.accent) else Color(tokens.panelAlt))
+                                    .clickable { onAddCameraKeyframe() }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                                    .testTag("clip_camera_key_btn")
+                            ) {
+                                Text("◆", color = if (currentFrameIndex in camKeyframes) tokens.accentFgColor else Color(tokens.text), fontSize = 6.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(Color(tokens.panelAlt))
+                                    .border(0.4.dp, Color(tokens.border), RoundedCornerShape(2.dp))
+                                    .clickable(onClick = onOpenFilterDialog)
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                                    .testTag("clip_open_filters_btn")
+                            ) {
+                                Text("FX", color = Color(tokens.accent), fontSize = 6.2.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        if (clipState.camera2DFolderOpen) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(tokens.panelAlt).copy(0.45f))
+                                    .border(0.4.dp, Color(tokens.border))
+                                    .padding(3.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text(if (cam.isEnabled) "Cam 2D: ON" else "Cam 2D: OFF", color = if (cam.isEnabled) Color(tokens.accent) else Color(tokens.textDim), fontSize = 6.4.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable(onClick = onToggleCameraEnabled))
+                                    Text("Reset", color = Color(tokens.textDim), fontSize = 6.2.sp, modifier = Modifier.clickable(onClick = onResetCamera))
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    listOf(
+                                        "←" to { onNudgeCamera(-18f, 0f) },
+                                        "→" to { onNudgeCamera(18f, 0f) },
+                                        "↑" to { onNudgeCamera(0f, -18f) },
+                                        "↓" to { onNudgeCamera(0f, 18f) },
+                                        "Z+" to { onZoomCamera(1.12f) },
+                                        "Z-" to { onZoomCamera(0.89f) },
+                                        "↻" to { onRotateCamera(5f) }
+                                    ).forEach { (lbl, act) ->
+                                        Box(
+                                            Modifier.weight(1f).clip(RoundedCornerShape(2.dp)).background(Color(tokens.panel)).border(0.4.dp, Color(tokens.border), RoundedCornerShape(2.dp))
+                                                .clickable(onClick = act).padding(vertical = 2.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) { Text(lbl, color = Color(tokens.text), fontSize = 6.1.sp, fontWeight = FontWeight.Bold) }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     if (studioParams.showLayers) {
@@ -748,14 +971,29 @@ fun ClipModeWorkspace(
                             onToggleVisibility = onToggleLayerVis,
                             onToggleLock = onToggleLayerLock,
                             onChangeOpacity = onChangeLayerOpacity,
-                            onChangeBlendMode = { idx, modeId -> onUpdateStudioParams(studioParams.copy(layerBlendModes = studioParams.layerBlendModes + (idx to modeId))) },
+                            onChangeBlendMode = { idx, modeId ->
+                                onUpdateStudioParams(studioParams.copy(layerBlendModes = studioParams.layerBlendModes + (idx to modeId)))
+                                onChangeLayerBlendMode(idx, modeId)
+                            },
                             onOpenFullLayers = onOpenFullLayers,
                             modifier = Modifier.weight(1f).fillMaxWidth(),
-                            tokens = tokens
+                            tokens = tokens,
+                            collapsedFolderIds = clipState.collapsedFolderIds,
+                            onToggleFolderCollapse = { fId ->
+                                val next = if (fId in clipState.collapsedFolderIds) clipState.collapsedFolderIds - fId else clipState.collapsedFolderIds + fId
+                                onUpdateClip(clipState.copy(collapsedFolderIds = next))
+                            },
+                            onAssignLayerFolder = onAssignLayerFolder,
+                            onMoveLayerUp = onMoveLayerUp,
+                            onMoveLayerDown = onMoveLayerDown,
+                            camera2DEnabled = cam.isEnabled,
+                            camera2DKeyCount = cam.keyframes.size,
+                            onToggleCamera2D = onToggleCameraEnabled
                         )
                     }
                 }
             }
+        }
         }
 
         // 5. Bottom Animation Timeline / All sides view
@@ -820,10 +1058,136 @@ fun ClipModeWorkspace(
                         onDeleteCel = onDeleteCel,
                         onToggleOnion = onToggleOnion,
                         onToggleLightTable = onToggleLightTable,
-                        modifier = Modifier.weight(1f).fillMaxWidth()
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        loopPlayback = clipState.loopPlayback,
+                        onToggleLoop = onToggleLoopPlayback,
+                        collapsedFolderIds = clipState.collapsedFolderIds,
+                        onToggleFolderCollapse = { fId ->
+                            val next = if (fId in clipState.collapsedFolderIds) clipState.collapsedFolderIds - fId else clipState.collapsedFolderIds + fId
+                            onUpdateClip(clipState.copy(collapsedFolderIds = next))
+                        },
+                        onCreateFolder = { onAssignLayerFolder(activeLayerIndex, "Pasta ${currentFrameIndex + 1}") },
+                        camera2DEnabled = cam.isEnabled,
+                        camera2DKeyFrames = camKeyframes,
+                        onToggleCamera2D = onToggleCameraEnabled,
+                        onAddCameraKeyframe = onAddCameraKeyframe,
+                        onDeleteCameraKeyframe = onDeleteCameraKeyframe,
+                        onChangeFps = onChangeFps,
+                        onOpenSpecifyCel = { onUpdateClip(clipState.copy(specifyCelDialogOpen = true)) },
+                        layerKeyframesEnabled = activeLayerIndex in clipState.keyframeLayerIndices,
+                        onToggleLayerKeyframes = {
+                            val next = if (activeLayerIndex in clipState.keyframeLayerIndices) {
+                                clipState.keyframeLayerIndices - activeLayerIndex
+                            } else {
+                                clipState.keyframeLayerIndices + activeLayerIndex
+                            }
+                            onUpdateClip(clipState.copy(keyframeLayerIndices = next))
+                        }
                     )
                 }
             }
+        }
+
+        // Compact Light Table opacity strip when enabled
+        if (lightTableEnabled) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(tokens.header))
+                    .border(0.4.dp, Color(tokens.accent).copy(0.55f))
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("Light Table", color = tokens.warningColor, fontSize = 6.8.sp, fontWeight = FontWeight.Bold)
+                StudioThinSlider(
+                    value = clipState.lightTableOpacity.coerceIn(0.1f, 0.9f),
+                    onValueChange = {
+                        onUpdateClip(clipState.copy(lightTableOpacity = it))
+                        onUpdateLightTableOpacity(it)
+                    },
+                    valueRange = 0.1f..0.9f,
+                    accentColor = tokens.warningColor,
+                    trackColor = Color(tokens.bg),
+                    thumbColor = Color(tokens.text),
+                    modifier = Modifier.weight(1f),
+                    barHeightDp = 3f
+                )
+                Text("${(clipState.lightTableOpacity * 100).toInt()}%", color = Color(tokens.text), fontSize = 6.8.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        // Specify Cel modal picker dialog (Clip Studio-style cel reuse/assignment)
+        if (clipState.specifyCelDialogOpen) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { onUpdateClip(clipState.copy(specifyCelDialogOpen = false)) },
+                containerColor = Color(tokens.panel),
+                title = {
+                    Text(
+                        "Especificar Cel → Quadro ${currentFrameIndex + 1}",
+                        color = Color(tokens.text),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            "Selecione um cel existente para atribuir ao quadro atual (com Desfazer):",
+                            color = Color(tokens.textDim),
+                            fontSize = 9.5.sp
+                        )
+                        project.frames.chunked(3).forEachIndexed { rowIdx, rowFrames ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                rowFrames.forEachIndexed { colIdx, frame ->
+                                    val srcIdx = rowIdx * 3 + colIdx
+                                    val isCur = srcIdx == currentFrameIndex
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(if (isCur) tokens.timelineSelectionColor else Color(tokens.panelAlt))
+                                            .border(if (isCur) 1.2.dp else 0.5.dp, if (isCur) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(4.dp))
+                                            .clickable(enabled = !isCur) {
+                                                onSpecifyCelFromFrame(srcIdx)
+                                                onUpdateClip(clipState.copy(specifyCelDialogOpen = false))
+                                            }
+                                            .padding(3.dp)
+                                            .testTag("csp_specify_cel_item_$srcIdx"),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Box(Modifier.fillMaxWidth().height(42.dp).clip(RoundedCornerShape(2.dp))) {
+                                            FrameMiniThumbnail(
+                                                frame = frame,
+                                                projectWidth = project.resolution.width,
+                                                projectHeight = project.resolution.height,
+                                                paperColor = Color(project.canvasBackground.primaryColor),
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
+                                        Text(
+                                            if (isCur) "Atual (${srcIdx + 1})" else "Cel ${srcIdx + 1}",
+                                            color = if (isCur) Color(tokens.accent) else Color(tokens.text),
+                                            fontSize = 7.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                repeat(3 - rowFrames.size) { Spacer(Modifier.weight(1f)) }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = { onUpdateClip(clipState.copy(specifyCelDialogOpen = false)) }
+                    ) { Text("Fechar", color = Color(tokens.accent)) }
+                }
+            )
         }
     }
 }
@@ -839,15 +1203,17 @@ private fun ClipSliderRow(
 ) {
     Column {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(label, color = Color(tokens.textDim), fontSize = 6.8.sp)
-            Text(valueText, color = Color(tokens.accent), fontSize = 6.8.sp, fontWeight = FontWeight.Bold)
+            Text(label, color = Color(tokens.textDim), fontSize = 6.6.sp)
+            Text(valueText, color = Color(tokens.accent), fontSize = 6.6.sp, fontWeight = FontWeight.Bold)
         }
-        Slider(
+        StudioThinSlider(
             value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onChange,
             valueRange = range,
-            modifier = Modifier.height(13.dp),
-            colors = SliderDefaults.colors(thumbColor = Color(tokens.accent), activeTrackColor = Color(tokens.accent))
+            accentColor = Color(tokens.accent),
+            trackColor = Color(tokens.bg).copy(alpha = 0.85f),
+            thumbColor = Color(tokens.text),
+            barHeightDp = 3f
         )
     }
 }

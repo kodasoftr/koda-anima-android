@@ -25,17 +25,24 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Loop
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VolumeUp
@@ -442,15 +449,53 @@ fun ClipStudioAuthenticTimeline(
     onDeleteCel: () -> Unit,
     onToggleOnion: () -> Unit,
     onToggleLightTable: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    loopPlayback: Boolean = true,
+    onToggleLoop: () -> Unit = {},
+    collapsedFolderIds: Set<String> = emptySet(),
+    onToggleFolderCollapse: (String) -> Unit = {},
+    onCreateFolder: () -> Unit = {},
+    camera2DEnabled: Boolean = false,
+    camera2DKeyFrames: Set<Int> = emptySet(),
+    onToggleCamera2D: () -> Unit = {},
+    onAddCameraKeyframe: () -> Unit = {},
+    onDeleteCameraKeyframe: (Int) -> Unit = {},
+    onChangeFps: (Int) -> Unit = {},
+    onOpenSpecifyCel: () -> Unit = {},
+    layerKeyframesEnabled: Boolean = false,
+    onToggleLayerKeyframes: () -> Unit = {}
 ) {
     val activeFrame = project.frames.getOrNull(currentFrameIndex)
     val layers = activeFrame?.layers ?: emptyList()
     val hScroll = rememberScrollState()
+    val vScroll = rememberScrollState()
     val cellW = 24.dp
-    val rowH = 22.dp
-    val leftW = 98.dp
+    val rowH = 21.dp
+    val leftW = 104.dp
     val totalCols = max(project.frames.size + 6, 20)
+
+    // Build collapsible folder tree matching CspLayerInspectorDock
+    val treeRows = androidx.compose.runtime.remember(layers, collapsedFolderIds) {
+        val out = mutableListOf<Triple<String, Int, String?>>()
+        val seen = HashSet<String>()
+        for (idx in layers.indices.reversed()) {
+            val l = layers[idx]
+            val fName = l.groupName?.trim()?.takeIf { it.isNotEmpty() }
+            val fId = l.groupId?.takeIf { it.isNotEmpty() }
+                ?: fName?.lowercase()?.replace(Regex("[^a-z0-9]+"), "_")?.trim('_')
+            if (fName != null && fId != null) {
+                if (seen.add(fId)) {
+                    out.add(Triple("folder:$fId", idx, fName))
+                }
+                if (fId !in collapsedFolderIds) {
+                    out.add(Triple("layer:$fId", idx, fName))
+                }
+            } else {
+                out.add(Triple("layer:", idx, null))
+            }
+        }
+        out
+    }
 
     Column(
         modifier = modifier
@@ -458,11 +503,11 @@ fun ClipStudioAuthenticTimeline(
             .background(palette.panel)
             .border(0.8.dp, palette.border)
     ) {
-        // CSP EX command strip
+        // Timeline command strip (Prev, Play, Next, Loop, +Folder, +Cel, Dup, Del, Key, Cam2D, Onion, Light Table, FPS)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(28.dp)
+                .height(26.dp)
                 .background(palette.header)
                 .border(0.5.dp, palette.border)
                 .padding(horizontal = 4.dp)
@@ -470,38 +515,102 @@ fun ClipStudioAuthenticTimeline(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            MiniBarBtn(onClick = onPrevFrame) { Icon(Icons.Default.FastRewind, contentDescription = "Anterior", tint = palette.text, modifier = Modifier.size(13.dp)) }
+            MiniBarBtn(onClick = onPrevFrame) { Icon(Icons.Default.FastRewind, contentDescription = "Anterior", tint = palette.text, modifier = Modifier.size(12.dp)) }
             MiniBarBtn(
                 onClick = onTogglePlay,
                 bg = if (isPlaying) palette.accent else palette.panelAlt,
                 border = palette.accent,
                 tag = "csp_tl_play"
-            ) { Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = "Play", tint = if (isPlaying) Color.Black else palette.text, modifier = Modifier.size(14.dp)) }
-            MiniBarBtn(onClick = onNextFrame) { Icon(Icons.Default.FastForward, contentDescription = "Próximo", tint = palette.text, modifier = Modifier.size(13.dp)) }
-            Box(Modifier.width(1.dp).height(16.dp).background(palette.border))
+            ) { Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = "Play", tint = if (isPlaying) Color.Black else palette.text, modifier = Modifier.size(13.dp)) }
+            MiniBarBtn(onClick = onNextFrame) { Icon(Icons.Default.FastForward, contentDescription = "Próximo", tint = palette.text, modifier = Modifier.size(12.dp)) }
+            MiniBarBtn(
+                onClick = onToggleLoop,
+                bg = if (loopPlayback) palette.accent.copy(alpha = 0.24f) else palette.panelAlt,
+                border = if (loopPlayback) palette.accent else palette.border,
+                tag = "csp_tl_loop"
+            ) { Icon(Icons.Default.Loop, contentDescription = "Loop", tint = if (loopPlayback) palette.accent else palette.textDim, modifier = Modifier.size(12.dp)) }
+            Box(Modifier.width(1.dp).height(15.dp).background(palette.border))
+            MiniBarBtn(onClick = onCreateFolder, bg = palette.panelAlt, border = palette.border, tag = "csp_tl_add_folder") {
+                Icon(Icons.Default.CreateNewFolder, contentDescription = "Nova pasta", tint = palette.accent, modifier = Modifier.size(12.dp))
+            }
             MiniBarBtn(onClick = onAddCel, bg = palette.accent.copy(alpha = 0.22f), border = palette.accent) {
-                Text("+ Cel", color = palette.accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                Text("+ Cel", color = palette.accent, fontSize = 8.4.sp, fontWeight = FontWeight.Bold)
+            }
+            MiniBarBtn(
+                onClick = onOpenSpecifyCel,
+                bg = palette.panelAlt,
+                border = palette.accent.copy(alpha = 0.65f),
+                tag = "csp_tl_specify_cel"
+            ) {
+                Text("Cel#", color = palette.accent, fontSize = 7.8.sp, fontWeight = FontWeight.Bold)
             }
             MiniBarBtn(onClick = onDuplicateCel, bg = palette.panelAlt, border = palette.border) {
-                Icon(Icons.Default.ContentCopy, contentDescription = "Duplicar Cel", tint = palette.text, modifier = Modifier.size(12.dp))
+                Icon(Icons.Default.ContentCopy, contentDescription = "Duplicar Cel", tint = palette.text, modifier = Modifier.size(11.dp))
             }
             MiniBarBtn(onClick = onDeleteCel, bg = palette.panelAlt, border = palette.border) {
-                Icon(Icons.Default.Delete, contentDescription = "Remover Cel", tint = Color(0xFFFF6B6B), modifier = Modifier.size(12.dp))
+                Icon(Icons.Default.Delete, contentDescription = "Remover Cel", tint = Color(0xFFFF6B6B), modifier = Modifier.size(11.dp))
+            }
+            MiniBarBtn(
+                onClick = onToggleLayerKeyframes,
+                bg = if (layerKeyframesEnabled) palette.accent.copy(alpha = 0.28f) else palette.panelAlt,
+                border = if (layerKeyframesEnabled) palette.accent else palette.border,
+                tag = "csp_tl_layer_kf_toggle"
+            ) {
+                Text("Kf", color = if (layerKeyframesEnabled) palette.accent else palette.textDim, fontSize = 7.6.sp, fontWeight = FontWeight.Bold)
+            }
+            Box(Modifier.width(1.dp).height(15.dp).background(palette.border))
+            MiniBarBtn(
+                onClick = onToggleCamera2D,
+                bg = if (camera2DEnabled) palette.accent.copy(alpha = 0.28f) else palette.panelAlt,
+                border = if (camera2DEnabled) palette.accent else palette.border,
+                tag = "csp_tl_cam2d"
+            ) { Icon(Icons.Default.Videocam, contentDescription = "Camera 2D", tint = if (camera2DEnabled) palette.accent else palette.textDim, modifier = Modifier.size(12.dp)) }
+            MiniBarBtn(
+                onClick = {
+                    if (currentFrameIndex in camera2DKeyFrames) onDeleteCameraKeyframe(currentFrameIndex)
+                    else onAddCameraKeyframe()
+                },
+                bg = if (currentFrameIndex in camera2DKeyFrames) palette.accent.copy(alpha = 0.34f) else palette.panelAlt,
+                border = if (currentFrameIndex in camera2DKeyFrames) palette.accent else palette.border,
+                tag = "csp_tl_keyframe"
+            ) {
+                Text(
+                    if (currentFrameIndex in camera2DKeyFrames) "◆" else "◇",
+                    color = if (currentFrameIndex in camera2DKeyFrames) palette.accent else palette.text,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
             MiniBarBtn(
                 onClick = onToggleOnion,
                 bg = if (onionSkinEnabled) palette.accent.copy(alpha = 0.28f) else palette.panelAlt,
                 border = if (onionSkinEnabled) palette.accent else palette.border
-            ) { Icon(Icons.Default.Visibility, contentDescription = "Onion Skin", tint = if (onionSkinEnabled) palette.accent else palette.textDim, modifier = Modifier.size(12.dp)) }
+            ) { Icon(Icons.Default.Visibility, contentDescription = "Onion Skin", tint = if (onionSkinEnabled) palette.accent else palette.textDim, modifier = Modifier.size(11.dp)) }
             MiniBarBtn(
                 onClick = onToggleLightTable,
                 bg = if (lightTableEnabled) Color(0xFF47C1BF).copy(alpha = 0.28f) else palette.panelAlt,
                 border = if (lightTableEnabled) Color(0xFF47C1BF) else palette.border
-            ) { Icon(Icons.Default.Lightbulb, contentDescription = "Light Table", tint = if (lightTableEnabled) Color(0xFF47C1BF) else palette.textDim, modifier = Modifier.size(12.dp)) }
-            Text(" ${project.fps}fps", color = palette.textDim, fontSize = 8.5.sp, fontWeight = FontWeight.SemiBold)
+            ) { Icon(Icons.Default.Lightbulb, contentDescription = "Light Table", tint = if (lightTableEnabled) Color(0xFF47C1BF) else palette.textDim, modifier = Modifier.size(11.dp)) }
+            EditableFpsInput(
+                fps = project.fps,
+                onChangeFps = onChangeFps,
+                accentColor = palette.accent,
+                bgColor = palette.panelAlt,
+                borderColor = palette.border,
+                textColor = palette.text,
+                dimTextColor = palette.textDim,
+                testTag = "csp_tl_fps"
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                "${currentFrameIndex + 1} / 1 / ${max(project.frames.size, 120)}",
+                color = palette.textDim,
+                fontSize = 7.4.sp,
+                fontWeight = FontWeight.SemiBold
+            )
         }
 
-        // CSP Cel Timeline Matrix
+        // Cel Timeline Matrix (left tree headers + synchronized scrollable grid)
         Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
             Column(
                 modifier = Modifier
@@ -513,35 +622,102 @@ fun ClipStudioAuthenticTimeline(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(18.dp)
+                        .height(17.dp)
                         .background(palette.header)
                         .border(0.5.dp, palette.border)
                         .padding(horizontal = 4.dp),
                     contentAlignment = Alignment.CenterStart
                 ) {
-                    Text("Anim. Folder", color = palette.textDim, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                    Text("Track / Folder", color = palette.textDim, fontSize = 7.4.sp, fontWeight = FontWeight.Bold)
                 }
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    layers.forEachIndexed { lIdx, layer ->
-                        val sel = lIdx == activeLayerIndex
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(rowH)
-                                .background(if (sel) palette.accent.copy(alpha = 0.22f) else Color.Transparent)
-                                .border(0.4.dp, palette.border.copy(alpha = 0.5f))
-                                .clickable { onSelectLayer(lIdx) }
-                                .padding(horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Icon(
-                                if (layer.isVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                contentDescription = "Vis",
-                                tint = if (layer.isVisible) palette.text else palette.textDim,
-                                modifier = Modifier.size(11.dp).clickable { onToggleLayerVis(lIdx) }
-                            )
-                            Text(layer.name, color = palette.text, fontSize = 8.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Column(modifier = Modifier.verticalScroll(vScroll)) {
+                    // Dedicated Camera 2D track row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(rowH)
+                            .background(if (camera2DEnabled) palette.accent.copy(alpha = 0.16f) else Color.Transparent)
+                            .border(0.4.dp, palette.border.copy(alpha = 0.6f))
+                            .clickable(onClick = onToggleCamera2D)
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Videocam,
+                            contentDescription = "Camera 2D",
+                            tint = if (camera2DEnabled) palette.accent else palette.textDim,
+                            modifier = Modifier.size(10.dp)
+                        )
+                        Text(
+                            "Camera 2D",
+                            color = if (camera2DEnabled) palette.accent else palette.textDim,
+                            fontSize = 7.6.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    treeRows.forEach { (kind, payload, folderName) ->
+                        if (kind.startsWith("folder:")) {
+                            val fId = kind.removePrefix("folder:")
+                            val collapsed = fId in collapsedFolderIds
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(rowH)
+                                    .background(palette.header.copy(alpha = 0.85f))
+                                    .border(0.4.dp, palette.border)
+                                    .clickable { onToggleFolderCollapse(fId) }
+                                    .padding(horizontal = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Icon(
+                                    if (collapsed) Icons.Default.ChevronRight else Icons.Default.KeyboardArrowDown,
+                                    contentDescription = null,
+                                    tint = palette.textDim,
+                                    modifier = Modifier.size(10.dp)
+                                )
+                                Icon(
+                                    if (collapsed) Icons.Default.Folder else Icons.Default.FolderOpen,
+                                    contentDescription = folderName,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(10.dp)
+                                )
+                                Text(
+                                    folderName ?: "Pasta",
+                                    color = palette.text,
+                                    fontSize = 7.6.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        } else {
+                            val lIdx = payload
+                            val layer = layers.getOrNull(lIdx) ?: return@forEach
+                            val sel = lIdx == activeLayerIndex
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(rowH)
+                                    .background(if (sel) palette.accent.copy(alpha = 0.22f) else Color.Transparent)
+                                    .border(0.4.dp, palette.border.copy(alpha = 0.5f))
+                                    .clickable { onSelectLayer(lIdx) }
+                                    .padding(start = if (folderName != null) 12.dp else 4.dp, end = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    if (layer.isVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                    contentDescription = "Vis",
+                                    tint = if (layer.isVisible) palette.text else palette.textDim,
+                                    modifier = Modifier.size(10.dp).clickable { onToggleLayerVis(lIdx) }
+                                )
+                                Text(layer.name, color = palette.text, fontSize = 7.8.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                 }
@@ -553,10 +729,10 @@ fun ClipStudioAuthenticTimeline(
                     .fillMaxHeight()
                     .horizontalScroll(hScroll)
             ) {
-                // Frame numbers ruler with blue CSP playback bar
+                // Frame numbers ruler with crisp playhead bar
                 Row(
                     modifier = Modifier
-                        .height(18.dp)
+                        .height(17.dp)
                         .background(palette.header)
                         .border(0.5.dp, palette.border)
                 ) {
@@ -574,8 +750,8 @@ fun ClipStudioAuthenticTimeline(
                         ) {
                             Text(
                                 "${c + 1}",
-                                color = if (isCur) Color.Black else if (inRange) palette.text else palette.textDim.copy(alpha = 0.5f),
-                                fontSize = 7.5.sp,
+                                color = if (isCur) Color.Black else if (inRange) palette.text else palette.textDim.copy(alpha = 0.45f),
+                                fontSize = 7.2.sp,
                                 fontWeight = if (isCur) FontWeight.Bold else FontWeight.Normal
                             )
                             if (inRange && !isCur) {
@@ -591,38 +767,96 @@ fun ClipStudioAuthenticTimeline(
                     }
                 }
 
-                // Numbered Cel cells
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    layers.forEachIndexed { lIdx, _ ->
-                        Row(modifier = Modifier.height(rowH)) {
-                            for (c in 0 until totalCols) {
-                                val f = project.frames.getOrNull(c)
-                                val hasCel = f != null && (f.layers.getOrNull(lIdx)?.strokes?.isNotEmpty() == true)
-                                val isCur = c == currentFrameIndex
-                                Box(
-                                    modifier = Modifier
-                                        .width(cellW)
-                                        .fillMaxHeight()
-                                        .padding(1.dp)
-                                        .background(
-                                            when {
-                                                isCur && hasCel -> palette.accent.copy(alpha = 0.55f)
-                                                hasCel -> palette.panelAlt
-                                                isCur -> Color(0xFFD93838).copy(alpha = 0.18f)
-                                                else -> Color.Transparent
-                                            },
-                                            RoundedCornerShape(2.dp)
-                                        )
-                                        .border(
-                                            width = if (isCur) 1.dp else if (hasCel) 0.7.dp else 0.3.dp,
-                                            color = if (isCur) Color(0xFFD93838) else if (hasCel) palette.textDim else palette.border.copy(alpha = 0.3f),
-                                            shape = RoundedCornerShape(2.dp)
-                                        )
-                                        .clickable { if (c < project.frames.size) onSelectFrame(c) },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (hasCel) {
-                                        Text("${c + 1}", color = palette.text, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                // Synchronized vertical scroll for Camera 2D + folders + cel cells
+                Column(modifier = Modifier.verticalScroll(vScroll)) {
+                    // Camera 2D keyframe diamonds row
+                    Row(modifier = Modifier.height(rowH)) {
+                        for (c in 0 until totalCols) {
+                            val isCur = c == currentFrameIndex
+                            val hasKf = c in camera2DKeyFrames
+                            Box(
+                                modifier = Modifier
+                                    .width(cellW)
+                                    .fillMaxHeight()
+                                    .background(if (isCur) Color(0xFFD93838).copy(alpha = 0.14f) else palette.accent.copy(alpha = 0.04f))
+                                    .border(0.3.dp, palette.border.copy(alpha = 0.4f))
+                                    .clickable {
+                                        if (c < project.frames.size) {
+                                            onSelectFrame(c)
+                                            if (!hasKf) onAddCameraKeyframe()
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (hasKf) {
+                                    Text(
+                                        "◆",
+                                        color = if (isCur) Color(0xFFFFD166) else palette.accent,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                if (isCur) {
+                                    Box(Modifier.width(1.2.dp).fillMaxHeight().background(Color(0xFFD93838)))
+                                }
+                            }
+                        }
+                    }
+
+                    treeRows.forEach { (kind, payload, _) ->
+                        if (kind.startsWith("folder:")) {
+                            Row(
+                                modifier = Modifier
+                                    .height(rowH)
+                                    .background(palette.header.copy(alpha = 0.35f))
+                            ) {
+                                for (c in 0 until totalCols) {
+                                    val isCur = c == currentFrameIndex
+                                    Box(
+                                        modifier = Modifier
+                                            .width(cellW)
+                                            .fillMaxHeight()
+                                            .border(0.3.dp, palette.border.copy(alpha = 0.3f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (isCur) {
+                                            Box(Modifier.width(1.2.dp).fillMaxHeight().background(Color(0xFFD93838)))
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            val lIdx = payload
+                            Row(modifier = Modifier.height(rowH)) {
+                                for (c in 0 until totalCols) {
+                                    val f = project.frames.getOrNull(c)
+                                    val hasCel = f != null && (f.layers.getOrNull(lIdx)?.strokes?.isNotEmpty() == true)
+                                    val isCur = c == currentFrameIndex
+                                    Box(
+                                        modifier = Modifier
+                                            .width(cellW)
+                                            .fillMaxHeight()
+                                            .padding(1.dp)
+                                            .background(
+                                                when {
+                                                    isCur && hasCel -> palette.accent.copy(alpha = 0.55f)
+                                                    hasCel -> palette.panelAlt
+                                                    isCur -> Color(0xFFD93838).copy(alpha = 0.16f)
+                                                    else -> Color.Transparent
+                                                },
+                                                RoundedCornerShape(2.dp)
+                                            )
+                                            .border(
+                                                width = if (isCur) 1.dp else if (hasCel) 0.6.dp else 0.3.dp,
+                                                color = if (isCur) Color(0xFFD93838) else if (hasCel) palette.textDim else palette.border.copy(alpha = 0.3f),
+                                                shape = RoundedCornerShape(2.dp)
+                                            )
+                                            .clickable { if (c < project.frames.size) onSelectFrame(c) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (hasCel) {
+                                            Text("${c + 1}", color = palette.text, fontSize = 7.6.sp, fontWeight = FontWeight.Bold)
+                                        }
                                     }
                                 }
                             }

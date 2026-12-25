@@ -23,7 +23,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
@@ -86,15 +94,24 @@ import com.example.model.AnimationProject
 import com.example.model.BrushPreset
 import com.example.model.Layer
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.layout.onSizeChanged
 import com.example.engine.KodanimaBitmapPool
 import com.example.model.RustThemeTokens
 import com.example.model.WorkspaceUiTheme
@@ -106,6 +123,179 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
+
+// ----------------------------------------------------------------------------
+// SHARED THIN STUDIO SLIDER (precision flat bar replacing bulky M3 Slider)
+// ----------------------------------------------------------------------------
+
+@Composable
+fun StudioThinSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    accentColor: Color,
+    trackColor: Color,
+    modifier: Modifier = Modifier,
+    thumbColor: Color = Color.White,
+    barHeightDp: Float = 4f
+) {
+    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
+    val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+    var widthPx by remember { mutableIntStateOf(1) }
+    val latestOnChange by rememberUpdatedState(onValueChange)
+    val latestRange by rememberUpdatedState(valueRange)
+
+    fun dispatchX(x: Float) {
+        val w = widthPx.coerceAtLeast(1).toFloat()
+        val f = (x / w).coerceIn(0f, 1f)
+        val r = latestRange
+        latestOnChange(r.start + f * (r.endInclusive - r.start))
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(14.dp)
+            .onSizeChanged { widthPx = it.width.coerceAtLeast(1) }
+            .pointerInput(Unit) {
+                detectTapGestures { offset -> dispatchX(offset.x) }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures { change, _ ->
+                    change.consume()
+                    dispatchX(change.position.x)
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxWidth().height(barHeightDp.dp + 5.dp)) {
+            val cy = size.height / 2f
+            val h = barHeightDp.dp.toPx().coerceAtLeast(2f)
+            val top = cy - h / 2f
+            val corner = CornerRadius(1.dp.toPx(), 1.dp.toPx())
+            // Flat recessed track
+            drawRoundRect(
+                color = trackColor,
+                topLeft = Offset(0f, top),
+                size = Size(size.width, h),
+                cornerRadius = corner
+            )
+            // Crisp hairline border on track
+            drawRoundRect(
+                color = accentColor.copy(alpha = 0.25f),
+                topLeft = Offset(0f, top),
+                size = Size(size.width, h),
+                cornerRadius = corner,
+                style = Stroke(width = 0.6.dp.toPx())
+            )
+            // Active fill bar
+            val fillW = (size.width * fraction).coerceIn(0f, size.width)
+            if (fillW > 0.5f) {
+                drawRoundRect(
+                    color = accentColor,
+                    topLeft = Offset(0f, top),
+                    size = Size(fillW, h),
+                    cornerRadius = corner
+                )
+            }
+            // Razor-thin vertical indicator tick
+            val tickW = 2.dp.toPx()
+            val tickH = h + 3.dp.toPx()
+            val tx = (fillW - tickW / 2f).coerceIn(0f, (size.width - tickW).coerceAtLeast(0f))
+            drawRoundRect(
+                color = thumbColor,
+                topLeft = Offset(tx, cy - tickH / 2f),
+                size = Size(tickW, tickH),
+                cornerRadius = CornerRadius(0.6.dp.toPx(), 0.6.dp.toPx())
+            )
+        }
+    }
+}
+
+/**
+ * Editable numeric FPS field shared across Flax Neo, Clip Mode EX, Tony Mode, and Clip Neo.
+ * Users can type any integer FPS in [1..120] and commit via Done/Enter, blur, or ✓ button.
+ */
+@Composable
+fun EditableFpsInput(
+    fps: Int,
+    onChangeFps: (Int) -> Unit,
+    accentColor: Color,
+    bgColor: Color,
+    borderColor: Color,
+    textColor: Color,
+    dimTextColor: Color = textColor.copy(alpha = 0.65f),
+    modifier: Modifier = Modifier,
+    testTag: String = "editable_fps_input"
+) {
+    var draft by remember(fps) { mutableStateOf(fps.toString()) }
+    var focused by remember { mutableStateOf(false) }
+
+    fun commitDraft() {
+        val parsed = draft.trim().toIntOrNull()
+        if (parsed != null) {
+            val clamped = parsed.coerceIn(1, 120)
+            draft = clamped.toString()
+            if (clamped != fps) onChangeFps(clamped)
+        } else {
+            draft = fps.toString()
+        }
+    }
+
+    Row(
+        modifier = modifier
+            .height(20.dp)
+            .clip(RoundedCornerShape(2.dp))
+            .background(bgColor)
+            .border(if (focused) 1.dp else 0.6.dp, if (focused) accentColor else borderColor, RoundedCornerShape(2.dp))
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        BasicTextField(
+            value = draft,
+            onValueChange = { raw ->
+                val digits = raw.filter { it.isDigit() }.take(3)
+                draft = digits
+                val v = digits.toIntOrNull()
+                if (v != null && v in 1..120 && v != fps && raw.length >= 2) {
+                    // Immediate update once user types a valid 2-3 digit FPS; single digits commit on Done/blur
+                    onChangeFps(v)
+                }
+            },
+            singleLine = true,
+            textStyle = TextStyle(
+                color = accentColor,
+                fontSize = 8.2.sp,
+                fontWeight = FontWeight.Bold
+            ),
+            cursorBrush = SolidColor(accentColor),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Number,
+                imeAction = ImeAction.Done
+            ),
+            keyboardActions = KeyboardActions(onDone = { commitDraft() }),
+            modifier = Modifier
+                .width(26.dp)
+                .onFocusChanged { st ->
+                    if (focused && !st.isFocused) commitDraft()
+                    focused = st.isFocused
+                }
+                .testTag(testTag)
+        )
+        Text("fps", color = dimTextColor, fontSize = 6.8.sp, fontWeight = FontWeight.SemiBold)
+        if (focused) {
+            Icon(
+                Icons.Default.Check,
+                contentDescription = "Confirmar FPS",
+                tint = accentColor,
+                modifier = Modifier
+                    .size(11.dp)
+                    .clickable { commitDraft() }
+            )
+        }
+    }
+}
 
 // ----------------------------------------------------------------------------
 // SHARED RUST-BACKED DESKTOP STUDIO STATE
@@ -874,12 +1064,15 @@ fun CspNavigatorWidget(
             horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text("-", color = palette.text, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { onSetZoom((zoom / 1.2f).coerceIn(0.25f, 10f)) }.padding(horizontal = 3.dp))
-            Slider(
+            StudioThinSlider(
                 value = zoom.coerceIn(0.25f, 8f),
                 onValueChange = onSetZoom,
                 valueRange = 0.25f..8f,
-                modifier = Modifier.weight(1f).height(14.dp),
-                colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
+                accentColor = palette.accent,
+                trackColor = palette.bg.copy(alpha = 0.85f),
+                thumbColor = palette.text,
+                barHeightDp = 3f,
+                modifier = Modifier.weight(1f)
             )
             Text("+", color = palette.text, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { onSetZoom((zoom * 1.2f).coerceIn(0.25f, 10f)) }.padding(horizontal = 3.dp))
         }
@@ -1070,12 +1263,14 @@ private fun PropSliderRow(
             Text(label, color = palette.textDim, fontSize = 7.5.sp)
             Text(valueText, color = palette.accent, fontSize = 7.5.sp, fontWeight = FontWeight.Bold)
         }
-        Slider(
-            value = value,
+        StudioThinSlider(
+            value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onChange,
             valueRange = range,
-            modifier = Modifier.height(14.dp),
-            colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
+            accentColor = palette.accent,
+            trackColor = palette.bg.copy(alpha = 0.85f),
+            thumbColor = palette.text,
+            barHeightDp = 3f
         )
     }
 }
@@ -1101,7 +1296,15 @@ fun CspLayerInspectorDock(
     onChangeBlendMode: (Int, Int) -> Unit,
     onOpenFullLayers: () -> Unit,
     modifier: Modifier = Modifier,
-    tokens: RustThemeTokens? = null
+    tokens: RustThemeTokens? = null,
+    collapsedFolderIds: Set<String> = emptySet(),
+    onToggleFolderCollapse: (String) -> Unit = {},
+    onAssignLayerFolder: (Int, String?) -> Unit = { _, _ -> },
+    onMoveLayerUp: (Int) -> Unit = {},
+    onMoveLayerDown: (Int) -> Unit = {},
+    camera2DEnabled: Boolean = false,
+    camera2DKeyCount: Int = 0,
+    onToggleCamera2D: () -> Unit = {}
 ) {
     val activeFrame = project.frames.getOrNull(currentFrameIndex)
     val layers = activeFrame?.layers ?: emptyList()
@@ -1109,6 +1312,15 @@ fun CspLayerInspectorDock(
     val activeBlendId = studioParams.layerBlendModes[activeLayerIndex] ?: 0
     val activeBlendLabel = DESKTOP_BLEND_MODES.firstOrNull { it.first == activeBlendId }?.second ?: "Normal"
     var blendMenuOpen by remember { mutableStateOf(false) }
+    var folderMenuOpen by remember { mutableStateOf(false) }
+
+    val existingFolders = remember(layers) {
+        layers.mapNotNull { l ->
+            val name = l.groupName?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val id = l.groupId?.takeIf { it.isNotEmpty() } ?: name.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+            id to name
+        }.distinctBy { it.first }
+    }
 
     Column(
         modifier = modifier
@@ -1120,7 +1332,7 @@ fun CspLayerInspectorDock(
     ) {
         SectionCaption("Layer", palette)
 
-        // Blend Mode Dropdown + Opacity Slider (exact CSP EX bar!)
+        // Blend Mode Dropdown + Razor-Thin Opacity Bar
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -1131,13 +1343,13 @@ fun CspLayerInspectorDock(
                     modifier = Modifier
                         .clip(RoundedCornerShape(2.dp))
                         .background(palette.panelAlt)
-                        .border(0.6.dp, palette.border, RoundedCornerShape(2.dp))
+                        .border(0.5.dp, palette.border, RoundedCornerShape(2.dp))
                         .clickable { blendMenuOpen = true }
                         .padding(horizontal = 4.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(activeBlendLabel, color = palette.text, fontSize = 8.sp, maxLines = 1)
-                    Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = palette.textDim, modifier = Modifier.size(12.dp))
+                    Text(activeBlendLabel, color = palette.text, fontSize = 7.4.sp, maxLines = 1)
+                    Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = palette.textDim, modifier = Modifier.size(11.dp))
                 }
                 DropdownMenu(
                     expanded = blendMenuOpen,
@@ -1158,20 +1370,53 @@ fun CspLayerInspectorDock(
                 }
             }
             if (activeLayer != null) {
-                Slider(
+                StudioThinSlider(
                     value = activeLayer.opacity.coerceIn(0.05f, 1f),
                     onValueChange = { onChangeOpacity(activeLayerIndex, it) },
                     valueRange = 0.05f..1f,
-                    modifier = Modifier.weight(1f).height(14.dp),
-                    colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent)
+                    accentColor = palette.accent,
+                    trackColor = palette.bg.copy(alpha = 0.85f),
+                    thumbColor = palette.text,
+                    barHeightDp = 3f,
+                    modifier = Modifier.weight(1f)
                 )
-                Text("${(activeLayer.opacity * 100).toInt()}%", color = palette.accent, fontSize = 7.5.sp, fontWeight = FontWeight.Bold)
+                Text("${(activeLayer.opacity * 100).toInt()}%", color = palette.accent, fontSize = 7.2.sp, fontWeight = FontWeight.Bold)
             }
         }
 
-        // Virtualized layer stack with cached miniature Bitmap thumbnails
+        // Virtualized folder tree + layer stack with cached miniature Bitmap thumbnails
         val warningTint = tokens?.warningColor ?: Color(0xFFFFD166)
         val dangerTint = tokens?.dangerColor ?: Color(0xFFFF6B6B)
+
+        // Build top-to-bottom tree entries preserving real indices
+        val treeEntries = remember(layers, collapsedFolderIds) {
+            val out = mutableListOf<Triple<String, Int, String?>>() // kind ("folder"|"layer"), index/count, folderName
+            val seenFolders = HashSet<String>()
+            // Display top-most layer first
+            for (idx in layers.indices.reversed()) {
+                val layer = layers[idx]
+                val fName = layer.groupName?.trim()?.takeIf { it.isNotEmpty() }
+                val fId = layer.groupId?.takeIf { it.isNotEmpty() }
+                    ?: fName?.lowercase()?.replace(Regex("[^a-z0-9]+"), "_")?.trim('_')
+                if (fName != null && fId != null) {
+                    if (seenFolders.add(fId)) {
+                        val memberCount = layers.count {
+                            val id2 = it.groupId?.takeIf { s -> s.isNotEmpty() }
+                                ?: it.groupName?.lowercase()?.replace(Regex("[^a-z0-9]+"), "_")?.trim('_')
+                            id2 == fId
+                        }
+                        out.add(Triple("folder:$fId", memberCount, fName))
+                    }
+                    if (fId !in collapsedFolderIds) {
+                        out.add(Triple("layer:$fId", idx, fName))
+                    }
+                } else {
+                    out.add(Triple("layer:", idx, null))
+                }
+            }
+            out
+        }
+
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
@@ -1179,59 +1424,239 @@ fun CspLayerInspectorDock(
                 .background(palette.bg.copy(alpha = 0.55f))
                 .border(0.5.dp, palette.border)
                 .padding(2.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+            verticalArrangement = Arrangement.spacedBy(1.5.dp)
         ) {
-            itemsIndexed(layers, key = { idx, layer -> "${layer.id}_$idx" }) { idx, layer ->
-                val sel = idx == activeLayerIndex
-                val bLabel = DESKTOP_BLEND_MODES.firstOrNull { it.first == (studioParams.layerBlendModes[idx] ?: 0) }?.second ?: "Normal"
+            // Optional 2D Camera folder row pinned at top like studio timeline
+            if (camera2DEnabled || camera2DKeyCount > 0) {
+                item(key = "camera_2d_folder_row") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(21.dp)
+                            .background(palette.accent.copy(alpha = if (camera2DEnabled) 0.18f else 0.08f))
+                            .border(0.5.dp, if (camera2DEnabled) palette.accent else palette.border)
+                            .clickable(onClick = onToggleCamera2D)
+                            .padding(horizontal = 3.dp)
+                            .testTag("clip_layer_camera_folder"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Videocam,
+                            contentDescription = "Camera 2D",
+                            tint = if (camera2DEnabled) palette.accent else palette.textDim,
+                            modifier = Modifier.size(11.dp)
+                        )
+                        Text(
+                            "Camera 2D",
+                            color = if (camera2DEnabled) palette.accent else palette.text,
+                            fontSize = 7.4.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            if (camera2DKeyCount > 0) "${camera2DKeyCount}k" else if (camera2DEnabled) "ON" else "OFF",
+                            color = if (camera2DEnabled) palette.accent else palette.textDim,
+                            fontSize = 6.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            treeEntries.forEach { (kind, payload, folderName) ->
+                if (kind.startsWith("folder:")) {
+                    val fId = kind.removePrefix("folder:")
+                    val isCollapsed = fId in collapsedFolderIds
+                    item(key = "folder_$fId") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(22.dp)
+                                .background(palette.header)
+                                .border(0.5.dp, palette.border)
+                                .clickable { onToggleFolderCollapse(fId) }
+                                .padding(horizontal = 3.dp)
+                                .testTag("clip_folder_row_$fId"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                if (isCollapsed) Icons.Default.ChevronRight else Icons.Default.KeyboardArrowDown,
+                                contentDescription = if (isCollapsed) "Expandir pasta" else "Recolher pasta",
+                                tint = palette.textDim,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Icon(
+                                if (isCollapsed) Icons.Default.Folder else Icons.Default.FolderOpen,
+                                contentDescription = folderName,
+                                tint = palette.accent,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                folderName ?: "Pasta",
+                                color = palette.text,
+                                fontSize = 7.6.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                "$payload",
+                                color = palette.textDim,
+                                fontSize = 6.6.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                } else {
+                    val idx = payload
+                    val layer = layers.getOrNull(idx) ?: return@forEach
+                    val inFolder = folderName != null
+                    val sel = idx == activeLayerIndex
+                    val bLabel = DESKTOP_BLEND_MODES.firstOrNull { it.first == (studioParams.layerBlendModes[idx] ?: 0) }?.second ?: "Normal"
+                    item(key = "layer_${layer.id}_$idx") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(26.dp)
+                                .padding(start = if (inFolder) 10.dp else 0.dp)
+                                .background(if (sel) palette.accent.copy(alpha = 0.28f) else palette.panelAlt.copy(alpha = 0.55f))
+                                .border(if (sel) 0.8.dp else 0.3.dp, if (sel) palette.accent else palette.border)
+                                .clickable { onSelectLayer(idx) }
+                                .padding(horizontal = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                if (layer.isVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                contentDescription = "Visibilidade",
+                                tint = if (layer.isVisible) palette.text else palette.textDim,
+                                modifier = Modifier.size(11.dp).clickable { onToggleVisibility(idx) }
+                            )
+                            LayerMiniPreviewBox(
+                                layer = layer,
+                                projectWidth = project.resolution.width,
+                                projectHeight = project.resolution.height,
+                                backdropColor = palette.panelAlt,
+                                modifier = Modifier.width(22.dp).height(17.dp).border(0.5.dp, palette.border)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    layer.name,
+                                    color = palette.text,
+                                    fontSize = 7.4.sp,
+                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text("${(layer.opacity * 100).toInt()}% $bLabel", color = palette.textDim, fontSize = 6.2.sp, maxLines = 1)
+                            }
+                            Icon(
+                                if (layer.isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                                contentDescription = "Bloquear",
+                                tint = if (layer.isLocked) warningTint else palette.textDim,
+                                modifier = Modifier.size(10.dp).clickable { onToggleLock(idx) }
+                            )
+                        }
+                    }
+                }
+            }
+            // Pinned base Paper row (matches Clip Studio Paint EX Layer panel)
+            item(key = "csp_pinned_paper_row") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(30.dp)
-                        .background(if (sel) palette.accent.copy(alpha = 0.28f) else palette.panelAlt.copy(alpha = 0.55f))
-                        .border(if (sel) 0.8.dp else 0.3.dp, if (sel) palette.accent else palette.border)
-                        .clickable { onSelectLayer(idx) }
+                        .height(22.dp)
+                        .background(palette.panelAlt.copy(alpha = 0.72f))
+                        .border(0.4.dp, palette.border)
                         .padding(horizontal = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Icon(
-                        if (layer.isVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                        contentDescription = "Visibilidade",
-                        tint = if (layer.isVisible) palette.text else palette.textDim,
-                        modifier = Modifier.size(12.dp).clickable { onToggleVisibility(idx) }
+                        Icons.Default.Visibility,
+                        contentDescription = "Paper",
+                        tint = palette.text,
+                        modifier = Modifier.size(11.dp)
                     )
-                    // Cached miniature single-layer bitmap preview
-                    LayerMiniPreviewBox(
-                        layer = layer,
-                        projectWidth = project.resolution.width,
-                        projectHeight = project.resolution.height,
-                        backdropColor = palette.panelAlt,
-                        modifier = Modifier.width(26.dp).height(20.dp).border(0.5.dp, palette.border)
+                    Box(
+                        modifier = Modifier
+                            .width(22.dp)
+                            .height(16.dp)
+                            .background(Color.White)
+                            .border(0.5.dp, palette.border)
                     )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(layer.name, color = palette.text, fontSize = 8.2.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${(layer.opacity * 100).toInt()}% $bLabel", color = palette.textDim, fontSize = 6.8.sp, maxLines = 1)
-                    }
-                    Icon(
-                        if (layer.isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
-                        contentDescription = "Bloquear",
-                        tint = if (layer.isLocked) warningTint else palette.textDim,
-                        modifier = Modifier.size(10.dp).clickable { onToggleLock(idx) }
+                    Text(
+                        "Paper",
+                        color = palette.text,
+                        fontSize = 7.4.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
         }
 
-        // CSP EX compact footer icons
+        // Compact footer: New, Folder, Move Up/Down, Dup, Options, Delete
         Row(
-            modifier = Modifier.fillMaxWidth().height(21.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+            modifier = Modifier.fillMaxWidth().height(20.dp),
+            horizontalArrangement = Arrangement.spacedBy(1.5.dp)
         ) {
             TinyLayerBtn(Icons.Default.Add, "Nova", palette.accent, palette, Modifier.weight(1f), onAddLayer)
-            TinyLayerBtn(Icons.Default.ContentCopy, "Duplicar", palette.text, palette, Modifier.weight(1f)) { onDuplicateLayer(activeLayerIndex) }
-            TinyLayerBtn(Icons.Default.Layers, "Opções", palette.text, palette, Modifier.weight(1f), onOpenFullLayers)
-            TinyLayerBtn(Icons.Default.Delete, "Excluir", dangerTint, palette, Modifier.weight(1f), onDeleteLayer)
+            Box(modifier = Modifier.weight(1f)) {
+                TinyLayerBtn(Icons.Default.CreateNewFolder, "Pasta", palette.accent, palette, Modifier.fillMaxSize()) {
+                    folderMenuOpen = true
+                }
+                DropdownMenu(
+                    expanded = folderMenuOpen,
+                    onDismissRequest = { folderMenuOpen = false },
+                    modifier = Modifier.background(palette.panel).border(0.7.dp, palette.border)
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("+ Nova Pasta (Pasta ${existingFolders.size + 1})", color = palette.accent, fontSize = 9.5.sp, fontWeight = FontWeight.Bold) },
+                        onClick = {
+                            folderMenuOpen = false
+                            onAssignLayerFolder(activeLayerIndex, "Pasta ${existingFolders.size + 1}")
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("+ Pasta de Animação", color = palette.text, fontSize = 9.5.sp) },
+                        onClick = {
+                            folderMenuOpen = false
+                            onAssignLayerFolder(activeLayerIndex, "Anim. Folder")
+                        }
+                    )
+                    existingFolders.forEach { (_, name) ->
+                        DropdownMenuItem(
+                            text = { Text("Mover para '$name'", color = palette.text, fontSize = 9.2.sp) },
+                            onClick = {
+                                folderMenuOpen = false
+                                onAssignLayerFolder(activeLayerIndex, name)
+                            }
+                        )
+                    }
+                    if (activeLayer?.groupName != null) {
+                        DropdownMenuItem(
+                            text = { Text("Tirar da pasta", color = dangerTint, fontSize = 9.2.sp) },
+                            onClick = {
+                                folderMenuOpen = false
+                                onAssignLayerFolder(activeLayerIndex, null)
+                            }
+                        )
+                    }
+                }
+            }
+            TinyLayerBtn(Icons.Default.KeyboardArrowUp, "Subir", palette.text, palette, Modifier.weight(0.85f)) { onMoveLayerUp(activeLayerIndex) }
+            TinyLayerBtn(Icons.Default.KeyboardArrowDown, "Descer", palette.text, palette, Modifier.weight(0.85f)) { onMoveLayerDown(activeLayerIndex) }
+            TinyLayerBtn(Icons.Default.ContentCopy, "Duplicar", palette.text, palette, Modifier.weight(0.95f)) { onDuplicateLayer(activeLayerIndex) }
+            TinyLayerBtn(Icons.Default.Layers, "Opções", palette.text, palette, Modifier.weight(0.95f), onOpenFullLayers)
+            TinyLayerBtn(Icons.Default.Delete, "Excluir", dangerTint, palette, Modifier.weight(0.95f), onDeleteLayer)
         }
     }
 }

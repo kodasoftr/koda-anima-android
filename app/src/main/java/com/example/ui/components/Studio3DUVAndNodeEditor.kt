@@ -2,11 +2,22 @@ package com.example.ui.components
 
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -80,6 +91,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -123,8 +140,6 @@ import androidx.compose.material.icons.filled.Grain
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.TextStyle
 import com.example.model.CustomShaderNodePreset
 import com.example.model.StageShadingMode
 
@@ -184,22 +199,22 @@ fun Studio3DThreeWheelsSheet(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .widthIn(max = 560.dp)
+            .widthIn(max = 520.dp)
             .navigationBarsPadding()
             .testTag("studio3d_three_wheels_sheet"),
-        color = bgColor.copy(alpha = 0.97f),
-        shape = RoundedCornerShape(22.dp),
-        tonalElevation = 8.dp,
-        border = androidx.compose.foundation.BorderStroke(1.dp, textColor.copy(alpha = 0.16f)),
-        shadowElevation = 18.dp
+        color = bgColor.copy(alpha = 0.96f),
+        shape = RoundedCornerShape(16.dp),
+        tonalElevation = 4.dp,
+        border = androidx.compose.foundation.BorderStroke(0.8.dp, textColor.copy(alpha = 0.14f)),
+        shadowElevation = 10.dp
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
-            // Header
+            // Compact minimalist header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -207,61 +222,63 @@ fun Studio3DThreeWheelsSheet(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = OrangeAccent, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = OrangeAccent, modifier = Modifier.size(16.dp))
                     Text(
-                        text = "Estúdio 3D • 3 Rodas",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.ExtraBold,
+                        text = "Estúdio 3D",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
                         color = textColor
                     )
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    StudioPill(
-                        label = "Importar 3D",
-                        selected = false,
-                        accent = CyanAccent,
-                        textColor = textColor,
-                        icon = Icons.Default.FolderOpen,
-                        testTag = "wheels_import_3d_btn"
-                    ) { onRequestImport3D() }
+                    IconButton(
+                        onClick = onRequestImport3D,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(40.dp)
+                            .testTag("wheels_import_3d_btn")
+                    ) {
+                        Icon(Icons.Default.FolderOpen, contentDescription = "Importar 3D", tint = CyanAccent, modifier = Modifier.size(18.dp))
+                    }
 
-                    StudioPill(
-                        label = "Nodes",
-                        selected = false,
-                        accent = NeonGreen,
-                        textColor = textColor,
-                        icon = Icons.Default.Hub,
-                        testTag = "wheels_open_nodes_btn"
-                    ) { onOpenSplitNodes() }
+                    IconButton(
+                        onClick = onOpenSplitNodes,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(40.dp)
+                            .testTag("wheels_open_nodes_btn")
+                    ) {
+                        Icon(Icons.Default.Hub, contentDescription = "Nodes", tint = NeonGreen, modifier = Modifier.size(18.dp))
+                    }
 
                     IconButton(
                         onClick = onClose,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
+                            .size(40.dp)
                             .testTag("wheels_close_btn")
                     ) {
-                        Icon(Icons.Default.Close, contentDescription = "Fechar 3 Rodas", tint = textColor, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.Close, contentDescription = "Fechar 3 Rodas", tint = textColor.copy(alpha = 0.78f), modifier = Modifier.size(17.dp))
                     }
                 }
             }
 
-            // Grouped Shading Modes + Floor Grid Strip
+            // Compact Shading Modes + Floor Grid Strip
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(textColor.copy(alpha = 0.05f))
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Visão:", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = textColor.copy(alpha = 0.72f))
                 StageShadingMode.entries.forEach { mode ->
                     StudioPill(
                         label = mode.labelPt,
@@ -272,7 +289,7 @@ fun Studio3DThreeWheelsSheet(
                     ) { onSelectShadingMode(mode) }
                 }
                 StudioPill(
-                    label = if (showFloorGrid) "Grade: ON" else "Grade: OFF",
+                    label = if (showFloorGrid) "Grade" else "Sem grade",
                     selected = showFloorGrid,
                     accent = if (showFloorGrid) NeonGreen else NeonPink,
                     textColor = textColor,
@@ -293,15 +310,16 @@ fun Studio3DThreeWheelsSheet(
                         fontSize = 11.sp,
                         color = textColor.copy(alpha = 0.8f)
                     )
+                    val onCyanInk = if (CyanAccent.luminance() > 0.5f) Color(0xFF0A0D12) else Color.White
                     Button(
                         onClick = onRequestImport3D,
-                        modifier = Modifier.fillMaxWidth().height(40.dp).testTag("wheels_empty_import_btn"),
+                        modifier = Modifier.fillMaxWidth().height(38.dp).testTag("wheels_empty_import_btn"),
                         colors = ButtonDefaults.buttonColors(containerColor = CyanAccent),
                         shape = RoundedCornerShape(10.dp)
                     ) {
-                        Icon(Icons.Default.FolderOpen, contentDescription = null, tint = Color.Black, modifier = Modifier.size(17.dp))
+                        Icon(Icons.Default.FolderOpen, contentDescription = null, tint = onCyanInk, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Importar Arquivo 3D / ZIP / RAR", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = Color.Black)
+                        Text("Importar Arquivo 3D / ZIP / RAR", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = onCyanInk)
                     }
                 }
                 return@Column
@@ -366,11 +384,17 @@ fun Studio3DThreeWheelsSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 285.dp)
+                    .heightIn(max = 260.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                when (activeTab) {
+                AnimatedContent(
+                    targetState = activeTab,
+                    transitionSpec = { fadeIn(tween(170)) togetherWith fadeOut(tween(120)) },
+                    label = "three_wheels_tab_content"
+                ) { currentTab ->
+                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        when (currentTab) {
                     // =====================================================
                     // TAB 0: TEXTURA & UV
                     // =====================================================
@@ -515,44 +539,46 @@ fun Studio3DThreeWheelsSheet(
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            val onOrangeInk = if (OrangeAccent.luminance() > 0.5f) Color(0xFF0A0D12) else Color.White
+                            val onCyanInk = if (CyanAccent.luminance() > 0.5f) Color(0xFF0A0D12) else Color.White
                             Button(
                                 onClick = { onPickTextureImage(selectedObj.id, activeIdx) },
                                 modifier = Modifier
                                     .weight(1f)
-                                    .heightIn(min = 42.dp)
+                                    .height(36.dp)
                                     .testTag("uv_pick_texture_btn"),
                                 colors = ButtonDefaults.buttonColors(containerColor = OrangeAccent),
-                                shape = RoundedCornerShape(10.dp)
+                                shape = RoundedCornerShape(9.dp)
                             ) {
-                                Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.Black)
+                                Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(15.dp), tint = onOrangeInk)
                                 Spacer(Modifier.width(5.dp))
-                                Text("Carregar Textura", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.Black, maxLines = 1)
+                                Text("Textura", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = onOrangeInk, maxLines = 1)
                             }
                             Button(
                                 onClick = onToggleUvUnfold,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .heightIn(min = 42.dp)
+                                    .height(36.dp)
                                     .testTag("uv_unfold_window_btn"),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (isUvUnfoldOpen) CyanAccent else Color(0xFF283044)
+                                    containerColor = if (isUvUnfoldOpen) CyanAccent else textColor.copy(alpha = 0.12f)
                                 ),
-                                shape = RoundedCornerShape(10.dp)
+                                shape = RoundedCornerShape(9.dp)
                             ) {
                                 Icon(
                                     Icons.Default.GridOn,
                                     contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = if (isUvUnfoldOpen) Color.Black else textColor
+                                    modifier = Modifier.size(15.dp),
+                                    tint = if (isUvUnfoldOpen) onCyanInk else textColor
                                 )
                                 Spacer(Modifier.width(5.dp))
                                 Text(
                                     "Janela UV",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (isUvUnfoldOpen) Color.Black else textColor,
+                                    color = if (isUvUnfoldOpen) onCyanInk else textColor,
                                     maxLines = 1
                                 )
                             }
@@ -764,22 +790,24 @@ fun Studio3DThreeWheelsSheet(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            val onGreenInk = if (NeonGreen.luminance() > 0.5f) Color(0xFF0A0D12) else Color.White
+                            val onCyanInk = if (CyanAccent.luminance() > 0.5f) Color(0xFF0A0D12) else Color.White
                             Button(
                                 onClick = { onMergePaintLayers(selectedObj.id) },
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(38.dp)
+                                    .height(36.dp)
                                     .testTag("paint3d_merge_uv_btn"),
                                 colors = ButtonDefaults.buttonColors(containerColor = NeonGreen),
-                                shape = RoundedCornerShape(10.dp)
+                                shape = RoundedCornerShape(9.dp)
                             ) {
-                                Icon(Icons.Default.MergeType, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(5.dp))
+                                Icon(Icons.Default.MergeType, contentDescription = null, tint = onGreenInk, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
                                 Text(
                                     "Mesclar 1 UV (${selectedObj.paintLayers.size})",
                                     fontSize = 10.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = Color.Black,
+                                    fontWeight = FontWeight.Bold,
+                                    color = onGreenInk,
                                     maxLines = 1
                                 )
                             }
@@ -788,18 +816,18 @@ fun Studio3DThreeWheelsSheet(
                                 onClick = { onExportObjectZip(selectedObj) },
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(38.dp)
+                                    .height(36.dp)
                                     .testTag("wheels_export_obj_btn"),
                                 colors = ButtonDefaults.buttonColors(containerColor = CyanAccent),
-                                shape = RoundedCornerShape(10.dp)
+                                shape = RoundedCornerShape(9.dp)
                             ) {
-                                Icon(Icons.Default.Download, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(5.dp))
+                                Icon(Icons.Default.Download, contentDescription = null, tint = onCyanInk, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
                                 Text(
-                                    "Exportar Objeto",
+                                    "Exportar",
                                     fontSize = 10.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = Color.Black,
+                                    fontWeight = FontWeight.Bold,
+                                    color = onCyanInk,
                                     maxLines = 1
                                 )
                             }
@@ -822,6 +850,8 @@ fun Studio3DThreeWheelsSheet(
                                 modifier = Modifier.testTag("studio3d_paint_toggle"),
                                 colors = SwitchDefaults.colors(checkedThumbColor = NeonPink)
                             )
+                        }
+                        }
                         }
                     }
                 }
@@ -1779,26 +1809,52 @@ private fun StudioPill(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.94f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.7f),
+        label = "studio_pill_scale"
+    )
+    val bg by animateColorAsState(
+        targetValue = if (selected) accent.copy(alpha = 0.22f) else textColor.copy(alpha = 0.06f),
+        animationSpec = tween(150),
+        label = "studio_pill_bg"
+    )
+    val border by animateColorAsState(
+        targetValue = if (selected) accent.copy(alpha = 0.85f) else textColor.copy(alpha = 0.14f),
+        animationSpec = tween(150),
+        label = "studio_pill_border"
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) accent else textColor.copy(alpha = 0.88f),
+        animationSpec = tween(150),
+        label = "studio_pill_fg"
+    )
     Row(
         modifier = modifier
-            .heightIn(min = 36.dp)
-            .clip(RoundedCornerShape(9.dp))
-            .background(if (selected) accent.copy(alpha = 0.24f) else textColor.copy(alpha = 0.08f))
-            .border(1.dp, if (selected) accent else textColor.copy(alpha = 0.18f), RoundedCornerShape(9.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 9.dp, vertical = 6.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .heightIn(min = 32.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .border(0.85.dp, border, RoundedCornerShape(8.dp))
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 5.dp)
             .let { if (testTag != null) it.testTag(testTag) else it },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = label, tint = if (selected) accent else textColor, modifier = Modifier.size(14.dp))
+            Icon(icon, contentDescription = label, tint = fg, modifier = Modifier.size(13.dp))
         }
         Text(
             text = label,
             fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            color = if (selected) accent else textColor,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = fg,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

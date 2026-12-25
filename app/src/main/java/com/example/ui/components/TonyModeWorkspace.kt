@@ -1,11 +1,17 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -38,8 +44,6 @@ import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -130,11 +134,13 @@ fun TonyModeWorkspace(
     onHeaderDragMove: ((panelId: String, rootXDp: Float, rootYDp: Float) -> Unit)? = null,
     onHeaderDragEnd: ((panelId: String, rootXDp: Float, rootYDp: Float) -> Unit)? = null,
     onHeaderDragCancel: (() -> Unit)? = null,
+    onCreateColourArtFromLineArt: () -> Unit = {},
+    onRequestImportBrush: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = tokens.toWorkspacePalette()
-    val leftDockW = dockLayout.leftDockDp.coerceIn(112f, 280f)
-    val rightDockW = dockLayout.rightDockDp.coerceIn(112f, 340f)
+    val rawLeftDockW = dockLayout.leftDockDp.coerceIn(112f, 280f)
+    val rawRightDockW = dockLayout.rightDockDp.coerceIn(112f, 340f)
     val bottomDockH = dockLayout.bottomDockDp.coerceIn(88f, 260f)
     val rightNodePanel = dockLayout.panel("tony_node_view")
     val timelinePanel = dockLayout.panel("tony_timeline")
@@ -215,16 +221,16 @@ fun TonyModeWorkspace(
                     onUpdateTony(tonyState.copy(playStopFrame = nextStop))
                 }
             ) { TonyToolbarReadout("Stop", "${effectiveStop + 1}", tokens) }
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(Color(tokens.panel))
-                    .border(0.5.dp, Color(tokens.border), RoundedCornerShape(2.dp))
-                    .clickable { onChangeFps(if (project.fps >= 24) 12 else 24) }
-                    .padding(horizontal = 5.dp, vertical = 2.dp)
-            ) {
-                Text("FPS ${project.fps}", color = Color(tokens.accent), fontSize = 7.8.sp, fontWeight = FontWeight.Bold)
-            }
+            EditableFpsInput(
+                fps = project.fps,
+                onChangeFps = onChangeFps,
+                accentColor = Color(tokens.accent),
+                bgColor = Color(tokens.panel),
+                borderColor = Color(tokens.border),
+                textColor = Color(tokens.text),
+                dimTextColor = Color(tokens.textDim),
+                testTag = "tony_fps_input"
+            )
             Box(
                 Modifier
                     .clip(RoundedCornerShape(2.dp))
@@ -275,6 +281,22 @@ fun TonyModeWorkspace(
             Box(
                 Modifier
                     .clip(RoundedCornerShape(2.dp))
+                    .background(if (tonyState.shiftAndTraceEnabled) Color(tokens.accent).copy(0.26f) else Color(tokens.panel))
+                    .border(0.5.dp, if (tonyState.shiftAndTraceEnabled) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(2.dp))
+                    .clickable { onUpdateTony(tonyState.copy(shiftAndTraceEnabled = !tonyState.shiftAndTraceEnabled)) }
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                    .testTag("tony_shift_trace_btn")
+            ) {
+                Text(
+                    "Shift & Trace",
+                    color = if (tonyState.shiftAndTraceEnabled) Color(tokens.accent) else Color(tokens.textDim),
+                    fontSize = 7.4.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(2.dp))
                     .background(if (showXsheet) Color(tokens.accent) else Color(tokens.panel))
                     .border(0.5.dp, if (showXsheet) Color(tokens.accent) else Color(tokens.border), RoundedCornerShape(2.dp))
                     .clickable(onClick = onToggleXsheet)
@@ -285,8 +307,91 @@ fun TonyModeWorkspace(
             }
         }
 
-        // Main row: Tool rail | Camera/Drawing Stage + Art Layers | Split Node/Colour/Props/Pegs
-        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        // Shift & Trace registration strip (temp onion-skin offset/rotation/alpha without altering real coords)
+        if (tonyState.shiftAndTraceEnabled) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(tokens.header))
+                    .border(0.5.dp, Color(tokens.accent).copy(0.5f))
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Shift & Trace", color = Color(tokens.accent), fontSize = 7.4.sp, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text("X:${tonyState.shiftOffsetX.toInt()}", color = Color(tokens.text), fontSize = 7.2.sp)
+                    StudioThinSlider(
+                        value = tonyState.shiftOffsetX.coerceIn(-120f, 120f),
+                        onValueChange = { onUpdateTony(tonyState.copy(shiftOffsetX = it)) },
+                        valueRange = -120f..120f,
+                        accentColor = Color(tokens.accent),
+                        trackColor = Color(tokens.bg),
+                        thumbColor = Color(tokens.text),
+                        modifier = Modifier.width(64.dp),
+                        barHeightDp = 3f
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text("Y:${tonyState.shiftOffsetY.toInt()}", color = Color(tokens.text), fontSize = 7.2.sp)
+                    StudioThinSlider(
+                        value = tonyState.shiftOffsetY.coerceIn(-120f, 120f),
+                        onValueChange = { onUpdateTony(tonyState.copy(shiftOffsetY = it)) },
+                        valueRange = -120f..120f,
+                        accentColor = Color(tokens.accent),
+                        trackColor = Color(tokens.bg),
+                        thumbColor = Color(tokens.text),
+                        modifier = Modifier.width(64.dp),
+                        barHeightDp = 3f
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text("Rot:${tonyState.shiftRotationDeg.toInt()}°", color = Color(tokens.text), fontSize = 7.2.sp)
+                    StudioThinSlider(
+                        value = tonyState.shiftRotationDeg.coerceIn(-45f, 45f),
+                        onValueChange = { onUpdateTony(tonyState.copy(shiftRotationDeg = it)) },
+                        valueRange = -45f..45f,
+                        accentColor = Color(tokens.accent),
+                        trackColor = Color(tokens.bg),
+                        thumbColor = Color(tokens.text),
+                        modifier = Modifier.width(56.dp),
+                        barHeightDp = 3f
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text("α:${(tonyState.shiftPrevAlpha * 100).toInt()}%", color = Color(tokens.text), fontSize = 7.2.sp)
+                    StudioThinSlider(
+                        value = tonyState.shiftPrevAlpha.coerceIn(0.1f, 0.9f),
+                        onValueChange = { onUpdateTony(tonyState.copy(shiftPrevAlpha = it)) },
+                        valueRange = 0.1f..0.9f,
+                        accentColor = Color(tokens.accent),
+                        trackColor = Color(tokens.bg),
+                        thumbColor = Color(tokens.text),
+                        modifier = Modifier.width(52.dp),
+                        barHeightDp = 3f
+                    )
+                }
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color(tokens.panelAlt))
+                        .border(0.4.dp, Color(tokens.border), RoundedCornerShape(2.dp))
+                        .clickable {
+                            onUpdateTony(tonyState.copy(shiftOffsetX = 0f, shiftOffsetY = 0f, shiftRotationDeg = 0f, shiftPrevAlpha = 0.35f))
+                        }
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                ) { Text("Reset", color = Color(tokens.textDim), fontSize = 7.sp, fontWeight = FontWeight.Bold) }
+            }
+        }
+
+        // Main row: responsive BoxWithConstraints prevents squeezed canvas on narrow portrait phones
+        BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            val totalW = maxWidth.value.coerceAtLeast(300f)
+            val isNarrow = totalW < 560f
+            val leftDockW = if (isNarrow) rawLeftDockW.coerceAtMost((totalW * 0.25f).coerceAtLeast(88f)) else rawLeftDockW
+            val rightDockW = if (isNarrow) rawRightDockW.coerceAtMost((totalW * 0.30f).coerceAtLeast(108f)) else rawRightDockW
+        Row(modifier = Modifier.fillMaxSize()) {
             // 1. Far-left vertical tool rail (elevated above splitters & canvas stage)
             Column(
                 modifier = Modifier
@@ -519,7 +624,7 @@ fun TonyModeWorkspace(
                                 activeLayerId = tonyState.activeArtLayer.ordinal,
                                 targetLayerId = al.ordinal,
                                 drawingViewIsolated = drawingIsolated
-                            )
+                            ).let { if (it.isFinite()) it.coerceIn(0.20f, 1f) else 1f }
                             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                 Box(
                                     modifier = Modifier
@@ -569,6 +674,7 @@ fun TonyModeWorkspace(
                                 .background(Color(tokens.panelAlt))
                                 .border(0.5.dp, Color(tokens.accent).copy(0.65f), RoundedCornerShape(3.dp))
                                 .clickable {
+                                    onCreateColourArtFromLineArt()
                                     onUpdateTony(
                                         tonyState.copy(
                                             activeArtLayer = TonyArtLayer.COLOUR_ART,
@@ -691,7 +797,12 @@ fun TonyModeWorkspace(
                     }
 
                     Box(modifier = Modifier.weight(0.48f).fillMaxWidth().clipToBounds()) {
-                        when (tonyState.rightBottomTab) {
+                        AnimatedContent(
+                            targetState = tonyState.rightBottomTab,
+                            transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(100)) },
+                            label = "tony_inspector_tab"
+                        ) { rbTab ->
+                        when (rbTab) {
                             0 -> TonyLinkedColourPanel(
                                 tonyState = tonyState,
                                 tokens = tokens,
@@ -718,20 +829,24 @@ fun TonyModeWorkspace(
                             ) {
                                 Text("Tool Properties ($activeToolId)", color = Color(tokens.accent), fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
                                 Text("Tamanho: ${brushSize.toInt()} px", color = Color(tokens.text), fontSize = 8.sp)
-                                Slider(
+                                StudioThinSlider(
                                     value = brushSize.coerceIn(1f, 120f),
                                     onValueChange = onChangeBrushSize,
                                     valueRange = 1f..120f,
-                                    modifier = Modifier.height(16.dp),
-                                    colors = SliderDefaults.colors(thumbColor = Color(tokens.accent), activeTrackColor = Color(tokens.accent))
+                                    accentColor = Color(tokens.accent),
+                                    trackColor = Color(tokens.bg),
+                                    thumbColor = Color(tokens.text),
+                                    barHeightDp = 3f
                                 )
                                 Text("Opacidade: ${(brushOpacity * 100).toInt()}%", color = Color(tokens.text), fontSize = 8.sp)
-                                Slider(
+                                StudioThinSlider(
                                     value = brushOpacity.coerceIn(0.05f, 1f),
                                     onValueChange = onChangeBrushOpacity,
                                     valueRange = 0.05f..1f,
-                                    modifier = Modifier.height(16.dp),
-                                    colors = SliderDefaults.colors(thumbColor = Color(tokens.accent), activeTrackColor = Color(tokens.accent))
+                                    accentColor = Color(tokens.accent),
+                                    trackColor = Color(tokens.bg),
+                                    thumbColor = Color(tokens.text),
+                                    barHeightDp = 3f
                                 )
                                 Text("Paint Mode", color = Color(tokens.textDim), fontSize = 7.4.sp, fontWeight = FontWeight.Bold)
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -773,11 +888,12 @@ fun TonyModeWorkspace(
                                                     .background(Color(tokens.panelAlt))
                                                     .border(0.5.dp, Color(tokens.accent).copy(0.7f), RoundedCornerShape(3.dp))
                                                     .clickable {
+                                                        val idxOffset = (harmonyState.nodes.size % 5) * 0.06f
                                                         val node = com.example.model.HarmonyNode(
                                                             label = label,
                                                             type = nodeType,
-                                                            x = 0.5f,
-                                                            y = 0.5f
+                                                            x = (0.34f + idxOffset).coerceIn(0.15f, 0.85f),
+                                                            y = (0.36f + ((harmonyState.nodes.size / 5) % 4) * 0.12f).coerceIn(0.15f, 0.85f)
                                                         )
                                                         onUpdateHarmony(harmonyState.copy(nodes = harmonyState.nodes + node))
                                                     }
@@ -792,9 +908,11 @@ fun TonyModeWorkspace(
                             2 -> HarmonyPegsAndDeformersPanel(harmonyState, Color(tokens.panel), Color(tokens.accent), Color(tokens.text), onUpdateHarmony)
                             else -> HarmonySubstitutionsAndMasterPanel(harmonyState, Color(tokens.panel), Color(tokens.accent), Color(tokens.text), onUpdateHarmony)
                         }
+                        }
                     }
                 }
             }
+        }
         }
 
         // 4. Bottom full-width Timeline / Xsheet (and Node View if snapped bottom)

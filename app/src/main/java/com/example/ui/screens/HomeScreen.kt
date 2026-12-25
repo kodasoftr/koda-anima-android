@@ -919,8 +919,7 @@ fun HomeScreen(
         )
     }
 
-    if (khqToDelete != null) {
-        val target = khqToDelete!!
+    khqToDelete?.let { target ->
         Dialog(onDismissRequest = { khqToDelete = null }) {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),

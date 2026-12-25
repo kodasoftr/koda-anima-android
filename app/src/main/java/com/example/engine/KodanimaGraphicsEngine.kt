@@ -557,7 +557,7 @@ object KodanimaGraphicsEngine {
      */
     fun computeSmoothedPolyline(points: List<StrokePoint>): List<StrokePoint> {
         if (points.size <= 1) return points
-        val scratch = scratchThreadLocal.get()!!
+        val scratch = getScratch()
         val count = smoothPointsQuadratic(points, scratch)
         val buf = scratch.smoothXYZ
         val result = ArrayList<StrokePoint>(count)
@@ -570,6 +570,10 @@ object KodanimaGraphicsEngine {
 
     private val scratchThreadLocal = object : ThreadLocal<StrokeScratch>() {
         override fun initialValue(): StrokeScratch = StrokeScratch()
+    }
+
+    private fun getScratch(): StrokeScratch {
+        return scratchThreadLocal.get() ?: StrokeScratch().also { scratchThreadLocal.set(it) }
     }
 
     /**
@@ -629,7 +633,7 @@ object KodanimaGraphicsEngine {
         bgSettings: CanvasBackgroundSettings
     ) {
         if (width <= 0f || height <= 0f) return
-        val scratch = scratchThreadLocal.get()!!
+        val scratch = getScratch()
         if (bgSettings.skyMode == SkyBackdropMode.SOLIDO) {
             val lightCol = if (bgSettings.skyLightColor != 0xFF3E4E75L) {
                 bgSettings.skyLightColor.toInt()
@@ -794,7 +798,7 @@ object KodanimaGraphicsEngine {
             return
         }
 
-        val scratch = scratchThreadLocal.get()!!
+        val scratch = getScratch()
         val hasTextureOverlay = bgSettings.style == CanvasBackgroundStyle.TEXTURA ||
             bgSettings.style == CanvasBackgroundStyle.PAPEL ||
             bgSettings.style == CanvasBackgroundStyle.IMAGEM ||
@@ -1434,7 +1438,7 @@ object KodanimaGraphicsEngine {
         }
         if (activeInstances.isEmpty()) return
 
-        val scratch = scratchThreadLocal.get()!!
+        val scratch = getScratch()
         val paint = scratch.layerAlphaPaint
         val cx = targetWidth * 0.5f
         val cy = targetHeight * 0.5f
@@ -1929,7 +1933,7 @@ object KodanimaGraphicsEngine {
         var sawNonClippedLayerBelow = baseLayerForFirstClipped != null
         var baseMaskReady = false
 
-        val scratch = scratchThreadLocal.get()!!
+        val scratch = getScratch()
         val blendPaint = scratch.stackBlendPaint.apply {
             isFilterBitmap = applyFilterSmoothing
             isDither = applyFilterSmoothing
@@ -2234,7 +2238,7 @@ object KodanimaGraphicsEngine {
 
         // Isolate via bounded saveLayer when ERASER is present OR semi-transparent multi-stroke layer needs flat alpha;
         // single non-eraser strokes without attachments can draw directly with strokeAlphaMult to avoid tile edge seams.
-        val scratch = scratchThreadLocal.get()!!
+        val scratch = getScratch()
         val totalItemCount = baseStrokes.size + extraCount
         val needsLayerIsolation = hasEraser || (layerAlpha < 0.999f && (totalItemCount > 1 || hasAttachment))
         val layerCount = if (needsLayerIsolation) {
@@ -2349,14 +2353,25 @@ object KodanimaGraphicsEngine {
         colorFilterOverride: ColorFilter? = null,
         densityMultiplier: Float = HardwareCapabilitiesEngine.currentProfile.particleDensityMultiplier
     ) {
-        val points = stroke.points
-        if (points.isEmpty()) return
+        val rawPoints = stroke.points
+        if (rawPoints.isEmpty()) return
+        val points = if (rawPoints.any { !it.x.isFinite() || !it.y.isFinite() || !it.pressure.isFinite() }) {
+            rawPoints.mapNotNull { pt ->
+                if (!pt.x.isFinite() || !pt.y.isFinite()) null
+                else if (!pt.pressure.isFinite()) pt.copy(pressure = 0.65f)
+                else pt.copy(pressure = pt.pressure.coerceIn(0.05f, 1.5f))
+            }.ifEmpty { return }
+        } else rawPoints
+        val safeBrushSize = if (stroke.brushSize.isFinite()) stroke.brushSize.coerceIn(0.5f, 240f) else 8f
+        val safeStroke = if (points !== rawPoints || safeBrushSize != stroke.brushSize) {
+            stroke.copy(points = points, brushSize = safeBrushSize)
+        } else stroke
 
-        val scratch = scratchThreadLocal.get()!!
-        val params = resolveDynamicParams(stroke)
-        val baseColor = stroke.color.toInt()
+        val scratch = getScratch()
+        val params = resolveDynamicParams(safeStroke)
+        val baseColor = safeStroke.color.toInt()
         val originalAlpha = (baseColor ushr 24) and 0xFF
-        val effStrokeOpacity = ((originalAlpha / 255f) * stroke.opacity * alphaMultiplier).coerceIn(0f, 1f)
+        val effStrokeOpacity = ((originalAlpha / 255f) * safeStroke.opacity.takeIf { it.isFinite() }.let { it ?: 1f } * alphaMultiplier).coerceIn(0f, 1f)
         val isBrushOpacityTool = stroke.tool == ToolType.PEN ||
             stroke.tool == ToolType.PENCIL ||
             stroke.tool == ToolType.BRUSH ||
@@ -2420,15 +2435,19 @@ object KodanimaGraphicsEngine {
                     if (pt.y > sMaxY) sMaxY = pt.y
                 }
             }
-            val pad = stroke.brushSize * 1.85f + 16f
+            val pad = safeBrushSize * 1.85f + 16f
             val isoPaint = scratch.strokeIsolationPaint.apply {
                 alpha = (totalStrokeCeiling * 255f).roundToInt().coerceIn(0, 255)
                 colorFilter = null
                 xfermode = null
             }
-            strokeSaveLayerCount = canvas.saveLayer(
-                sMinX - pad, sMinY - pad, sMaxX + pad, sMaxY + pad, isoPaint
-            )
+            val lL = sMinX - pad
+            val lT = sMinY - pad
+            val lR = sMaxX + pad
+            val lB = sMaxY + pad
+            if (lL.isFinite() && lT.isFinite() && lR.isFinite() && lB.isFinite() && lR > lL && lB > lT) {
+                strokeSaveLayerCount = canvas.saveLayer(lL, lT, lR, lB, isoPaint)
+            }
         }
         try {
             when (stroke.tool) {
@@ -3600,14 +3619,16 @@ object KodanimaGraphicsEngine {
         } else rgb
         val dabRgb = if (params.hueJitter > 0.005f || params.satJitter > 0.005f || params.valJitter > 0.005f) {
             val seed = dabIdx * 97 + drawX.toInt() * 31 + drawY.toInt() * 17
-            NativeRustBridge.applyColorJitterArgb(
-                argb = (dabAlpha shl 24) or baseDabRgb,
-                dabIndex = dabIdx,
-                seed = seed,
-                hueJitter = params.hueJitter,
-                satJitter = params.satJitter,
-                valJitter = params.valJitter
-            ) and 0x00FFFFFF
+            runCatching {
+                NativeRustBridge.applyColorJitterArgb(
+                    argb = (dabAlpha shl 24) or baseDabRgb,
+                    dabIndex = dabIdx,
+                    seed = seed,
+                    hueJitter = params.hueJitter,
+                    satJitter = params.satJitter,
+                    valJitter = params.valJitter
+                ) and 0x00FFFFFF
+            }.getOrDefault(baseDabRgb)
         } else baseDabRgb
 
         var totalRot = params.angleDeg
@@ -4132,11 +4153,13 @@ object KodanimaGraphicsEngine {
                     if (sy < minY) minY = sy; if (sy > maxY) maxY = sy
                 }
                 val pad = baseWidth * 1.25f + 4f
+                val lL = minX - pad; val lT = minY - pad; val lR = maxX + pad; val lB = maxY + pad
+                if (!lL.isFinite() || !lT.isFinite() || !lR.isFinite() || !lB.isFinite() || lR <= lL || lB <= lT) return
                 val layerPaint = scratch.innerLayerSavePaint
                 layerPaint.alpha = (effectiveOrigAlpha * 0.65f).roundToInt().coerceIn(1, 255)
                 layerPaint.colorFilter = null
                 layerPaint.xfermode = null
-                val saveId = canvas.saveLayer(minX - pad, minY - pad, maxX + pad, maxY + pad, layerPaint)
+                val saveId = canvas.saveLayer(lL, lT, lR, lB, layerPaint)
                 try {
                     fillPaint.color = (0xFF shl 24) or rgb
                     fillPaint.alpha = 255
@@ -4215,11 +4238,13 @@ object KodanimaGraphicsEngine {
                     if (sy < minY) minY = sy; if (sy > maxY) maxY = sy
                 }
                 val pad = baseWidth * 1.1f + 4f
+                val lL = minX - pad; val lT = minY - pad; val lR = maxX + pad; val lB = maxY + pad
+                if (!lL.isFinite() || !lT.isFinite() || !lR.isFinite() || !lB.isFinite() || lR <= lL || lB <= lT) return
                 val layerPaint = scratch.innerLayerSavePaint
                 layerPaint.alpha = (effectiveOrigAlpha * 0.76f).roundToInt().coerceIn(1, 255)
                 layerPaint.colorFilter = null
                 layerPaint.xfermode = null
-                val saveId = canvas.saveLayer(minX - pad, minY - pad, maxX + pad, maxY + pad, layerPaint)
+                val saveId = canvas.saveLayer(lL, lT, lR, lB, layerPaint)
                 try {
                     fillPaint.color = (0xFF shl 24) or rgb
                     fillPaint.alpha = 255

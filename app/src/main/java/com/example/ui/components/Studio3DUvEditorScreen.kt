@@ -2,6 +2,8 @@ package com.example.ui.components
 
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -1292,26 +1294,42 @@ private fun UvEditorPill(
     testTag: String? = null,
     onClick: () -> Unit
 ) {
+    val pillBg by animateColorAsState(
+        if (selected) accent.copy(alpha = 0.22f) else bgColor.copy(alpha = 0.58f),
+        animationSpec = tween(150),
+        label = "uv_pill_bg"
+    )
+    val pillBorder by animateColorAsState(
+        if (selected) accent.copy(alpha = 0.85f) else textColor.copy(alpha = 0.14f),
+        animationSpec = tween(150),
+        label = "uv_pill_border"
+    )
+    val pillFg by animateColorAsState(
+        if (selected) accent else textColor.copy(alpha = 0.88f),
+        animationSpec = tween(150),
+        label = "uv_pill_fg"
+    )
     Row(
         modifier = Modifier
-            .heightIn(min = 38.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) accent.copy(alpha = 0.24f) else bgColor.copy(alpha = 0.65f))
-            .border(1.dp, if (selected) accent else textColor.copy(alpha = 0.18f), RoundedCornerShape(10.dp))
+            .minimumInteractiveComponentSize()
+            .heightIn(min = 32.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(pillBg)
+            .border(0.85.dp, pillBorder, RoundedCornerShape(8.dp))
             .clickable { onClick() }
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = 8.dp, vertical = 5.dp)
             .let { if (testTag != null) it.testTag(testTag) else it },
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = label, tint = if (selected) accent else textColor.copy(alpha = 0.85f), modifier = Modifier.size(15.dp))
+            Icon(icon, contentDescription = label, tint = pillFg, modifier = Modifier.size(14.dp))
         }
         Text(
             text = label,
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.Bold,
-            color = if (selected) accent else textColor,
+            fontSize = 10.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = pillFg,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

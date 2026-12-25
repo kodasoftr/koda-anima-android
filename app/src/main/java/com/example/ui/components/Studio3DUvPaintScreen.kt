@@ -3,6 +3,12 @@ package com.example.ui.components
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -79,6 +85,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -591,10 +598,12 @@ fun Studio3DUvPaintScreen(
         // Paint Layers Drawer (camadas de pintura + Mesclar em 1 UV só)
         AnimatedVisibility(
             visible = showLayersDrawer && selectedObj != null,
+            enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 5 },
+            exit = fadeOut(tween(140)) + slideOutVertically(tween(150)) { it / 6 },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 10.dp, bottom = 78.dp)
+                .padding(end = 10.dp, bottom = 72.dp)
         ) {
             if (selectedObj != null) {
                 Surface(
@@ -721,9 +730,10 @@ fun Studio3DUvPaintScreen(
                                 colors = ButtonDefaults.buttonColors(containerColor = NeonGreen),
                                 shape = RoundedCornerShape(10.dp)
                             ) {
-                                Icon(Icons.Default.MergeType, contentDescription = "Mesclar em 1 UV só", tint = Color.Black, modifier = Modifier.size(16.dp))
+                                val onGreenInk = if (NeonGreen.luminance() > 0.5f) Color(0xFF0A0D12) else Color.White
+                                Icon(Icons.Default.MergeType, contentDescription = "Mesclar em 1 UV só", tint = onGreenInk, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Mesclar 1 UV", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = Color.Black, maxLines = 1)
+                                Text("Mesclar 1 UV", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = onGreenInk, maxLines = 1)
                             }
                         }
                     }
@@ -928,27 +938,42 @@ private fun UvPaintChip(
     testTag: String? = null,
     onClick: () -> Unit
 ) {
+    val chipBg by animateColorAsState(
+        if (selected) accent.copy(alpha = 0.22f) else panelColor.copy(alpha = 0.78f),
+        animationSpec = tween(150),
+        label = "uv_paint_chip_bg"
+    )
+    val chipBorder by animateColorAsState(
+        if (selected) accent.copy(alpha = 0.85f) else textColor.copy(alpha = 0.14f),
+        animationSpec = tween(150),
+        label = "uv_paint_chip_border"
+    )
+    val chipFg by animateColorAsState(
+        if (selected) accent else textColor.copy(alpha = 0.9f),
+        animationSpec = tween(150),
+        label = "uv_paint_chip_fg"
+    )
     Row(
         modifier = Modifier
-            .heightIn(min = 38.dp)
             .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(9.dp))
-            .background(if (selected) accent.copy(alpha = 0.25f) else panelColor.copy(alpha = 0.85f))
-            .border(1.dp, if (selected) accent else textColor.copy(alpha = 0.18f), RoundedCornerShape(9.dp))
+            .heightIn(min = 32.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(chipBg)
+            .border(0.85.dp, chipBorder, RoundedCornerShape(8.dp))
             .clickable { onClick() }
-            .padding(horizontal = 9.dp, vertical = 6.dp)
+            .padding(horizontal = 8.dp, vertical = 5.dp)
             .let { if (testTag != null) it.testTag(testTag) else it },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = label, tint = if (selected) accent else textColor, modifier = Modifier.size(14.dp))
+            Icon(icon, contentDescription = label, tint = chipFg, modifier = Modifier.size(13.dp))
         }
         Text(
             text = label,
             fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            color = if (selected) accent else textColor,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = chipFg,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
