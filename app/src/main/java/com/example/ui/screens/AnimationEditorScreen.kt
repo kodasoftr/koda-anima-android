@@ -1187,6 +1187,22 @@ fun AnimationEditorScreen(
                                     )
                                 }
                             }
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { viewModel.deleteOutsideSelection() }
+                                    .border(1.dp, OrangeAccent.copy(alpha = 0.75f), RoundedCornerShape(8.dp))
+                                    .testTag("mobile_delete_outside_btn"),
+                                color = OrangeAccent.copy(alpha = 0.16f)
+                            ) {
+                                Text(
+                                    text = "Apagar Fora",
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = OrangeAccent,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp)
+                                )
+                            }
                             IconButton(onClick = { viewModel.flipSelectionH() }, modifier = Modifier.size(32.dp)) {
                                 Icon(Icons.Default.SwapHoriz, contentDescription = "Espelhar H", tint = textColor, modifier = Modifier.size(18.dp))
                             }
@@ -1264,7 +1280,7 @@ fun AnimationEditorScreen(
                                 Icon(Icons.Default.FormatPaint, contentDescription = "Preencher", tint = accentColor, modifier = Modifier.size(18.dp))
                             }
                             IconButton(onClick = { viewModel.deleteSelection() }, modifier = Modifier.size(32.dp)) {
-                                Icon(Icons.Default.Delete, contentDescription = "Excluir", tint = NeonPink, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.Delete, contentDescription = "Apagar Dentro", tint = NeonPink, modifier = Modifier.size(18.dp))
                             }
                             IconButton(onClick = { viewModel.applySelectionTransform() }, modifier = Modifier.size(32.dp)) {
                                 Icon(Icons.Default.Check, contentDescription = "Concluir", tint = NeonGreen, modifier = Modifier.size(18.dp))

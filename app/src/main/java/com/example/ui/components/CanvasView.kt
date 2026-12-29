@@ -2272,7 +2272,7 @@ fun CanvasView(
                 if (eBmp == null || eBmp.isRecycled) return
                 val startIdx = max(0, cacheHolder.lastErasedPointIdx - 1)
                 val endIdx = currentPoints.lastIndex
-                if (endIdx > cacheHolder.lastErasedPointIdx || currentPoints.size == 1) {
+                if (currentPoints.size > cacheHolder.lastErasedPointIdx) {
                     val eraserStroke = DrawingStroke(
                         tool = ToolType.ERASER,
                         brushSize = activeSize,
@@ -4250,13 +4250,14 @@ fun CanvasView(
                                             (!activeLayerSnapshot.isLocked &&
                                                 (activeLayerSnapshot.isVisible || activeLayerSnapshot.isUnallocatedBlankCel()))
                                         if (canCommitLocally) {
-                                            val isSimpleDirtyRectEligible = completedStroke.tool == ToolType.ERASER ||
-                                                !shouldUseDirectLiveStrokePreview(
-                                                    completedStroke.tool,
-                                                    completedStroke.brushPresetId,
-                                                    completedStroke.opacity,
-                                                    completedStroke.customBrushParams
-                                                )
+                                            val isSimpleDirtyRectEligible = !curActiveSel.isActive &&
+                                                (completedStroke.tool == ToolType.ERASER ||
+                                                    !shouldUseDirectLiveStrokePreview(
+                                                        completedStroke.tool,
+                                                        completedStroke.brushPresetId,
+                                                        completedStroke.opacity,
+                                                        completedStroke.customBrushParams
+                                                    ))
                                             if (isSimpleDirtyRectEligible &&
                                                 curActiveLayer?.isClippingMask != true &&
                                                 curActiveLayer?.blendEffect == LayerBlendEffect.NORMAL

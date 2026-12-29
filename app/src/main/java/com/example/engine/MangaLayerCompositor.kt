@@ -68,6 +68,41 @@ object MangaLayerCompositor {
         }?.id
     }
 
+    private fun strokeIntersectsPanelBounds(stroke: DrawingStroke, panel: VectorPanelFrame): Boolean {
+        if (panel.pointsX.isEmpty() || panel.pointsY.isEmpty() || stroke.points.isEmpty()) return false
+        var pMinX = Float.MAX_VALUE; var pMaxX = -Float.MAX_VALUE
+        var pMinY = Float.MAX_VALUE; var pMaxY = -Float.MAX_VALUE
+        for (x in panel.pointsX) {
+            if (x < pMinX) pMinX = x
+            if (x > pMaxX) pMaxX = x
+        }
+        for (y in panel.pointsY) {
+            if (y < pMinY) pMinY = y
+            if (y > pMaxY) pMaxY = y
+        }
+        return strokeIntersectsRect(stroke, pMinX, pMinY, pMaxX, pMaxY)
+    }
+
+    private fun shouldIncludeStrokeInPass(
+        stroke: DrawingStroke,
+        extras: MangaLayerExtras,
+        sortedPanels: List<VectorPanelFrame>,
+        filterPanelId: String?,
+        filterUnownedOnly: Boolean
+    ): Boolean {
+        if (filterPanelId == null && !filterUnownedOnly) return true
+        // Eraser strokes without an explicit owner panel must erase inside every panel they cross
+        // (clipped strictly to each panel's path) AND on the global background pass.
+        if (stroke.tool == ToolType.ERASER && extras.ownerPanelId == null) {
+            if (filterUnownedOnly) return true
+            val panel = sortedPanels.firstOrNull { it.id == filterPanelId } ?: return false
+            return strokeIntersectsPanelBounds(stroke, panel)
+        }
+        val owner = resolveStrokePanelId(stroke, extras, sortedPanels)
+        if (filterPanelId != null) return owner == filterPanelId
+        return owner == null
+    }
+
     fun renderStrokeToCanvas(
         canvas: Canvas,
         stroke: DrawingStroke,
@@ -77,8 +112,12 @@ object MangaLayerCompositor {
     ) {
         val sortedPanels = orderedPanels(panels)
         val explicitPanel = forcedPanelId?.let { pid -> sortedPanels.firstOrNull { it.id == pid } }
-        val enclosingPanel = explicitPanel ?: sortedPanels.lastOrNull { p ->
-            p.clipStrokesInside && stroke.points.firstOrNull()?.let { pt -> p.containsPoint(pt.x, pt.y) } == true
+        val enclosingPanel = explicitPanel ?: if (stroke.tool == ToolType.ERASER) {
+            null
+        } else {
+            sortedPanels.lastOrNull { p ->
+                p.clipStrokesInside && stroke.points.firstOrNull()?.let { pt -> p.containsPoint(pt.x, pt.y) } == true
+            }
         }
         if (enclosingPanel != null) {
             canvas.save()
@@ -211,8 +250,8 @@ object MangaLayerCompositor {
             filterUnownedOnly -> "global"
             else -> "all"
         }
-        val lastId = layer.strokes.lastOrNull()?.id ?: ""
-        val key = "${page.id}:${layer.id}:${layer.strokes.size}:$lastId:${bmpW}x${bmpH}:$scopeTag:" +
+        val layerHash = KodanimaGraphicsEngine.computeLayerContentHash(layer)
+        val key = "${page.id}:${layer.id}:$layerHash:${bmpW}x${bmpH}:$scopeTag:" +
             "${project.crispOneBitInk}:${project.halftoneLpi}:${project.stabilizerLevel}:" +
             "$panelsSig:${extras.ownerPanelId.orEmpty()}:${extras.kvmMode.id}:${extras.blurRadiusPx}:" +
             "${extras.hueDeg}:${extras.satDelta}:${extras.lumDelta}"
@@ -224,11 +263,7 @@ object MangaLayerCompositor {
         val c = Canvas(bmp)
         c.scale(scale, scale)
         for (st in layer.strokes) {
-            if (filterPanelId != null || filterUnownedOnly) {
-                val owner = resolveStrokePanelId(st, extras, sortedPanels)
-                if (filterPanelId != null && owner != filterPanelId) continue
-                if (filterUnownedOnly && owner != null) continue
-            }
+            if (!shouldIncludeStrokeInPass(st, extras, sortedPanels, filterPanelId, filterUnownedOnly)) continue
             renderStrokeToCanvas(c, st, project, sortedPanels, forcedPanelId = filterPanelId ?: extras.ownerPanelId)
         }
 
@@ -303,11 +338,11 @@ object MangaLayerCompositor {
             filterUnownedOnly -> "global"
             else -> "all"
         }
-        val lastId = layer.strokes.lastOrNull()?.id ?: ""
+        val layerHash = KodanimaGraphicsEngine.computeLayerContentHash(layer)
         val panelsSig = sortedPanels.joinToString(";") { p ->
             "${p.id}:${p.zIndex}:${p.pointsX.size}:${p.pointsX.firstOrNull()}:${p.clipStrokesInside}"
         }
-        val key = "vp:${page.id}:${layer.id}:${layer.strokes.size}:$lastId:${bmpW}x${bmpH}:$cameraKey:$scopeTag:" +
+        val key = "vp:${page.id}:${layer.id}:$layerHash:${bmpW}x${bmpH}:$cameraKey:$scopeTag:" +
             "${project.crispOneBitInk}:${project.halftoneLpi}:${project.stabilizerLevel}:" +
             "$panelsSig:${extras.ownerPanelId.orEmpty()}:${extras.kvmMode.id}:${extras.blurRadiusPx}:" +
             "${extras.hueDeg}:${extras.satDelta}:${extras.lumDelta}"
@@ -322,11 +357,7 @@ object MangaLayerCompositor {
         c.clipRect(0f, 0f, page.widthPx.toFloat(), page.heightPx.toFloat())
         for (st in layer.strokes) {
             if (!strokeIntersectsRect(st, visLeft, visTop, visRight, visBottom)) continue
-            if (filterPanelId != null || filterUnownedOnly) {
-                val owner = resolveStrokePanelId(st, extras, sortedPanels)
-                if (filterPanelId != null && owner != filterPanelId) continue
-                if (filterUnownedOnly && owner != null) continue
-            }
+            if (!shouldIncludeStrokeInPass(st, extras, sortedPanels, filterPanelId, filterUnownedOnly)) continue
             renderStrokeToCanvas(c, st, project, sortedPanels, forcedPanelId = filterPanelId ?: extras.ownerPanelId)
         }
 
@@ -506,7 +537,7 @@ object MangaLayerCompositor {
 
             val panelHasStrokes = page.layers.any { l ->
                 l.isVisible && !page.extrasFor(l.id).isFolder && l.strokes.any { st ->
-                    resolveStrokePanelId(st, page.extrasFor(l.id), sortedPanels) == panel.id
+                    shouldIncludeStrokeInPass(st, page.extrasFor(l.id), sortedPanels, filterPanelId = panel.id, filterUnownedOnly = false)
                 }
             }
             if (panelHasStrokes) {
@@ -601,12 +632,20 @@ object MangaLayerCompositor {
                 val srcPixels = IntArray(total)
                 baseBmp.getPixels(srcPixels, 0, safeW, 0, 0, safeW, safeH)
 
-                if (idx == livePreviewLayerIndex && livePreviewStroke != null && filterPanelId == null && !filterUnownedOnly) {
+                if (idx == livePreviewLayerIndex && livePreviewStroke != null &&
+                    shouldIncludeStrokeInPass(
+                        livePreviewStroke,
+                        extras,
+                        sortedPanels,
+                        filterPanelId = filterPanelId,
+                        filterUnownedOnly = filterUnownedOnly
+                    )
+                ) {
                     val liveBmp = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
                     liveBmp.setPixels(srcPixels, 0, safeW, 0, 0, safeW, safeH)
                     val lc = Canvas(liveBmp)
                     lc.scale(scale, scale)
-                    renderStrokeToCanvas(lc, livePreviewStroke, project, sortedPanels, forcedPanelId = livePreviewForcedPanelId ?: extras.ownerPanelId)
+                    renderStrokeToCanvas(lc, livePreviewStroke, project, sortedPanels, forcedPanelId = filterPanelId ?: livePreviewForcedPanelId ?: extras.ownerPanelId)
                     liveBmp.getPixels(srcPixels, 0, safeW, 0, 0, safeW, safeH)
                     liveBmp.recycle()
                 }

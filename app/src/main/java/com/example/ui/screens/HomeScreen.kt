@@ -101,8 +101,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.example.engine.DeviceFormFactor
 import com.example.engine.KhqSavedProjectEntry
 import com.example.engine.KhqStorageEngine
+import com.example.engine.LocalDeviceUiProfile
 import com.example.engine.MangaBalloonEngine
 import com.example.engine.MangaLayerCompositor
 import com.example.engine.MangaPanelEngine
@@ -138,6 +140,7 @@ fun HomeScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val strings = LocalAppStrings.current
+    val deviceProfile = LocalDeviceUiProfile.current
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val pagerState = rememberPagerState(pageCount = { 2 })
@@ -239,8 +242,8 @@ fun HomeScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "v${com.example.BuildConfig.VERSION_NAME} • Sobre",
-                                fontSize = 10.sp,
+                                text = "v${com.example.BuildConfig.VERSION_NAME} • ${deviceProfile.formFactor.labelPt}",
+                                fontSize = if (deviceProfile.compactControls) 9.sp else 10.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -429,12 +432,22 @@ fun HomeScreen(
                 .navigationBarsPadding(),
             contentAlignment = Alignment.TopCenter
         ) {
-            val isWideTvOrTablet = maxWidth >= 720.dp
+            val isWideTvOrTablet = maxWidth >= 720.dp || deviceProfile.isDualPaneLayout
+            val sidePad = if (deviceProfile.overscanPaddingHorizontalDp > 0) {
+                deviceProfile.overscanPaddingHorizontalDp.dp
+            } else if (isWideTvOrTablet) {
+                28.dp
+            } else {
+                16.dp
+            }
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 1280.dp)
-                    .padding(horizontal = if (isWideTvOrTablet) 28.dp else 16.dp)
+                    .widthIn(max = deviceProfile.maxContentWidthDp.dp)
+                    .padding(
+                        horizontal = sidePad,
+                        vertical = deviceProfile.overscanPaddingVerticalDp.dp
+                    )
             ) {
             Spacer(modifier = Modifier.height(4.dp))
 
@@ -735,10 +748,12 @@ fun HomeScreen(
                         }
                     } else {
                         LazyVerticalGrid(
-                            columns = GridCells.Adaptive(minSize = 160.dp),
-                            contentPadding = PaddingValues(bottom = 104.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            columns = GridCells.Fixed(deviceProfile.homeGridColumns.coerceAtLeast(1)),
+                            contentPadding = PaddingValues(
+                                bottom = if (deviceProfile.isTvRemoteMode) 88.dp else 104.dp
+                            ),
+                            horizontalArrangement = Arrangement.spacedBy(if (deviceProfile.compactControls) 10.dp else 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (deviceProfile.compactControls) 10.dp else 12.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
                             if (uiState.savedProjectEntries.isNotEmpty()) {
@@ -793,10 +808,12 @@ fun HomeScreen(
                         }
                     } else {
                         LazyVerticalGrid(
-                            columns = GridCells.Adaptive(minSize = 160.dp),
-                            contentPadding = PaddingValues(bottom = 104.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            columns = GridCells.Fixed(deviceProfile.homeGridColumns.coerceAtLeast(1)),
+                            contentPadding = PaddingValues(
+                                bottom = if (deviceProfile.isTvRemoteMode) 88.dp else 104.dp
+                            ),
+                            horizontalArrangement = Arrangement.spacedBy(if (deviceProfile.compactControls) 10.dp else 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (deviceProfile.compactControls) 10.dp else 12.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
                             items(uiState.savedKhqProjects, key = { it.project.id }) { khqEntry ->
@@ -830,7 +847,7 @@ fun HomeScreen(
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 20.dp)
+                    .padding(bottom = (20 + deviceProfile.overscanPaddingVerticalDp).dp)
                     .testTag("home_floating_bottom_tray"),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -924,7 +941,10 @@ fun HomeScreen(
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth().padding(16.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = deviceProfile.dialogMaxWidthDp.dp)
+                    .padding(16.dp)
             ) {
                 Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(strings.deleteMangaTitle, fontSize = 17.sp, fontWeight = FontWeight.Bold)
@@ -955,7 +975,10 @@ fun HomeScreen(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 shape = RoundedCornerShape(20.dp),
                 elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
-                modifier = Modifier.fillMaxWidth().padding(16.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = deviceProfile.dialogMaxWidthDp.dp)
+                    .padding(16.dp)
             ) {
                 Column(modifier = Modifier.padding(20.dp)) {
                     Text(

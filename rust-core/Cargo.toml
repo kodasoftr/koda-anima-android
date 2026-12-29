@@ -8,8 +8,13 @@ description = "High-performance Rust native core for Kodanima Studio 2D/3D (hybr
 name = "kodanima_core"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = ["android-jni"]
+android-jni = ["dep:jni"]
+desktop-native = []
+
 [dependencies]
-jni = "0.21"
+jni = { version = "0.21", optional = true }
 bytemuck = { version = "1.16", features = ["derive"] }
 rayon = "1.10"
 glam = "0.29"

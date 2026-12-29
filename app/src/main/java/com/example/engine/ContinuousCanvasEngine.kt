@@ -345,7 +345,14 @@ class ContinuousCanvasEngine {
                             eraserSnapshotBitmap.width * invVp - marginScreen,
                             eraserSnapshotBitmap.height * invVp - marginScreen
                         )
-                        dstCanvas.drawBitmap(eraserSnapshotBitmap, srcRectScratch, dstRectFScratch, blitPaint)
+                        blitPaint.alpha = 255
+                        blitPaint.colorFilter = null
+                        blitPaint.xfermode = android.graphics.PorterDuffXfermode(PorterDuff.Mode.SRC)
+                        try {
+                            dstCanvas.drawBitmap(eraserSnapshotBitmap, srcRectScratch, dstRectFScratch, blitPaint)
+                        } finally {
+                            blitPaint.xfermode = null
+                        }
                     }
                 } else if (stroke.tool != ToolType.ERASER) {
                     dstCanvas.concat(cached.projToBmpMatrix)

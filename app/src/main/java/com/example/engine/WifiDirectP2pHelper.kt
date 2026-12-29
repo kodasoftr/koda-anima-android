@@ -77,6 +77,8 @@ class WifiDirectP2pHelper(
                         }
                     } catch (e: SecurityException) {
                         Log.w(TAG, "Missing permission for requestPeers: ${e.message}")
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "requestPeers unavailable: ${e.message}")
                     }
                 }
                 WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION -> {
@@ -106,19 +108,27 @@ class WifiDirectP2pHelper(
                     onP2pConnected(info.isGroupOwner, ownerIp)
                 }
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     fun start() {
         if (manager == null) {
-            manager = context.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
+            manager = runCatching {
+                context.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
+            }.getOrNull()
         }
         val mgr = manager ?: run {
             onStatusMessage("Este dispositivo não suporta Wi-Fi Direct.")
             return
         }
         if (channel == null) {
-            channel = mgr.initialize(context, Looper.getMainLooper(), null)
+            channel = runCatching {
+                mgr.initialize(context, Looper.getMainLooper(), null)
+            }.getOrNull()
+            if (channel == null) {
+                onStatusMessage("Wi-Fi Direct indisponível neste hardware.")
+                return
+            }
         }
         if (!isRegistered) {
             val filter = IntentFilter().apply {
@@ -127,8 +137,11 @@ class WifiDirectP2pHelper(
                 addAction(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION)
                 addAction(WifiP2pManager.WIFI_P2P_THIS_DEVICE_CHANGED_ACTION)
             }
-            ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
-            isRegistered = true
+            val registered = runCatching {
+                ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+                true
+            }.getOrDefault(false)
+            isRegistered = registered
         }
         requestGroupInfoNow()
     }
@@ -152,8 +165,10 @@ class WifiDirectP2pHelper(
                     onStatusMessage("Wi-Fi Direct: ative o Wi-Fi para descobrir celulares próximos (cód. $reason).")
                 }
             })
-        } catch (e: SecurityException) {
+        } catch (_: SecurityException) {
             onStatusMessage("Permissão Wi-Fi Direct negada.")
+        } catch (e: Throwable) {
+            onStatusMessage("Wi-Fi Direct indisponível (${e.javaClass.simpleName}).")
         }
     }
 
@@ -179,7 +194,7 @@ class WifiDirectP2pHelper(
                     }
                 }
             })
-        } catch (_: SecurityException) {}
+        } catch (_: Throwable) {}
     }
 
     @SuppressLint("MissingPermission")
@@ -293,20 +308,20 @@ class WifiDirectP2pHelper(
                     onStatusMessage("Falha no pareamento Wi-Fi Direct (cód. $reason).")
                 }
             })
-        } catch (_: SecurityException) {}
+        } catch (_: Throwable) {}
     }
 
     @SuppressLint("MissingPermission")
     fun stop() {
         stopLocalOnlyHotspot()
         if (isRegistered) {
-            try { context.unregisterReceiver(receiver) } catch (_: Exception) {}
+            try { context.unregisterReceiver(receiver) } catch (_: Throwable) {}
             isRegistered = false
         }
         val mgr = manager
         val ch = channel
         if (mgr != null && ch != null) {
-            try { mgr.removeGroup(ch, null) } catch (_: Exception) {}
+            try { mgr.removeGroup(ch, null) } catch (_: Throwable) {}
         }
     }
 }

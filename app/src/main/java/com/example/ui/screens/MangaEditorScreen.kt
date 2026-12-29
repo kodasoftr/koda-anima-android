@@ -1562,7 +1562,8 @@ fun MangaEditorScreen(
                     } else {
                         val layersSig = page.layers.joinToString("|") { l ->
                             val ex = page.extrasFor(l.id)
-                            "${l.id}:${l.isVisible}:${l.opacity}:${l.blendEffect.name}:${l.strokes.size}:${l.strokes.lastOrNull()?.id.orEmpty()}:" +
+                            val lHash = com.example.engine.KodanimaGraphicsEngine.computeLayerContentHash(l)
+                            "${l.id}:${l.isVisible}:${l.opacity}:${l.blendEffect.name}:$lHash:" +
                                 "${ex.isFolder}:${ex.parentFolderId.orEmpty()}:${ex.ownerPanelId.orEmpty()}:${ex.blendMode.id}:" +
                                 "${ex.kvmMode.id}:${ex.blurRadiusPx}:${ex.hueDeg}:${ex.satDelta}:${ex.lumDelta}"
                         }
@@ -1636,23 +1637,72 @@ fun MangaEditorScreen(
                 nc.translate(-page.widthPx * 0.5f, -page.heightPx * 0.5f)
 
 
-                // Ephemeral active live stroke on top (0 lag 60/120 FPS, clipped identically to committed layers)
+                // Ephemeral active live stroke on top (0 lag 60/120 FPS, clipped identically to committed layers & lasso)
                 if (activeStrokePoints.isNotEmpty()) {
                     val rawPreview = buildCurrentDrawingStroke(activeStrokePoints)
-                    val previewStroke = if (rawPreview.tool == ToolType.ERASER) {
-                        rawPreview.copy(tool = ToolType.PEN, color = project.effectivePaperBackground().primaryColor, opacity = 1f)
-                    } else {
-                        rawPreview
-                    }
+                    val activeLasso = uiState.mangaLassoPoints
+                    val hasLassoClip = activeLasso.size >= 3 && rawPreview.tool != ToolType.LASSO
                     nc.save()
                     nc.clipRect(0f, 0f, page.widthPx.toFloat(), page.heightPx.toFloat())
-                    MangaLayerCompositor.renderStrokeToCanvas(
-                        canvas = nc,
-                        stroke = previewStroke,
-                        project = project,
-                        panels = page.panels,
-                        forcedPanelId = uiState.mangaActiveMaskedPanelId
-                    )
+                    if (hasLassoClip) {
+                        val lassoClipPath = AndroidPath().apply {
+                            moveTo(activeLasso.first().x, activeLasso.first().y)
+                            for (i in 1 until activeLasso.size) lineTo(activeLasso[i].x, activeLasso[i].y)
+                            close()
+                        }
+                        if (uiState.mangaLassoInverted) {
+                            val invPath = AndroidPath().apply {
+                                fillType = AndroidPath.FillType.EVEN_ODD
+                                addRect(0f, 0f, page.widthPx.toFloat(), page.heightPx.toFloat(), AndroidPath.Direction.CW)
+                                addPath(lassoClipPath)
+                            }
+                            nc.clipPath(invPath)
+                        } else {
+                            nc.clipPath(lassoClipPath)
+                        }
+                    }
+                    if (rawPreview.tool == ToolType.ERASER) {
+                        // Never paint opaque paper color on top of borders/other layers!
+                        // Draw a crisp translucent dashed erase-path preview + dual-ring cursor matching CanvasView.
+                        val invS = 1f / totalScale.coerceAtLeast(0.05f)
+                        val trailPath = AndroidPath().apply {
+                            val first = activeStrokePoints.first()
+                            moveTo(first.x, first.y)
+                            for (i in 1 until activeStrokePoints.size) {
+                                lineTo(activeStrokePoints[i].x, activeStrokePoints[i].y)
+                            }
+                        }
+                        val trailFillPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                            style = AndroidPaint.Style.STROKE
+                            strokeCap = AndroidPaint.Cap.ROUND
+                            strokeJoin = AndroidPaint.Join.ROUND
+                            strokeWidth = rawPreview.brushSize.coerceAtLeast(2f)
+                            color = 0x55FF6E40
+                        }
+                        nc.drawPath(trailPath, trailFillPaint)
+                        val lastPt = activeStrokePoints.last()
+                        val radius = (rawPreview.brushSize * 0.5f).coerceAtLeast(2f)
+                        val ringDark = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                            style = AndroidPaint.Style.STROKE
+                            strokeWidth = 2.2f * invS
+                            color = 0xDD111111.toInt()
+                        }
+                        val ringLight = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                            style = AndroidPaint.Style.STROKE
+                            strokeWidth = 1.2f * invS
+                            color = 0xEEFFFFFF.toInt()
+                        }
+                        nc.drawCircle(lastPt.x, lastPt.y, radius, ringDark)
+                        nc.drawCircle(lastPt.x, lastPt.y, radius, ringLight)
+                    } else {
+                        MangaLayerCompositor.renderStrokeToCanvas(
+                            canvas = nc,
+                            stroke = rawPreview,
+                            project = project,
+                            panels = page.panels,
+                            forcedPanelId = uiState.mangaActiveMaskedPanelId
+                        )
+                    }
                     nc.restore()
                 }
 
@@ -1902,7 +1952,11 @@ fun MangaEditorScreen(
                     val lassoPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
                         style = AndroidPaint.Style.STROKE
                         strokeWidth = 3f * invScale
-                        color = 0xFF00D2FF.toInt()
+                        color = if (liveLassoPoints.isEmpty() && uiState.mangaLassoInverted) {
+                            0xFFFF6E40.toInt()
+                        } else {
+                            0xFF00D2FF.toInt()
+                        }
                         pathEffect = android.graphics.DashPathEffect(floatArrayOf(12f * invScale, 8f * invScale), 0f)
                     }
                     nc.drawPath(lassoPath, lassoPaint)
@@ -2548,6 +2602,60 @@ fun MangaEditorScreen(
                             modifier = Modifier.size(30.dp)
                         ) {
                             Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Enviar para Trás", tint = textColor, modifier = Modifier.size(16.dp))
+                        }
+                        if (uiState.mangaLassoPoints.size >= 3) {
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { viewModel.invertMangaSelection() }
+                                    .border(
+                                        1.dp,
+                                        if (uiState.mangaLassoInverted) OrangeAccent else textColor.copy(alpha = 0.25f),
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .testTag("manga_selection_invert_btn"),
+                                color = if (uiState.mangaLassoInverted) OrangeAccent.copy(alpha = 0.25f) else Color.Transparent
+                            ) {
+                                Text(
+                                    text = "Inverter",
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (uiState.mangaLassoInverted) OrangeAccent else textColor,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp)
+                                )
+                            }
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { viewModel.deleteMangaSelectionInside() }
+                                    .border(1.dp, NeonPink.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                                    .testTag("manga_selection_delete_inside_btn"),
+                                color = NeonPink.copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    text = "Apagar Dentro",
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = NeonPink,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp)
+                                )
+                            }
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { viewModel.deleteMangaSelectionOutside() }
+                                    .border(1.dp, OrangeAccent.copy(alpha = 0.75f), RoundedCornerShape(8.dp))
+                                    .testTag("manga_selection_delete_outside_btn"),
+                                color = OrangeAccent.copy(alpha = 0.16f)
+                            ) {
+                                Text(
+                                    text = "Apagar Fora",
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = OrangeAccent,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp)
+                                )
+                            }
                         }
                         IconButton(
                             onClick = { viewModel.deleteSelectedMangaElements() },

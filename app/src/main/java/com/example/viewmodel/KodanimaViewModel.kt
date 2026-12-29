@@ -378,6 +378,7 @@ data class EditorUiState(
     val mangaActiveMaskedPanelId: String? = null,
     val mangaSelectedPanelId: String? = null,
     val mangaLassoPoints: List<StrokePoint> = emptyList(),
+    val mangaLassoInverted: Boolean = false,
     val mangaSelectedStrokeIds: Set<String> = emptySet(),
     val mangaSelectedBalloonId: String? = null,
     val mangaSelectedLooseTextId: String? = null,
@@ -1357,7 +1358,32 @@ class KodanimaViewModel : ViewModel() {
     }
 
     fun setUiMode(mode: AppUiMode) {
-        updatePreferences { it.copy(uiMode = mode) }
+        val inferredOverride = when (mode) {
+            AppUiMode.PC -> com.example.model.DeviceInterfaceOverride.DESKTOP
+            AppUiMode.MOBILE -> com.example.model.DeviceInterfaceOverride.MOBILE
+        }
+        updatePreferences { it.copy(uiMode = mode, deviceInterfaceOverride = inferredOverride) }
+    }
+
+    fun setDeviceInterfaceOverride(override: com.example.model.DeviceInterfaceOverride) {
+        updatePreferences { prefs ->
+            val nextMode = when (override) {
+                com.example.model.DeviceInterfaceOverride.MOBILE -> AppUiMode.MOBILE
+                com.example.model.DeviceInterfaceOverride.DESKTOP,
+                com.example.model.DeviceInterfaceOverride.ANDROID_TV -> AppUiMode.PC
+                com.example.model.DeviceInterfaceOverride.AUTO,
+                com.example.model.DeviceInterfaceOverride.FOLDABLE_DUAL,
+                com.example.model.DeviceInterfaceOverride.TABLET -> prefs.uiMode
+            }
+            prefs.copy(
+                deviceInterfaceOverride = override,
+                uiMode = nextMode
+            )
+        }
+    }
+
+    fun setUseAutoDeviceScale(enabled: Boolean) {
+        updatePreferences { it.copy(useAutoDeviceScale = enabled) }
     }
 
     fun setWorkspaceUiTheme(workspaceTheme: com.example.model.WorkspaceUiTheme) {
@@ -1377,7 +1403,7 @@ class KodanimaViewModel : ViewModel() {
     }
 
     fun setUiScale(scale: Float) {
-        updatePreferences { it.copy(uiScale = scale.coerceIn(0.65f, 1.30f)) }
+        updatePreferences { it.copy(uiScale = scale.coerceIn(0.55f, 1.30f), useAutoDeviceScale = false) }
     }
 
     fun updateKeyboardShortcuts(bindings: Map<ShortcutAction, KeyboardShortcutBinding>) {
@@ -4011,7 +4037,14 @@ class KodanimaViewModel : ViewModel() {
         val strokes = targetList.getOrNull(validLayerIdx)?.strokes ?: emptyList()
 
         // Split strokes cleanly along polygon intersections so only segments INSIDE the active layer/cel are captured
-        val split = SelectionGeometryHelper.splitStrokesByPolygon(strokes, closed)
+        val projW = state.project.resolution.width.toFloat()
+        val projH = state.project.resolution.height.toFloat()
+        val split = SelectionGeometryHelper.splitStrokesByPolygon(
+            strokes = strokes,
+            poly = closed,
+            boundsWidth = projW,
+            boundsHeight = projH
+        )
 
         _uiState.update {
             it.copy(
@@ -4323,6 +4356,84 @@ class KodanimaViewModel : ViewModel() {
             multiplayerEngine.sendUndoRemoveStrokes(myId, frameIdx, validLayerIdx, removedList.map { it.id }, isLocalLayer = useLocal)
             if (outsideKeep.isNotEmpty()) {
                 multiplayerEngine.sendRedoRestoreStrokes(myId, frameIdx, validLayerIdx, outsideKeep, isLocalLayer = useLocal)
+            }
+        }
+        updateUndoRedoAvailability()
+    }
+
+    /**
+     * One-tap "Apagar Fora": deletes everything OUTSIDE the active lasso polygon
+     * while keeping ONLY the content strictly INSIDE the selection.
+     */
+    fun deleteOutsideSelection() {
+        val stateBefore = _uiState.value
+        val sel = stateBefore.activeSelection
+        if (!sel.isActive || sel.points.size < 3) return
+        val frameIdx = resolveActiveTargetFrameIndex(stateBefore)
+        val currFrame = stateBefore.project.frames.getOrNull(frameIdx) ?: return
+        val useLocal = isUsingLocalLayer(stateBefore, currFrame)
+        val targetList = if (useLocal) currFrame.localLayers else currFrame.layers
+        if (targetList.isEmpty()) {
+            clearSelection()
+            return
+        }
+        val validLayerIdx = (if (useLocal) stateBefore.activeLocalLayerIndex else stateBefore.activeLayerIndex)
+            .coerceIn(0, targetList.lastIndex)
+        val currLayer = targetList[validLayerIdx]
+        val poly = SelectionGeometryHelper.transformSelectionPolygon(sel)
+        val projW = stateBefore.project.resolution.width.toFloat()
+        val projH = stateBefore.project.resolution.height.toFloat()
+        val split = SelectionGeometryHelper.splitStrokesBySelection(
+            strokes = currLayer.strokes,
+            poly = poly,
+            isInverted = true,
+            boundsWidth = projW,
+            boundsHeight = projH
+        )
+        val removeIds = split.affectedOriginalIds
+        val removedList = currLayer.strokes.filter { it.id in removeIds }
+        if (removedList.isEmpty()) {
+            clearSelection()
+            return
+        }
+        val myId = stateBefore.userAccount.id
+        val insideKeep = split.stationaryOutside
+        if (insideKeep.isEmpty()) {
+            pushUndoOp(CanvasOp.RemoveStrokes(myId, currFrame.id, validLayerIdx, removedList, isLocalLayer = useLocal))
+        } else {
+            pushUndoOp(CanvasOp.ReplaceStrokes(myId, currFrame.id, validLayerIdx, removedList, insideKeep, isLocalLayer = useLocal))
+        }
+        _uiState.update { state ->
+            val f = state.project.frames.getOrNull(frameIdx) ?: return@update state
+            val updatedFrame = if (useLocal && f.localLayers.isNotEmpty()) {
+                val validLocal = validLayerIdx.coerceIn(0, f.localLayers.lastIndex)
+                val l = f.localLayers[validLocal]
+                val remainingStrokes = l.strokes.filter { it.id !in removeIds } + insideKeep
+                val updatedLayers = f.localLayers.toMutableList()
+                updatedLayers[validLocal] = l.copy(strokes = remainingStrokes)
+                f.copy(localLayers = updatedLayers)
+            } else if (f.layers.isNotEmpty()) {
+                val validMain = validLayerIdx.coerceIn(0, f.layers.lastIndex)
+                val l = f.layers[validMain]
+                val remainingStrokes = l.strokes.filter { it.id !in removeIds } + insideKeep
+                val updatedLayers = f.layers.toMutableList()
+                updatedLayers[validMain] = l.copy(strokes = remainingStrokes)
+                f.copy(layers = updatedLayers)
+            } else return@update state
+            val updatedFrames = state.project.frames.toMutableList()
+            updatedFrames[frameIdx] = updatedFrame
+            val updatedProj = state.project.copy(frames = updatedFrames, updatedAt = System.currentTimeMillis())
+            multiplayerEngine.updateHostedProjectSnapshot(updatedProj)
+            state.copy(
+                project = updatedProj,
+                activeSelection = SelectionRegion(isActive = false),
+                statusMessage = "Área externa apagada: apenas o interior foi mantido."
+            )
+        }
+        if (_uiState.value.multiplayerRole != com.example.model.MultiplayerRole.NONE) {
+            multiplayerEngine.sendUndoRemoveStrokes(myId, frameIdx, validLayerIdx, removedList.map { it.id }, isLocalLayer = useLocal)
+            if (insideKeep.isNotEmpty()) {
+                multiplayerEngine.sendRedoRestoreStrokes(myId, frameIdx, validLayerIdx, insideKeep, isLocalLayer = useLocal)
             }
         }
         updateUndoRedoAvailability()
@@ -12467,6 +12578,11 @@ class KodanimaViewModel : ViewModel() {
 
     fun onAppTrimMemory(level: Int) {
         NativeModuleManager.onAppTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+        ) {
+            MediaAssetManager.releaseVideoDecoder()
+        }
         KodanimaBitmapPool.trimMemory(level)
         SparsePagePool.trimMemory(level)
         mangaPageManager.clear()
@@ -12862,6 +12978,25 @@ class KodanimaViewModel : ViewModel() {
             _uiState.update { it.copy(statusMessage = "Quadro \"${enclosingPanel.name}\" está travado!") }
             return
         }
+        val stateSnapshot = _uiState.value
+        val activeLasso = stateSnapshot.mangaLassoPoints
+        val effectiveStroke = if (activeLasso.size >= 3 &&
+            stroke.tool != ToolType.LASSO &&
+            stroke.tool != ToolType.EYEDROPPER &&
+            stroke.tool != ToolType.MAGIC_WAND &&
+            stroke.clipPolygon == null
+        ) {
+            SelectionGeometryHelper.withRecomputedBounds(
+                stroke.copy(
+                    clipPolygon = activeLasso,
+                    clipInverted = stateSnapshot.mangaLassoInverted,
+                    clipBoundsWidth = currentPage.widthPx.toFloat(),
+                    clipBoundsHeight = currentPage.heightPx.toFloat()
+                )
+            )
+        } else {
+            SelectionGeometryHelper.withRecomputedBounds(stroke)
+        }
         var committedLayerIdx = targetLayerIndexOverride ?: currentPage.activeLayerIndex
         var didCommit = false
         updateActiveMangaPage { page, _ ->
@@ -12875,7 +13010,7 @@ class KodanimaViewModel : ViewModel() {
             if (target.isLocked) return@updateActiveMangaPage page
             committedLayerIdx = idx
             didCommit = true
-            layers[idx] = target.copy(strokes = target.strokes + stroke)
+            layers[idx] = target.copy(strokes = target.strokes + effectiveStroke)
             val nextExtras = if (maskedPanelId != null && page.extrasFor(target.id).ownerPanelId == null) {
                 page.layerExtras + (target.id to page.extrasFor(target.id).copy(ownerPanelId = maskedPanelId))
             } else page.layerExtras
@@ -13585,7 +13720,25 @@ class KodanimaViewModel : ViewModel() {
     // --- Manga Studio Selection Arrow & Lasso (Isolated inside active Koma mask when entered) ---
 
     fun setMangaLassoPoints(points: List<StrokePoint>) {
-        _uiState.update { it.copy(mangaLassoPoints = points) }
+        val closed = if (points.size >= 3 && points.first() != points.last()) points + points.first() else points
+        _uiState.update { it.copy(mangaLassoPoints = closed, mangaLassoInverted = false) }
+    }
+
+    fun invertMangaSelection() {
+        val state = _uiState.value
+        if (state.mangaLassoPoints.size < 3) return
+        val nextInv = !state.mangaLassoInverted
+        _uiState.update {
+            it.copy(
+                mangaLassoInverted = nextInv,
+                statusMessage = if (nextInv) {
+                    "Laço invertido: área externa selecionada e interior protegido."
+                } else {
+                    "Laço normal restaurado: interior selecionado."
+                }
+            )
+        }
+        selectMangaElementsInLasso()
     }
 
     fun selectMangaBalloon(id: String?) {
@@ -13600,6 +13753,7 @@ class KodanimaViewModel : ViewModel() {
         _uiState.update {
             it.copy(
                 mangaLassoPoints = emptyList(),
+                mangaLassoInverted = false,
                 mangaSelectedStrokeIds = emptySet(),
                 mangaSelectedBalloonId = null,
                 mangaSelectedLooseTextId = null,
@@ -13613,27 +13767,33 @@ class KodanimaViewModel : ViewModel() {
         val page = state.activeMangaProject?.activePage ?: return
         val poly = state.mangaLassoPoints
         if (poly.size < 3) return
+        val inverted = state.mangaLassoInverted
         val maskedPanel = state.mangaActiveMaskedPanelId?.let { id -> page.panels.firstOrNull { it.id == id } }
         val selectedIds = LinkedHashSet<String>()
         for (layer in page.layers) {
             if (!layer.isVisible || layer.isLocked) continue
             val ownerId = page.extrasFor(layer.id).ownerPanelId
             if (maskedPanel != null && ownerId != null && ownerId != maskedPanel.id) continue
-            for (st in layer.strokes) {
-                if (st.points.isEmpty()) continue
-                val anyInside = st.points.any { pt ->
-                    SelectionGeometryHelper.isPointInPolygon(pt.x, pt.y, poly) &&
-                        (maskedPanel == null || MangaPanelEngine.isPointInsidePanel(maskedPanel, pt.x, pt.y))
-                }
-                if (anyInside) selectedIds.add(st.id)
+            val eligible = if (maskedPanel == null) layer.strokes else layer.strokes.filter { st ->
+                st.points.any { pt -> MangaPanelEngine.isPointInsidePanel(maskedPanel, pt.x, pt.y) }
             }
+            val split = SelectionGeometryHelper.splitStrokesBySelection(
+                strokes = eligible,
+                poly = poly,
+                isInverted = inverted,
+                boundsWidth = page.widthPx.toFloat(),
+                boundsHeight = page.heightPx.toFloat()
+            )
+            selectedIds.addAll(split.affectedOriginalIds)
         }
         val bMatch = page.balloons.firstOrNull { b ->
-            SelectionGeometryHelper.isPointInPolygon(b.centerX, b.centerY, poly) &&
+            val inPoly = SelectionGeometryHelper.isPointInPolygon(b.centerX, b.centerY, poly)
+            (if (inverted) !inPoly else inPoly) &&
                 (maskedPanel == null || MangaPanelEngine.isPointInsidePanel(maskedPanel, b.centerX, b.centerY))
         }
         val ltMatch = page.looseTexts.firstOrNull { lt ->
-            SelectionGeometryHelper.isPointInPolygon(lt.x, lt.y, poly) &&
+            val inPoly = SelectionGeometryHelper.isPointInPolygon(lt.x, lt.y, poly)
+            (if (inverted) !inPoly else inPoly) &&
                 (maskedPanel == null || MangaPanelEngine.isPointInsidePanel(maskedPanel, lt.x, lt.y))
         }
         _uiState.update {
@@ -13881,6 +14041,10 @@ class KodanimaViewModel : ViewModel() {
 
     fun deleteSelectedMangaElements() {
         val state = _uiState.value
+        if (state.mangaLassoPoints.size >= 3) {
+            deleteMangaSelectionByPolygon(eraseOutside = state.mangaLassoInverted)
+            return
+        }
         val selStrokes = state.mangaSelectedStrokeIds
         val selB = state.mangaSelectedBalloonId
         val selLt = state.mangaSelectedLooseTextId
@@ -13895,6 +14059,70 @@ class KodanimaViewModel : ViewModel() {
             )
         }
         clearMangaSelection()
+    }
+
+    fun deleteMangaSelectionInside() = deleteMangaSelectionByPolygon(eraseOutside = false)
+
+    fun deleteMangaSelectionOutside() = deleteMangaSelectionByPolygon(eraseOutside = true)
+
+    private fun deleteMangaSelectionByPolygon(eraseOutside: Boolean) {
+        val state = _uiState.value
+        val poly = state.mangaLassoPoints
+        if (poly.size < 3) return
+        val maskedPanelId = state.mangaActiveMaskedPanelId
+        var didChange = false
+        updateActiveMangaPage(recordUndo = true) { page, _ ->
+            val maskedPanel = maskedPanelId?.let { id -> page.panels.firstOrNull { it.id == id } }
+            val nextLayers = page.layers.map { layer ->
+                if (!layer.isVisible || layer.isLocked || page.extrasFor(layer.id).isFolder) return@map layer
+                val ownerId = page.extrasFor(layer.id).ownerPanelId
+                if (maskedPanel != null && ownerId != null && ownerId != maskedPanel.id) return@map layer
+                val split = SelectionGeometryHelper.splitStrokesBySelection(
+                    strokes = layer.strokes,
+                    poly = poly,
+                    isInverted = eraseOutside,
+                    boundsWidth = page.widthPx.toFloat(),
+                    boundsHeight = page.heightPx.toFloat()
+                )
+                if (split.affectedOriginalIds.isEmpty()) {
+                    layer
+                } else {
+                    didChange = true
+                    val remaining = layer.strokes.filterNot { it.id in split.affectedOriginalIds } + split.stationaryOutside
+                    layer.copy(strokes = remaining)
+                }
+            }
+            val nextBalloons = page.balloons.filterNot { b ->
+                !b.isLocked &&
+                    (maskedPanel == null || MangaPanelEngine.isPointInsidePanel(maskedPanel, b.centerX, b.centerY)) &&
+                    run {
+                        val inside = SelectionGeometryHelper.isPointInPolygon(b.centerX, b.centerY, poly)
+                        if (eraseOutside) !inside else inside
+                    }
+            }
+            val nextLoose = page.looseTexts.filterNot { lt ->
+                !lt.isLocked &&
+                    (maskedPanel == null || MangaPanelEngine.isPointInsidePanel(maskedPanel, lt.x, lt.y)) &&
+                    run {
+                        val inside = SelectionGeometryHelper.isPointInPolygon(lt.x, lt.y, poly)
+                        if (eraseOutside) !inside else inside
+                    }
+            }
+            if (nextBalloons.size != page.balloons.size || nextLoose.size != page.looseTexts.size) didChange = true
+            page.copy(layers = nextLayers, balloons = nextBalloons, looseTexts = nextLoose)
+        }
+        clearMangaSelection()
+        if (didChange) {
+            _uiState.update {
+                it.copy(
+                    statusMessage = if (eraseOutside) {
+                        "Área externa apagada: apenas o interior do laço foi mantido."
+                    } else {
+                        "Conteúdo interno do laço apagado."
+                    }
+                )
+            }
+        }
     }
 
     private fun broadcastPanelsKhqDelta(pageId: String, panels: List<VectorPanelFrame>) {

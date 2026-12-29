@@ -928,6 +928,7 @@ fun WorkspaceThemeEditorScreen(
                     onSelRotate90 = { viewModel.rotateSelection(90f) },
                     onSelNewLayer = { viewModel.promoteSelectionToNewLayer() },
                     onSelDelete = { viewModel.deleteSelection() },
+                    onSelDeleteOutside = { viewModel.deleteOutsideSelection() },
                     onHeaderDragStart = onHeaderDragStart,
                     onHeaderDragMove = onHeaderDragMove,
                     onHeaderDragEnd = onHeaderDragEnd,

@@ -57,6 +57,7 @@ fun SelectionLauncherBar(
     onRotate90: () -> Unit,
     onNewLayerFromSelection: () -> Unit,
     onDelete: () -> Unit,
+    onDeleteOutside: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -85,7 +86,10 @@ fun SelectionLauncherBar(
             LauncherIconChip(Icons.Default.Flip, "Flip H", tokens, "sel_flip_h", onClick = onFlipH)
             LauncherIconChip(Icons.Default.RotateRight, "Rotate", tokens, "sel_rotate", onClick = onRotate90)
             LauncherIconChip(Icons.Default.AddBox, "New Layer", tokens, "sel_new_layer", onClick = onNewLayerFromSelection)
-            LauncherIconChip(Icons.Default.Delete, "Delete", tokens, "sel_delete", tint = tokens.dangerColor, onClick = onDelete)
+            if (onDeleteOutside != null) {
+                LauncherTextChip("Apagar Fora", tokens, "sel_delete_outside", onClick = onDeleteOutside)
+            }
+            LauncherIconChip(Icons.Default.Delete, "Apagar Dentro", tokens, "sel_delete", tint = tokens.dangerColor, onClick = onDelete)
         }
     }
 }

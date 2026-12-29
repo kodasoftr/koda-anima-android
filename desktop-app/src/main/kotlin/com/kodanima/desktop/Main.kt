@@ -26,8 +26,8 @@ import com.kodanima.hw.linux.LinuxHardwareDetector
 import com.kodanima.hw.windows.WindowsAccelerationConfigurator
 import com.kodanima.hw.windows.WindowsHardwareDetector
 import com.kodanima.shared.HardwareAccelerationProfile
-import com.kodanima.shared.SharedStudioMode
 import com.kodanima.shared.detectPlatformName
+import java.io.File
 
 private fun bootstrapHardwareAcceleration(): HardwareAccelerationProfile {
     return when (detectPlatformName()) {
@@ -46,40 +46,78 @@ private fun bootstrapHardwareAcceleration(): HardwareAccelerationProfile {
     }
 }
 
+private fun findNativeRustBinary(): File? {
+    val isWin = detectPlatformName() == "windows"
+    val exeName = if (isWin) "kodanima-2d.exe" else "kodanima-2d"
+    val candidates = listOf(
+        File("rust-desktop/target/release/$exeName"),
+        File("../rust-desktop/target/release/$exeName"),
+        File("rust-desktop/dist-windows/$exeName"),
+        File("/usr/bin/$exeName"),
+        File(exeName)
+    )
+    return candidates.firstOrNull { it.exists() && it.canExecute() }
+}
+
 fun main() {
     val hwProfile = bootstrapHardwareAcceleration()
+    val nativeBin = findNativeRustBinary()
+
+    // Se o binário nativo Rust (DirectX/Vulkan/Mesa) já foi compilado, inicia diretamente!
+    if (nativeBin != null) {
+        ProcessBuilder(nativeBin.absolutePath)
+            .inheritIO()
+            .start()
+        return
+    }
+
     application {
         Window(
             onCloseRequest = ::exitApplication,
-            title = "Kodanima 2D Studio — ${hwProfile.backend.name} (${hwProfile.platform})"
+            title = "Kodanima 2D Studio — Launcher (${hwProfile.platform} • ${hwProfile.backend.name})"
         ) {
-            DesktopShellApp(hwProfile)
+            DesktopLauncherApp(hwProfile)
         }
     }
 }
 
 @Composable
-private fun DesktopShellApp(hw: HardwareAccelerationProfile) {
-    var activeMode by remember { mutableStateOf(SharedStudioMode.CLIP_MODE) }
+private fun DesktopLauncherApp(hw: HardwareAccelerationProfile) {
+    var status by remember { mutableStateOf("Compile rust-desktop para abrir a interface nativa 100% em Rust.") }
+    val isWin = hw.platform == "windows"
+
     MaterialTheme(colorScheme = darkColorScheme()) {
-        Surface(modifier = Modifier.fillMaxSize().background(Color(0xFF3A3A3A))) {
+        Surface(modifier = Modifier.fillMaxSize().background(Color(0xFF14151A))) {
             Column(
-                modifier = Modifier.fillMaxSize().padding(20.dp),
+                modifier = Modifier.fillMaxSize().padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("Kodanima 2D Studio (KMP Desktop)", style = MaterialTheme.typography.headlineSmall)
-                Text("Modo ativo: ${activeMode.displayName}")
+                Text("Kodanima 2D Studio — Desktop Launcher", style = MaterialTheme.typography.headlineSmall)
+                Text("A interface desktop oficial agora foi transcrita 100% para Rust nativo (eframe/egui + wgpu) em rust-desktop/.")
                 Text("Plataforma: ${hw.platform} • CPU: ${hw.cpuName} (${hw.cpuCores} threads)")
                 Text("GPU: ${hw.gpuName} [${hw.gpuVendor}] • Backend: ${hw.backend.name}")
-                Text("Vulkan: ${hw.vulkanAvailable} • OpenGL: ${hw.openGlAvailable} • Direct3D: ${hw.direct3DAvailable}")
+                Text("Direct3D: ${hw.direct3DAvailable} • Vulkan: ${hw.vulkanAvailable} • OpenGL: ${hw.openGlAvailable}")
                 hw.mesaDriver?.let { Text("Mesa driver: $it") }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SharedStudioMode.entries.forEach { mode ->
-                        Button(onClick = { activeMode = mode }) {
-                            Text(mode.displayName)
+                Text("Cooperação Android compatível: TCP 8765 (canvas) • UDP 8766 (beacon) • TCP 8767 (controle) • mDNS _kodanima._tcp.local.")
+                Text(
+                    if (isWin) "Build Windows (.exe DirectX/Vulkan): powershell -ExecutionPolicy Bypass -File rust-desktop\\build-windows.ps1"
+                    else "Build Linux Debian (.deb Mesa/Vulkan): bash rust-desktop/build-linux-deb.sh",
+                    color = Color(0xFF4FA3FF)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(onClick = {
+                        val bin = findNativeRustBinary()
+                        if (bin != null) {
+                            ProcessBuilder(bin.absolutePath).inheritIO().start()
+                            status = "Iniciado: ${bin.absolutePath}"
+                        } else {
+                            status = "Binário nativo ainda não encontrado. Execute o script de build acima."
                         }
+                    }) {
+                        Text("Abrir Interface Nativa Rust")
                     }
                 }
+                Text(status, color = Color(0xFFB5BAC6))
             }
         }
     }

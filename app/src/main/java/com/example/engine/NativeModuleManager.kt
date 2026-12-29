@@ -202,7 +202,9 @@ object NativeModuleManager {
 
     @Synchronized
     fun onAppTrimMemory(level: Int) {
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+        ) {
             // Release dormant buffers aggressively under memory pressure when not actively rendering
             if (_rustExportState.value == NativeModuleState.IDLE_SLEEP) {
                 delegate.rustRelease()

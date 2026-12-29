@@ -326,9 +326,47 @@ object SelectionGeometryHelper {
         }
     }
 
+    private fun strokeIntersectsPolyBounds(
+        stroke: DrawingStroke,
+        pMinX: Float,
+        pMinY: Float,
+        pMaxX: Float,
+        pMaxY: Float
+    ): Boolean {
+        if (stroke.points.isEmpty()) return false
+        val pad = max(2f, stroke.brushSize * 1.2f + 4f)
+        val hasValidBounds = stroke.minX <= stroke.maxX && stroke.minY <= stroke.maxY &&
+            stroke.minX != Float.MAX_VALUE && stroke.minY != Float.MAX_VALUE &&
+            stroke.minX.isFinite() && stroke.maxX.isFinite() &&
+            stroke.minY.isFinite() && stroke.maxY.isFinite()
+        val sBounds = if (hasValidBounds) {
+            floatArrayOf(stroke.minX, stroke.minY, stroke.maxX, stroke.maxY)
+        } else {
+            computeBounds(stroke.points)
+        }
+        return (sBounds[2] + pad) >= pMinX &&
+            (sBounds[0] - pad) <= pMaxX &&
+            (sBounds[3] + pad) >= pMinY &&
+            (sBounds[1] - pad) <= pMaxY
+    }
+
+    private fun effectiveStrokeBounds(stroke: DrawingStroke): FloatArray {
+        val hasValid = stroke.minX <= stroke.maxX && stroke.minY <= stroke.maxY &&
+            stroke.minX != Float.MAX_VALUE && stroke.minY != Float.MAX_VALUE &&
+            stroke.minX.isFinite() && stroke.maxX.isFinite() &&
+            stroke.minY.isFinite() && stroke.maxY.isFinite()
+        return if (hasValid) {
+            floatArrayOf(stroke.minX, stroke.minY, stroke.maxX, stroke.maxY)
+        } else {
+            computeBounds(stroke.points)
+        }
+    }
+
     fun splitStrokesByPolygon(
         strokes: List<DrawingStroke>,
-        poly: List<StrokePoint>
+        poly: List<StrokePoint>,
+        boundsWidth: Float = 1920f,
+        boundsHeight: Float = 1080f
     ): SelectionSplitResult {
         if (strokes.isEmpty() || poly.size < 3) {
             return SelectionSplitResult(emptyList(), emptyList(), emptySet())
@@ -344,11 +382,12 @@ object SelectionGeometryHelper {
         val affectedIds = LinkedHashSet<String>()
 
         for (stroke in strokes) {
-            if (!stroke.intersects(pMinX - 2f, pMinY - 2f, pMaxX + 2f, pMaxY + 2f)) {
+            if (!strokeIntersectsPolyBounds(stroke, pMinX, pMinY, pMaxX, pMaxY)) {
                 continue
             }
 
             if (stroke.tool == ToolType.BUCKET) {
+                val step = stroke.brushSize.coerceAtLeast(1f)
                 val inSpans = ArrayList<StrokePoint>()
                 val outSpans = ArrayList<StrokePoint>()
                 val pairCount = (stroke.points.size / 2) * 2
@@ -358,8 +397,8 @@ object SelectionGeometryHelper {
                     val p1 = stroke.points[i + 1]
                     val y = p0.y
                     val left = min(p0.x, p1.x)
-                    val right = max(p0.x, p1.x)
-                    if (y < pMinY || y > pMaxY || right < pMinX || left > pMaxX) {
+                    val right = max(p0.x, p1.x) + step
+                    if (y + step < pMinY || y > pMaxY || right < pMinX || left > pMaxX) {
                         outSpans.add(p0)
                         outSpans.add(p1)
                     } else {
@@ -373,7 +412,7 @@ object SelectionGeometryHelper {
                         for (cIdx in 0 until cuts.lastIndex) {
                             val sx = cuts[cIdx]
                             val ex = cuts[cIdx + 1]
-                            if (ex - sx < 0.01f) continue
+                            if (ex - sx < 0.001f) continue
                             val midX = (sx + ex) * 0.5f
                             if (isPointInPolygon(midX, y, poly)) {
                                 inSpans.add(StrokePoint(sx, y, p0.pressure))
@@ -401,15 +440,47 @@ object SelectionGeometryHelper {
             }
 
             if ((stroke.tool == ToolType.RECTANGLE || stroke.tool == ToolType.CIRCLE || stroke.tool == ToolType.LASSO) && stroke.isFilled) {
+                val sb = effectiveStrokeBounds(stroke)
+                val shapeCorners = listOf(
+                    StrokePoint(sb[0], sb[1]),
+                    StrokePoint(sb[2], sb[1]),
+                    StrokePoint(sb[2], sb[3]),
+                    StrokePoint(sb[0], sb[3])
+                )
                 val polyCenterHit = stroke.points.any { isPointInPolygon(it.x, it.y, poly) } ||
-                    poly.any { it.x in stroke.minX..stroke.maxX && it.y in stroke.minY..stroke.maxY }
+                    shapeCorners.any { isPointInPolygon(it.x, it.y, poly) } ||
+                    poly.any { it.x in sb[0]..sb[2] && it.y in sb[1]..sb[3] }
                 if (polyCenterHit) {
-                    val allInside = stroke.points.isNotEmpty() && stroke.points.all { isPointInPolygon(it.x, it.y, poly) }
+                    val allInside = stroke.points.isNotEmpty() &&
+                        stroke.points.all { isPointInPolygon(it.x, it.y, poly) } &&
+                        shapeCorners.all { isPointInPolygon(it.x, it.y, poly) }
                     affectedIds.add(stroke.id)
                     if (allInside) {
-                        capturedInside.add(stroke.copy(id = UUID.randomUUID().toString()))
+                        capturedInside.add(withRecomputedBounds(stroke.copy(id = UUID.randomUUID().toString())))
                     } else {
-                        capturedInside.add(stroke.copy(id = UUID.randomUUID().toString(), clipPolygon = poly))
+                        capturedInside.add(
+                            withRecomputedBounds(
+                                stroke.copy(
+                                    id = UUID.randomUUID().toString(),
+                                    clipPolygon = poly,
+                                    clipInverted = false,
+                                    clipBoundsWidth = boundsWidth,
+                                    clipBoundsHeight = boundsHeight
+                                )
+                            )
+                        )
+                        // Preserve the outside portion of the filled shape so deleting inside keeps outside intact.
+                        stationaryOutside.add(
+                            withRecomputedBounds(
+                                stroke.copy(
+                                    id = UUID.randomUUID().toString(),
+                                    clipPolygon = poly,
+                                    clipInverted = true,
+                                    clipBoundsWidth = boundsWidth,
+                                    clipBoundsHeight = boundsHeight
+                                )
+                            )
+                        )
                     }
                 }
                 continue
@@ -477,7 +548,7 @@ object SelectionGeometryHelper {
         boundsWidth: Float = 1920f,
         boundsHeight: Float = 1080f
     ): SelectionSplitResult {
-        if (!isInverted) return splitStrokesByPolygon(strokes, poly)
+        if (!isInverted) return splitStrokesByPolygon(strokes, poly, boundsWidth, boundsHeight)
         if (strokes.isEmpty() || poly.size < 3) {
             return SelectionSplitResult(emptyList(), emptyList(), emptySet())
         }
@@ -494,7 +565,7 @@ object SelectionGeometryHelper {
 
         for (stroke in strokes) {
             if (stroke.points.isEmpty()) continue
-            if (!stroke.intersects(pMinX - 2f, pMinY - 2f, pMaxX + 2f, pMaxY + 2f)) {
+            if (!strokeIntersectsPolyBounds(stroke, pMinX, pMinY, pMaxX, pMaxY)) {
                 // Entire stroke is outside the polygon -> belongs to inverted selection!
                 affectedIds.add(stroke.id)
                 capturedSelected.add(withRecomputedBounds(stroke.copy(id = UUID.randomUUID().toString())))
@@ -502,6 +573,7 @@ object SelectionGeometryHelper {
             }
 
             if (stroke.tool == ToolType.BUCKET) {
+                val step = stroke.brushSize.coerceAtLeast(1f)
                 val inSpans = ArrayList<StrokePoint>()
                 val outSpans = ArrayList<StrokePoint>()
                 val pairCount = (stroke.points.size / 2) * 2
@@ -511,8 +583,8 @@ object SelectionGeometryHelper {
                     val p1 = stroke.points[i + 1]
                     val y = p0.y
                     val left = min(p0.x, p1.x)
-                    val right = max(p0.x, p1.x)
-                    if (y < pMinY || y > pMaxY || right < pMinX || left > pMaxX) {
+                    val right = max(p0.x, p1.x) + step
+                    if (y + step < pMinY || y > pMaxY || right < pMinX || left > pMaxX) {
                         outSpans.add(p0)
                         outSpans.add(p1)
                     } else {
@@ -526,7 +598,7 @@ object SelectionGeometryHelper {
                         for (cIdx in 0 until cuts.lastIndex) {
                             val sx = cuts[cIdx]
                             val ex = cuts[cIdx + 1]
-                            if (ex - sx < 0.01f) continue
+                            if (ex - sx < 0.001f) continue
                             val midX = (sx + ex) * 0.5f
                             if (isPointInPolygon(midX, y, poly)) {
                                 inSpans.add(StrokePoint(sx, y, p0.pressure))
@@ -554,18 +626,46 @@ object SelectionGeometryHelper {
             }
 
             if ((stroke.tool == ToolType.RECTANGLE || stroke.tool == ToolType.CIRCLE || stroke.tool == ToolType.LASSO) && stroke.isFilled) {
-                val allInside = stroke.points.isNotEmpty() && stroke.points.all { isPointInPolygon(it.x, it.y, poly) }
+                val sb = effectiveStrokeBounds(stroke)
+                val shapeCorners = listOf(
+                    StrokePoint(sb[0], sb[1]),
+                    StrokePoint(sb[2], sb[1]),
+                    StrokePoint(sb[2], sb[3]),
+                    StrokePoint(sb[0], sb[3])
+                )
+                val allInside = stroke.points.isNotEmpty() &&
+                    stroke.points.all { isPointInPolygon(it.x, it.y, poly) } &&
+                    shapeCorners.all { isPointInPolygon(it.x, it.y, poly) }
                 if (!allInside) {
                     affectedIds.add(stroke.id)
                     capturedSelected.add(
-                        stroke.copy(
-                            id = UUID.randomUUID().toString(),
-                            clipPolygon = poly,
-                            clipInverted = true,
-                            clipBoundsWidth = boundsWidth,
-                            clipBoundsHeight = boundsHeight
+                        withRecomputedBounds(
+                            stroke.copy(
+                                id = UUID.randomUUID().toString(),
+                                clipPolygon = poly,
+                                clipInverted = true,
+                                clipBoundsWidth = boundsWidth,
+                                clipBoundsHeight = boundsHeight
+                            )
                         )
                     )
+                    // Protect the inside portion of the filled shape so deleting outside keeps inside intact!
+                    val anyOverlap = stroke.points.any { isPointInPolygon(it.x, it.y, poly) } ||
+                        shapeCorners.any { isPointInPolygon(it.x, it.y, poly) } ||
+                        poly.any { it.x in sb[0]..sb[2] && it.y in sb[1]..sb[3] }
+                    if (anyOverlap) {
+                        stationaryProtected.add(
+                            withRecomputedBounds(
+                                stroke.copy(
+                                    id = UUID.randomUUID().toString(),
+                                    clipPolygon = poly,
+                                    clipInverted = false,
+                                    clipBoundsWidth = boundsWidth,
+                                    clipBoundsHeight = boundsHeight
+                                )
+                            )
+                        )
+                    }
                 }
                 continue
             }

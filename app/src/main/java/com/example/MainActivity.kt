@@ -12,6 +12,7 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Hub
@@ -54,12 +56,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.engine.DeviceFormFactorEngine
 import com.example.engine.HardwareCapabilitiesEngine
 import com.example.engine.KodanimaBitmapPool
+import com.example.engine.LocalDeviceUiProfile
 import com.example.engine.PermissionHelper
 import com.example.engine.RamBudgetManager
 import com.example.model.AppScreen
 import com.example.model.AppUiMode
+import com.example.model.DeviceInterfaceOverride
 import com.example.ui.components.ColdStartSplashManager
 import com.example.ui.components.KodanimaColdStartSplashOverlay
 import com.example.ui.components.UserAvatarImage
@@ -96,11 +101,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             val uiState by viewModel.uiState.collectAsState()
             val baseDensity = LocalDensity.current
-            val currentScale = uiState.preferences.uiScale.coerceIn(0.6f, 1.4f)
-            val customDensity = Density(
-                density = baseDensity.density * currentScale,
-                fontScale = baseDensity.fontScale * currentScale
-            )
+            val hardwareSignals = remember {
+                DeviceFormFactorEngine.collectHardwareSignals(applicationContext)
+            }
 
             var showColdStartSplash by remember {
                 mutableStateOf(ColdStartSplashManager.shouldShowOnColdStart())
@@ -125,55 +128,98 @@ class MainActivity : ComponentActivity() {
                 !uiState.preferences.hasPromptedInitialPermissions &&
                 PermissionHelper.hasMissingInitialPermissions(this)
 
-            MyApplicationTheme(kodanimaTheme = uiState.preferences.theme) {
-                val colorScheme = MaterialTheme.colorScheme
-                val resolvedLangCode = uiState.preferences.appLanguage.ifBlank {
-                    com.example.model.I18nManager.detectSystemLanguageCode()
-                }
-                val appStrings = remember(resolvedLangCode) {
-                    com.example.model.I18nManager.stringsFor(resolvedLangCode)
-                }
-                CompositionLocalProvider(
-                    LocalDensity provides customDensity,
-                    com.example.model.LocalAppStrings provides appStrings
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val viewportW = maxWidth.value.toInt().coerceAtLeast(240)
+                val viewportH = maxHeight.value.toInt().coerceAtLeast(240)
+                val deviceProfile = remember(
+                    viewportW,
+                    viewportH,
+                    uiState.preferences.deviceInterfaceOverride,
+                    hardwareSignals
                 ) {
-                    Surface(
-                        modifier = Modifier.fillMaxSize(),
-                        color = colorScheme.background
+                    DeviceFormFactorEngine.classifyDeviceProfile(
+                        widthDp = viewportW,
+                        heightDp = viewportH,
+                        isTelevision = hardwareSignals.isTelevision,
+                        isDeskMode = hardwareSignals.isDeskMode,
+                        isChromeOs = hardwareSignals.isChromeOs,
+                        hasHingeSensor = hardwareSignals.hasHingeSensor,
+                        hasTouchscreen = hardwareSignals.hasTouchscreen,
+                        isLowRam = hardwareSignals.isLowRam,
+                        override = uiState.preferences.deviceInterfaceOverride
+                    )
+                }
+
+                val currentScale = if (uiState.preferences.useAutoDeviceScale) {
+                    deviceProfile.recommendedUiScale
+                } else {
+                    uiState.preferences.uiScale
+                }.coerceIn(0.55f, 1.35f)
+
+                val effectiveUiMode = when (uiState.preferences.deviceInterfaceOverride) {
+                    DeviceInterfaceOverride.AUTO -> deviceProfile.recommendedUiMode
+                    DeviceInterfaceOverride.DESKTOP,
+                    DeviceInterfaceOverride.ANDROID_TV -> AppUiMode.PC
+                    DeviceInterfaceOverride.MOBILE -> AppUiMode.MOBILE
+                    DeviceInterfaceOverride.FOLDABLE_DUAL,
+                    DeviceInterfaceOverride.TABLET -> uiState.preferences.uiMode
+                }
+
+                val customDensity = Density(
+                    density = baseDensity.density * currentScale,
+                    fontScale = baseDensity.fontScale * currentScale
+                )
+
+                MyApplicationTheme(kodanimaTheme = uiState.preferences.theme) {
+                    val colorScheme = MaterialTheme.colorScheme
+                    val resolvedLangCode = uiState.preferences.appLanguage.ifBlank {
+                        com.example.model.I18nManager.detectSystemLanguageCode()
+                    }
+                    val appStrings = remember(resolvedLangCode) {
+                        com.example.model.I18nManager.stringsFor(resolvedLangCode)
+                    }
+                    CompositionLocalProvider(
+                        LocalDensity provides customDensity,
+                        LocalDeviceUiProfile provides deviceProfile,
+                        com.example.model.LocalAppStrings provides appStrings
                     ) {
-                        Box(modifier = Modifier.fillMaxSize()) {
-                            when (uiState.currentScreen) {
-                                AppScreen.HOME -> {
-                                    HomeScreen(viewModel = viewModel)
-                                }
-                                AppScreen.SETTINGS -> {
-                                    SettingsScreen(viewModel = viewModel)
-                                }
-                                AppScreen.NETWORK_STUDIO -> {
-                                    NetworkStudioScreen(viewModel = viewModel)
-                                }
-                                AppScreen.MANGA_EDITOR -> {
-                                    MangaEditorScreen(viewModel = viewModel)
-                                }
-                                AppScreen.EDITOR -> {
-                                    val wsTheme = uiState.preferences.workspaceUiTheme
-                                    if (wsTheme != com.example.model.WorkspaceUiTheme.KODANIMA_MOD) {
-                                        com.example.ui.screens.WorkspaceThemeEditorScreen(
-                                            viewModel = viewModel,
-                                            workspaceTheme = wsTheme
-                                        )
-                                    } else {
-                                        when (uiState.preferences.uiMode) {
-                                            AppUiMode.PC -> {
-                                                PcEditorScreen(viewModel = viewModel)
-                                            }
-                                            AppUiMode.MOBILE -> {
-                                                AnimationEditorScreen(viewModel = viewModel)
+                        Surface(
+                            modifier = Modifier.fillMaxSize(),
+                            color = colorScheme.background
+                        ) {
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                when (uiState.currentScreen) {
+                                    AppScreen.HOME -> {
+                                        HomeScreen(viewModel = viewModel)
+                                    }
+                                    AppScreen.SETTINGS -> {
+                                        SettingsScreen(viewModel = viewModel)
+                                    }
+                                    AppScreen.NETWORK_STUDIO -> {
+                                        NetworkStudioScreen(viewModel = viewModel)
+                                    }
+                                    AppScreen.MANGA_EDITOR -> {
+                                        MangaEditorScreen(viewModel = viewModel)
+                                    }
+                                    AppScreen.EDITOR -> {
+                                        val wsTheme = uiState.preferences.workspaceUiTheme
+                                        if (wsTheme != com.example.model.WorkspaceUiTheme.KODANIMA_MOD) {
+                                            com.example.ui.screens.WorkspaceThemeEditorScreen(
+                                                viewModel = viewModel,
+                                                workspaceTheme = wsTheme
+                                            )
+                                        } else {
+                                            when (effectiveUiMode) {
+                                                AppUiMode.PC -> {
+                                                    PcEditorScreen(viewModel = viewModel)
+                                                }
+                                                AppUiMode.MOBILE -> {
+                                                    AnimationEditorScreen(viewModel = viewModel)
+                                                }
                                             }
                                         }
                                     }
                                 }
-                            }
 
                             // 0. First-Launch Play-Compliant Runtime Permissions Dialog
                             if (showInitialPermissionsDialog && !showColdStartSplash) {
@@ -191,6 +237,7 @@ class MainActivity : ComponentActivity() {
                                         Surface(
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .widthIn(max = deviceProfile.dialogMaxWidthDp.dp)
                                                 .padding(horizontal = 20.dp),
                                             shape = RoundedCornerShape(20.dp),
                                             color = colorScheme.surface,
@@ -310,6 +357,7 @@ class MainActivity : ComponentActivity() {
                                         Surface(
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .widthIn(max = deviceProfile.dialogMaxWidthDp.dp)
                                                 .padding(horizontal = 22.dp),
                                             shape = RoundedCornerShape(20.dp),
                                             color = colorScheme.surface,
@@ -409,6 +457,7 @@ class MainActivity : ComponentActivity() {
                                         Surface(
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .widthIn(max = deviceProfile.dialogMaxWidthDp.dp)
                                                 .padding(horizontal = 22.dp),
                                             shape = RoundedCornerShape(20.dp),
                                             color = colorScheme.surface,
@@ -510,6 +559,7 @@ class MainActivity : ComponentActivity() {
                                         Surface(
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .widthIn(max = deviceProfile.dialogMaxWidthDp.dp)
                                                 .padding(horizontal = 22.dp),
                                             shape = RoundedCornerShape(20.dp),
                                             color = colorScheme.surface,
@@ -617,6 +667,7 @@ class MainActivity : ComponentActivity() {
                                         Surface(
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .widthIn(max = deviceProfile.dialogMaxWidthDp.dp)
                                                 .padding(horizontal = 24.dp),
                                             shape = RoundedCornerShape(20.dp),
                                             color = colorScheme.surface,
@@ -674,6 +725,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                }
                 }
             }
         }

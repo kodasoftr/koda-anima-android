@@ -543,13 +543,35 @@ enum class RustPowerSubMode(
     }
 }
 
+enum class DeviceInterfaceOverride(
+    val id: String,
+    val labelPt: String,
+    val subtitlePt: String
+) {
+    AUTO("AUTO", "Automático (Recomendado)", "Detecta celular, dobrável/dual-screen, tablet, desktop/DeX ou Android TV"),
+    MOBILE("MOBILE", "Celular (Mobile)", "Layout compacto para toque com uma mão"),
+    FOLDABLE_DUAL("FOLDABLE_DUAL", "Dual-Screen / Dobrável", "Divisão equilibrada para telas duplas e dobráveis"),
+    TABLET("TABLET", "Tablet", "Layout amplo com grade de 3 colunas"),
+    DESKTOP("DESKTOP", "Desktop / PC", "Escala nítida de computador e workspace PC"),
+    ANDROID_TV("ANDROID_TV", "Android TV", "Interface pequena proporcional à tela com margens de TV");
+
+    companion object {
+        fun fromId(raw: String?): DeviceInterfaceOverride {
+            val clean = raw?.trim()?.uppercase().orEmpty()
+            return entries.firstOrNull { it.id == clean } ?: AUTO
+        }
+    }
+}
+
 data class AppPreferences(
     val uiMode: AppUiMode = AppUiMode.MOBILE,
+    val deviceInterfaceOverride: DeviceInterfaceOverride = DeviceInterfaceOverride.AUTO,
+    val useAutoDeviceScale: Boolean = true,
     val workspaceUiTheme: WorkspaceUiTheme = WorkspaceUiTheme.KODANIMA_MOD,
     val theme: KodanimaTheme = KodanimaTheme.ROXO_BLACK,
     val timelineLayoutMode: TimelineLayoutMode = TimelineLayoutMode.HERITAGE_PROFISSIONAL,
     val tabletSettings: TabletDriverSettings = TabletDriverSettings(),
-    val uiScale: Float = 0.85f,               // Escala de tamanho da interface (0.70x, 0.85x, 1.0x, 1.15x)
+    val uiScale: Float = 0.85f,               // Escala manual quando escala automática está desativada
     val enableChunkCulling: Boolean = true,   // Sistema de chunks: só desenha o que estiver dentro da tela ao dar zoom
     val enableGpuAcceleration: Boolean = true,// Renderização acelerada por hardware GPU Skia
     val lowPowerMode: Boolean = false,        // Otimização para dispositivos com baixa performance

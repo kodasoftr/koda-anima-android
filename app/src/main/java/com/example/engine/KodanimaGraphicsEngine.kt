@@ -2371,17 +2371,19 @@ object KodanimaGraphicsEngine {
         val params = resolveDynamicParams(safeStroke)
         val baseColor = safeStroke.color.toInt()
         val originalAlpha = (baseColor ushr 24) and 0xFF
-        val effStrokeOpacity = ((originalAlpha / 255f) * safeStroke.opacity.takeIf { it.isFinite() }.let { it ?: 1f } * alphaMultiplier).coerceIn(0f, 1f)
-        val isBrushOpacityTool = stroke.tool == ToolType.PEN ||
-            stroke.tool == ToolType.PENCIL ||
-            stroke.tool == ToolType.BRUSH ||
-            stroke.tool == ToolType.BEZIER_PEN ||
-            stroke.tool == ToolType.EYEDROPPER ||
-            stroke.tool == ToolType.MAGIC_WAND
+        val safeOpacity = safeStroke.opacity.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f
+        val safeAlphaMult = alphaMultiplier.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f
+        val effStrokeOpacity = ((originalAlpha / 255f) * safeOpacity * safeAlphaMult).coerceIn(0f, 1f)
+        val isBrushOpacityTool = safeStroke.tool == ToolType.PEN ||
+            safeStroke.tool == ToolType.PENCIL ||
+            safeStroke.tool == ToolType.BRUSH ||
+            safeStroke.tool == ToolType.BEZIER_PEN ||
+            safeStroke.tool == ToolType.EYEDROPPER ||
+            safeStroke.tool == ToolType.MAGIC_WAND
         val totalStrokeCeiling = if (isBrushOpacityTool) {
-            (effStrokeOpacity * params.opacityScale).coerceIn(0f, 1f)
-        } else if (stroke.tool == ToolType.BUCKET) {
-            (effStrokeOpacity * stroke.bucketOpacity.coerceIn(0f, 1f)).coerceIn(0f, 1f)
+            (effStrokeOpacity * params.opacityScale.takeIf { it.isFinite() }.let { it ?: 1f }).coerceIn(0f, 1f)
+        } else if (safeStroke.tool == ToolType.BUCKET) {
+            (effStrokeOpacity * safeStroke.bucketOpacity.coerceIn(0f, 1f)).coerceIn(0f, 1f)
         } else {
             effStrokeOpacity
         }
@@ -2396,80 +2398,106 @@ object KodanimaGraphicsEngine {
         }
         val strokeColor = (finalAlpha shl 24) or (baseColor and 0x00FFFFFF)
 
-        val clipPoly = stroke.clipPolygon
+        // Always compute reliable finite point bounds when raw bounds are missing, inverted, or sanitized
+        val needsPointBounds = (safeStroke.tool != ToolType.ERASER && isolateSemiTransparentStroke) ||
+            (safeStroke.clipPolygon != null && safeStroke.clipPolygon.size >= 3 && safeStroke.clipInverted)
+        var ptMinX = safeStroke.minX
+        var ptMinY = safeStroke.minY
+        var ptMaxX = safeStroke.maxX
+        var ptMaxY = safeStroke.maxY
+        if (needsPointBounds && (
+                points !== rawPoints ||
+                    !ptMinX.isFinite() || !ptMinY.isFinite() || !ptMaxX.isFinite() || !ptMaxY.isFinite() ||
+                    ptMinX == Float.MAX_VALUE || ptMaxX == -Float.MAX_VALUE || ptMaxX < ptMinX || ptMaxY < ptMinY
+                )
+        ) {
+            ptMinX = Float.MAX_VALUE; ptMinY = Float.MAX_VALUE
+            ptMaxX = -Float.MAX_VALUE; ptMaxY = -Float.MAX_VALUE
+            for (pt in points) {
+                if (pt.x < ptMinX) ptMinX = pt.x
+                if (pt.y < ptMinY) ptMinY = pt.y
+                if (pt.x > ptMaxX) ptMaxX = pt.x
+                if (pt.y > ptMaxY) ptMaxY = pt.y
+            }
+        }
+
+        val clipPoly = safeStroke.clipPolygon
         val hasClip = clipPoly != null && clipPoly.size >= 3
         if (hasClip) {
             val cp = scratch.clipPath
             cp.reset()
-            if (stroke.clipInverted) {
+            if (safeStroke.clipInverted) {
                 cp.fillType = android.graphics.Path.FillType.EVEN_ODD
-                val boundMinX = min(-8192f, stroke.minX - stroke.brushSize - 256f)
-                val boundMinY = min(-8192f, stroke.minY - stroke.brushSize - 256f)
-                val boundW = max(8192f, max(stroke.clipBoundsWidth, stroke.maxX) + stroke.brushSize + 2048f)
-                val boundH = max(8192f, max(stroke.clipBoundsHeight, stroke.maxY) + stroke.brushSize + 2048f)
+                val safeClipW = if (safeStroke.clipBoundsWidth.isFinite() && safeStroke.clipBoundsWidth > 0f) safeStroke.clipBoundsWidth else 4096f
+                val safeClipH = if (safeStroke.clipBoundsHeight.isFinite() && safeStroke.clipBoundsHeight > 0f) safeStroke.clipBoundsHeight else 4096f
+                val fMinX = if (ptMinX.isFinite() && ptMinX != Float.MAX_VALUE) ptMinX else 0f
+                val fMinY = if (ptMinY.isFinite() && ptMinY != Float.MAX_VALUE) ptMinY else 0f
+                val fMaxX = if (ptMaxX.isFinite() && ptMaxX != -Float.MAX_VALUE) ptMaxX else safeClipW
+                val fMaxY = if (ptMaxY.isFinite() && ptMaxY != -Float.MAX_VALUE) ptMaxY else safeClipH
+                val boundMinX = min(-8192f, fMinX - safeBrushSize - 256f)
+                val boundMinY = min(-8192f, fMinY - safeBrushSize - 256f)
+                val boundW = max(8192f, max(safeClipW, fMaxX) + safeBrushSize + 2048f)
+                val boundH = max(8192f, max(safeClipH, fMaxY) + safeBrushSize + 2048f)
                 cp.addRect(boundMinX, boundMinY, boundW, boundH, android.graphics.Path.Direction.CW)
             } else {
                 cp.fillType = android.graphics.Path.FillType.WINDING
             }
-            cp.moveTo(clipPoly!![0].x, clipPoly[0].y)
-            for (i in 1 until clipPoly.size) {
-                cp.lineTo(clipPoly[i].x, clipPoly[i].y)
+            val validFirst = clipPoly!!.firstOrNull { it.x.isFinite() && it.y.isFinite() }
+            if (validFirst != null) {
+                cp.moveTo(validFirst.x, validFirst.y)
+                for (i in 1 until clipPoly.size) {
+                    val v = clipPoly[i]
+                    if (v.x.isFinite() && v.y.isFinite()) {
+                        cp.lineTo(v.x, v.y)
+                    }
+                }
+                cp.close()
             }
-            cp.close()
             canvas.save()
             canvas.clipPath(cp)
         }
         var strokeSaveLayerCount = -1
         if (isolateSemiTransparentStroke) {
-            var sMinX = stroke.minX
-            var sMinY = stroke.minY
-            var sMaxX = stroke.maxX
-            var sMaxY = stroke.maxY
-            if (sMinX == Float.MAX_VALUE || sMaxX == -Float.MAX_VALUE) {
-                sMinX = Float.MAX_VALUE; sMinY = Float.MAX_VALUE
-                sMaxX = -Float.MAX_VALUE; sMaxY = -Float.MAX_VALUE
-                for (pt in points) {
-                    if (pt.x < sMinX) sMinX = pt.x
-                    if (pt.y < sMinY) sMinY = pt.y
-                    if (pt.x > sMaxX) sMaxX = pt.x
-                    if (pt.y > sMaxY) sMaxY = pt.y
-                }
-            }
-            val pad = safeBrushSize * 1.85f + 16f
+            val pad = safeBrushSize * 2.25f + 24f
             val isoPaint = scratch.strokeIsolationPaint.apply {
                 alpha = (totalStrokeCeiling * 255f).roundToInt().coerceIn(0, 255)
                 colorFilter = null
                 xfermode = null
             }
-            val lL = sMinX - pad
-            val lT = sMinY - pad
-            val lR = sMaxX + pad
-            val lB = sMaxY + pad
+            val lL = ptMinX - pad
+            val lT = ptMinY - pad
+            val lR = ptMaxX + pad
+            val lB = ptMaxY + pad
             if (lL.isFinite() && lT.isFinite() && lR.isFinite() && lB.isFinite() && lR > lL && lB > lT) {
                 strokeSaveLayerCount = canvas.saveLayer(lL, lT, lR, lB, isoPaint)
             }
         }
         try {
-            when (stroke.tool) {
+            when (safeStroke.tool) {
                 ToolType.ERASER -> {
-                    val params = resolveDynamicParams(stroke)
-                    val eraserAlpha = (stroke.opacity * params.opacityScale * 255f).toInt().coerceIn(24, 255)
-                    if (points.size == 1) {
-                        val p = points[0]
-                        val rad = max(1.5f, (stroke.brushSize * params.sizeScale * p.pressure) / 2f)
-                        scratch.eraserFillPaint.alpha = eraserAlpha
-                        canvas.drawCircle(p.x, p.y, rad, scratch.eraserFillPaint)
-                    } else {
-                        val ep = scratch.eraserPaint
-                        ep.alpha = eraserAlpha
-                        val smCount = smoothPointsQuadratic(points, scratch)
-                        val sm = scratch.smoothXYZ
-                        for (i in 1 until smCount) {
-                            val b0 = (i - 1) * 3
-                            val b1 = i * 3
-                            val avgPress = ((sm[b0 + 2] + sm[b1 + 2]) * 0.5f).coerceIn(0.15f, 1.05f)
-                            ep.strokeWidth = max(1.5f, stroke.brushSize * params.sizeScale * avgPress)
-                            canvas.drawLine(sm[b0], sm[b0 + 1], sm[b1], sm[b1 + 1], ep)
+                    val eraserSizeScale = params.sizeScale.takeIf { it.isFinite() }?.coerceIn(0.6f, 1.5f) ?: 1f
+                    // Clean, full-strength erasing at stroke opacity (never degraded by unrelated brush preset opacityScale)
+                    val eraserAlpha = (safeOpacity * safeAlphaMult * 255f).roundToInt().coerceIn(0, 255)
+                    if (eraserAlpha > 0) {
+                        if (points.size == 1) {
+                            val p = points[0]
+                            val rad = max(1.5f, (safeBrushSize * eraserSizeScale * p.pressure.coerceIn(0.15f, 1.25f)) * 0.5f)
+                            scratch.eraserFillPaint.alpha = eraserAlpha
+                            scratch.eraserFillPaint.xfermode = CLEAR_XFERMODE
+                            canvas.drawCircle(p.x, p.y, rad, scratch.eraserFillPaint)
+                        } else {
+                            val ep = scratch.eraserPaint
+                            ep.alpha = eraserAlpha
+                            ep.xfermode = CLEAR_XFERMODE
+                            val smCount = smoothPointsQuadratic(points, scratch)
+                            val sm = scratch.smoothXYZ
+                            for (i in 1 until smCount) {
+                                val b0 = (i - 1) * 3
+                                val b1 = i * 3
+                                val avgPress = ((sm[b0 + 2] + sm[b1 + 2]) * 0.5f).coerceIn(0.15f, 1.15f)
+                                ep.strokeWidth = max(1.5f, safeBrushSize * eraserSizeScale * avgPress)
+                                canvas.drawLine(sm[b0], sm[b0 + 1], sm[b1], sm[b1 + 1], ep)
+                            }
                         }
                     }
                 }
@@ -2688,11 +2716,12 @@ object KodanimaGraphicsEngine {
                 ToolType.PEN, ToolType.PENCIL, ToolType.BRUSH, ToolType.EYEDROPPER, ToolType.MAGIC_WAND -> {
                     drawCustomTexturedBrushStroke(
                         canvas = canvas,
-                        stroke = stroke,
+                        stroke = safeStroke,
                         strokeColor = strokeColor,
                         colorFilterOverride = colorFilterOverride,
                         scratch = scratch,
-                        densityMultiplier = densityMultiplier
+                        densityMultiplier = densityMultiplier,
+                        alreadyIsolated = strokeSaveLayerCount != -1
                     )
                 }
             }
@@ -3794,7 +3823,8 @@ object KodanimaGraphicsEngine {
         strokeColor: Int,
         colorFilterOverride: ColorFilter?,
         scratch: StrokeScratch,
-        densityMultiplier: Float
+        densityMultiplier: Float,
+        alreadyIsolated: Boolean = false
     ) {
         val points = stroke.points
         if (points.isEmpty()) return
@@ -3818,22 +3848,36 @@ object KodanimaGraphicsEngine {
         val baseWidth = stroke.brushSize * params.sizeScale
         val rawStrokeAlpha = (strokeColor ushr 24) and 0xFF
         if (rawStrokeAlpha <= 0 || params.flow <= 0.002f) return
-        val effectiveOrigAlpha = (rawStrokeAlpha * params.flow).roundToInt().coerceIn(1, 255)
+        // Avoid double-multiplying opacity when outer saveLayer already carries stroke opacity
+        val flowFactor = if (alreadyIsolated) (0.55f + 0.45f * params.flow).coerceIn(0.35f, 1.0f) else params.flow
+        val effectiveOrigAlpha = (rawStrokeAlpha * flowFactor).roundToInt().coerceIn(1, 255)
         val rgb = strokeColor and 0x00FFFFFF
         val effColor = (effectiveOrigAlpha shl 24) or rgb
 
         val paint = scratch.strokePaint.apply {
             color = effColor
             colorFilter = colorFilterOverride
+            xfermode = null
+            shader = null
         }
         val fillPaint = scratch.fillPaint.apply {
             color = effColor
             colorFilter = colorFilterOverride
+            xfermode = null
+            shader = null
         }
         val ptPaint = scratch.particlePaint.apply {
             color = effColor
             colorFilter = colorFilterOverride
+            xfermode = null
+            shader = null
         }
+        scratch.layerAlphaPaint.xfermode = null
+        scratch.layerAlphaPaint.shader = null
+        scratch.corePaint.xfermode = null
+        scratch.corePaint.shader = null
+        scratch.haloPaint.xfermode = null
+        scratch.haloPaint.shader = null
 
         // Single tap stamp
         if (points.size == 1) {
@@ -4145,21 +4189,25 @@ object KodanimaGraphicsEngine {
             }
 
             KritaBrushEngineKind.MARKER_CHISEL -> { // Krita Marker Chisel (seam-free translucent saveLayer)
-                var minX = Float.MAX_VALUE; var minY = Float.MAX_VALUE
-                var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
-                for (i in 0 until smCount) {
-                    val sx = sm[i * 3]; val sy = sm[i * 3 + 1]
-                    if (sx < minX) minX = sx; if (sx > maxX) maxX = sx
-                    if (sy < minY) minY = sy; if (sy > maxY) maxY = sy
+                val saveId = if (alreadyIsolated) {
+                    -1
+                } else {
+                    var minX = Float.MAX_VALUE; var minY = Float.MAX_VALUE
+                    var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
+                    for (i in 0 until smCount) {
+                        val sx = sm[i * 3]; val sy = sm[i * 3 + 1]
+                        if (sx < minX) minX = sx; if (sx > maxX) maxX = sx
+                        if (sy < minY) minY = sy; if (sy > maxY) maxY = sy
+                    }
+                    val pad = baseWidth * 1.25f + 4f
+                    val lL = minX - pad; val lT = minY - pad; val lR = maxX + pad; val lB = maxY + pad
+                    if (!lL.isFinite() || !lT.isFinite() || !lR.isFinite() || !lB.isFinite() || lR <= lL || lB <= lT) return
+                    val layerPaint = scratch.innerLayerSavePaint
+                    layerPaint.alpha = (effectiveOrigAlpha * 0.82f).roundToInt().coerceIn(1, 255)
+                    layerPaint.colorFilter = null
+                    layerPaint.xfermode = null
+                    canvas.saveLayer(lL, lT, lR, lB, layerPaint)
                 }
-                val pad = baseWidth * 1.25f + 4f
-                val lL = minX - pad; val lT = minY - pad; val lR = maxX + pad; val lB = maxY + pad
-                if (!lL.isFinite() || !lT.isFinite() || !lR.isFinite() || !lB.isFinite() || lR <= lL || lB <= lT) return
-                val layerPaint = scratch.innerLayerSavePaint
-                layerPaint.alpha = (effectiveOrigAlpha * 0.65f).roundToInt().coerceIn(1, 255)
-                layerPaint.colorFilter = null
-                layerPaint.xfermode = null
-                val saveId = canvas.saveLayer(lL, lT, lR, lB, layerPaint)
                 try {
                     fillPaint.color = (0xFF shl 24) or rgb
                     fillPaint.alpha = 255
@@ -4180,7 +4228,9 @@ object KodanimaGraphicsEngine {
                         canvas.drawLine(sm[b0] - offX * 0.85f, sm[b0 + 1] - offY * 0.85f, sm[b0] + offX * 0.85f, sm[b0 + 1] + offY * 0.85f, paint.apply { alpha = 255; strokeWidth = max(1.5f, halfW * 0.32f) })
                     }
                 } finally {
-                    canvas.restoreToCount(saveId)
+                    if (saveId != -1) {
+                        canvas.restoreToCount(saveId)
+                    }
                 }
             }
 
@@ -4230,21 +4280,25 @@ object KodanimaGraphicsEngine {
             }
 
             KritaBrushEngineKind.BRISTLE_GLAZE -> { // Overhauled Painterly Flat Glaze (seam-free + bristle grooves)
-                var minX = Float.MAX_VALUE; var minY = Float.MAX_VALUE
-                var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
-                for (i in 0 until smCount) {
-                    val sx = sm[i * 3]; val sy = sm[i * 3 + 1]
-                    if (sx < minX) minX = sx; if (sx > maxX) maxX = sx
-                    if (sy < minY) minY = sy; if (sy > maxY) maxY = sy
+                val saveId = if (alreadyIsolated) {
+                    -1
+                } else {
+                    var minX = Float.MAX_VALUE; var minY = Float.MAX_VALUE
+                    var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
+                    for (i in 0 until smCount) {
+                        val sx = sm[i * 3]; val sy = sm[i * 3 + 1]
+                        if (sx < minX) minX = sx; if (sx > maxX) maxX = sx
+                        if (sy < minY) minY = sy; if (sy > maxY) maxY = sy
+                    }
+                    val pad = baseWidth * 1.1f + 4f
+                    val lL = minX - pad; val lT = minY - pad; val lR = maxX + pad; val lB = maxY + pad
+                    if (!lL.isFinite() || !lT.isFinite() || !lR.isFinite() || !lB.isFinite() || lR <= lL || lB <= lT) return
+                    val layerPaint = scratch.innerLayerSavePaint
+                    layerPaint.alpha = (effectiveOrigAlpha * 0.88f).roundToInt().coerceIn(1, 255)
+                    layerPaint.colorFilter = null
+                    layerPaint.xfermode = null
+                    canvas.saveLayer(lL, lT, lR, lB, layerPaint)
                 }
-                val pad = baseWidth * 1.1f + 4f
-                val lL = minX - pad; val lT = minY - pad; val lR = maxX + pad; val lB = maxY + pad
-                if (!lL.isFinite() || !lT.isFinite() || !lR.isFinite() || !lB.isFinite() || lR <= lL || lB <= lT) return
-                val layerPaint = scratch.innerLayerSavePaint
-                layerPaint.alpha = (effectiveOrigAlpha * 0.76f).roundToInt().coerceIn(1, 255)
-                layerPaint.colorFilter = null
-                layerPaint.xfermode = null
-                val saveId = canvas.saveLayer(lL, lT, lR, lB, layerPaint)
                 try {
                     fillPaint.color = (0xFF shl 24) or rgb
                     fillPaint.alpha = 255
@@ -4277,7 +4331,9 @@ object KodanimaGraphicsEngine {
                         canvas.drawLine(x0 + offX * 0.78f, y0 + offY * 0.78f, x1 + offX * 0.78f, y1 + offY * 0.78f, groovePaint)
                     }
                 } finally {
-                    canvas.restoreToCount(saveId)
+                    if (saveId != -1) {
+                        canvas.restoreToCount(saveId)
+                    }
                 }
             }
 
@@ -4342,8 +4398,9 @@ object KodanimaGraphicsEngine {
                 val bmpPaint = scratch.layerAlphaPaint
                 bmpPaint.colorFilter = colorFilterOverride ?: resolveTintFilter(rgb)
                 bmpPaint.xfermode = null
-                val dabAlpha = (effectiveOrigAlpha * 0.22f).roundToInt().coerceIn(1, 95)
-                val mistAlpha = (effectiveOrigAlpha * 0.12f).roundToInt().coerceIn(1, 48)
+                val dabGain = if (alreadyIsolated) 0.42f else 0.28f
+                val dabAlpha = (effectiveOrigAlpha * dabGain).roundToInt().coerceIn(2, 165)
+                val mistAlpha = (effectiveOrigAlpha * (if (alreadyIsolated) 0.20f else 0.14f)).roundToInt().coerceIn(2, 72)
                 val stepDist = max(1.4f, baseWidth * 0.16f)
                 var accum = stepDist
                 var ptCount = 0
@@ -4365,7 +4422,7 @@ object KodanimaGraphicsEngine {
                             val cx = x0 + dx * t; val cy = y0 + dy * t
                             val press = (p0 + (p1 - p0) * t).coerceIn(0.18f, 1.05f)
                             val sprayRad = max(3.5f, baseWidth * 0.92f * press)
-                            bmpPaint.alpha = (dabAlpha * (0.45f + 0.55f * press)).roundToInt().coerceIn(1, 110)
+                            bmpPaint.alpha = (dabAlpha * (0.45f + 0.55f * press)).roundToInt().coerceIn(2, 190)
                             scratch.rectF.set(cx - sprayRad, cy - sprayRad, cx + sprayRad, cy + sprayRad)
                             canvas.drawBitmap(softMask, null, scratch.rectF, bmpPaint)
                             // Ultra-subtle outer mist specks
@@ -4398,7 +4455,7 @@ object KodanimaGraphicsEngine {
                 bmpPaint.colorFilter = colorFilterOverride ?: resolveTintFilter(rgb)
                 bmpPaint.xfermode = null
                 val stepDist = max(1.5f, baseWidth * 0.20f)
-                val dabAlpha = (effectiveOrigAlpha * 0.34f).roundToInt().coerceIn(1, 145)
+                val dabAlpha = (effectiveOrigAlpha * (if (alreadyIsolated) 0.52f else 0.38f)).roundToInt().coerceIn(2, 205)
                 var accum = stepDist
                 for (i in 1 until smCount) {
                     val b0 = (i - 1) * 3; val b1 = i * 3
@@ -5106,7 +5163,8 @@ object KodanimaGraphicsEngine {
      */
     fun computeStrokeContentHash(s: DrawingStroke): Int {
         var h = s.id.hashCode()
-        h = 31 * h + s.authorId.hashCode()
+        // Exclude authorId & raw min/max cached bounds so optimistic CanvasView commits match
+        // ViewModel-stamped strokes with identical visual pixels (prevents post-stroke cache flicker).
         h = 31 * h + s.tool.ordinal
         h = 31 * h + s.color.hashCode()
         h = 31 * h + java.lang.Float.floatToRawIntBits(s.brushSize)
@@ -5118,10 +5176,6 @@ object KodanimaGraphicsEngine {
         h = 31 * h + (if (s.clipInverted) 1 else 0)
         h = 31 * h + java.lang.Float.floatToRawIntBits(s.clipBoundsWidth)
         h = 31 * h + java.lang.Float.floatToRawIntBits(s.clipBoundsHeight)
-        h = 31 * h + java.lang.Float.floatToRawIntBits(s.minX)
-        h = 31 * h + java.lang.Float.floatToRawIntBits(s.minY)
-        h = 31 * h + java.lang.Float.floatToRawIntBits(s.maxX)
-        h = 31 * h + java.lang.Float.floatToRawIntBits(s.maxY)
         h = 31 * h + java.lang.Float.floatToRawIntBits(s.bucketOpacity)
         h = 31 * h + s.bucketFillModeName.hashCode()
         h = 31 * h + s.bucketGradientTypeName.hashCode()
@@ -5139,13 +5193,19 @@ object KodanimaGraphicsEngine {
         h = 31 * h + pCount
         if (pCount > 0) {
             val first = s.points[0]
+            val q1 = s.points[pCount ushr 2]
             val mid = s.points[pCount ushr 1]
+            val q3 = s.points[(pCount * 3) ushr 2]
             val last = s.points[pCount - 1]
             h = 31 * h + java.lang.Float.floatToRawIntBits(first.x)
             h = 31 * h + java.lang.Float.floatToRawIntBits(first.y)
             h = 31 * h + java.lang.Float.floatToRawIntBits(first.pressure)
+            h = 31 * h + java.lang.Float.floatToRawIntBits(q1.x)
+            h = 31 * h + java.lang.Float.floatToRawIntBits(q1.y)
             h = 31 * h + java.lang.Float.floatToRawIntBits(mid.x)
             h = 31 * h + java.lang.Float.floatToRawIntBits(mid.y)
+            h = 31 * h + java.lang.Float.floatToRawIntBits(q3.x)
+            h = 31 * h + java.lang.Float.floatToRawIntBits(q3.y)
             h = 31 * h + java.lang.Float.floatToRawIntBits(last.x)
             h = 31 * h + java.lang.Float.floatToRawIntBits(last.y)
             h = 31 * h + java.lang.Float.floatToRawIntBits(last.pressure)

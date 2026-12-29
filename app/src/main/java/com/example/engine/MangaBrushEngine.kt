@@ -243,7 +243,7 @@ object MangaBrushEngine {
             }
             val nx = -ty
             val ny = tx
-            val halfR = (baseSize * maxScale * points[i].pressure.coerceIn(minFactor, 1.6f)) * 0.5f
+            val halfR = ((baseSize * maxScale * points[i].pressure.coerceIn(minFactor, 1.6f)) * 0.5f)
                 .coerceAtLeast(if (oneBitInk) 0.5f else 0.35f)
             leftX[i] = points[i].x + nx * halfR
             leftY[i] = points[i].y + ny * halfR

@@ -864,12 +864,15 @@ object MediaAssetManager {
             val targetMs = if (durMs > 0L) (bucketMs % durMs) else bucketMs
             val timeUs = targetMs * 1000L
 
+            val isLowRam = HardwareCapabilitiesEngine.currentProfile.isLowRamDevice
+            val targetW = if (isLowRam) 640 else 960
+            val targetH = if (isLowRam) 360 else 540
             val frame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                 mmr.getScaledFrameAtTime(
                     timeUs,
                     MediaMetadataRetriever.OPTION_CLOSEST,
-                    960,
-                    540
+                    targetW,
+                    targetH
                 ) ?: mmr.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
             } else {
                 mmr.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
@@ -879,6 +882,10 @@ object MediaAssetManager {
                 videoFrameCache.put(cacheKey, frame)
             }
             frame
+        } catch (oom: OutOfMemoryError) {
+            videoFrameCache.evictAll()
+            Log.w(TAG, "decodeVideoFrameLocked OOM: ${oom.message}")
+            null
         } catch (e: Exception) {
             Log.w(TAG, "decodeVideoFrameLocked error: ${e.message}")
             null
@@ -894,14 +901,24 @@ object MediaAssetManager {
                 cachedGifDurationMs = (cachedGifMovie?.duration() ?: 1000).coerceAtLeast(100)
             }
             val movie = cachedGifMovie ?: return null
-            val w = movie.width().coerceAtLeast(1)
-            val h = movie.height().coerceAtLeast(1)
+            val rawW = movie.width().coerceAtLeast(1)
+            val rawH = movie.height().coerceAtLeast(1)
+            val maxDim = if (HardwareCapabilitiesEngine.currentProfile.isLowRamDevice) 512 else 1024
+            val maxSide = maxOf(rawW, rawH)
+            val scale = if (maxSide > maxDim) maxDim.toFloat() / maxSide else 1f
+            val w = (rawW * scale).toInt().coerceAtLeast(1)
+            val h = (rawH * scale).toInt().coerceAtLeast(1)
             movie.setTime((bucketMs % cachedGifDurationMs).toInt())
             val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
+            if (scale < 1f) canvas.scale(scale, scale)
             movie.draw(canvas, 0f, 0f)
             videoFrameCache.put(cacheKey, bmp)
             bmp
+        } catch (oom: OutOfMemoryError) {
+            videoFrameCache.evictAll()
+            Log.w(TAG, "decodeGifFrameLocked OOM: ${oom.message}")
+            null
         } catch (e: Exception) {
             Log.w(TAG, "decodeGifFrameLocked error: ${e.message}")
             null

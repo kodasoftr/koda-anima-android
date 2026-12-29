@@ -82,10 +82,12 @@ import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.MaterialTheme
 import com.example.engine.CursorHelper
+import com.example.engine.LocalDeviceUiProfile
 import com.example.engine.NativeRustBridge
 import com.example.engine.PermissionHelper
 import com.example.model.AppScreen
 import com.example.model.AppUiMode
+import com.example.model.DeviceInterfaceOverride
 import com.example.model.LocalAppStrings
 import com.example.model.NetworkTransportMode
 import com.example.model.PressureCurve
@@ -108,6 +110,7 @@ fun SettingsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val strings = LocalAppStrings.current
+    val deviceProfile = LocalDeviceUiProfile.current
     val prefs = uiState.preferences
     val tabletSettings = prefs.tabletSettings
     val context = LocalContext.current
@@ -200,8 +203,11 @@ fun SettingsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = 1040.dp)
-                    .padding(horizontal = 16.dp, vertical = 16.dp)
+                    .widthIn(max = deviceProfile.maxContentWidthDp.dp)
+                    .padding(
+                        horizontal = (16 + deviceProfile.overscanPaddingHorizontalDp).dp,
+                        vertical = (16 + deviceProfile.overscanPaddingVerticalDp).dp
+                    )
                     .navigationBarsPadding(),
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
@@ -334,6 +340,60 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 lineHeight = 16.sp
                             )
+                        }
+                    }
+                }
+
+                // Device Form Factor Profile Selector (Auto / Mobile / Dual-Screen / Tablet / Desktop / Android TV)
+                SectionHeader(
+                    title = "Perfil de Dispositivo",
+                    subtitle = "Ativo agora: ${deviceProfile.formFactor.labelPt} • Escala ${(deviceProfile.recommendedUiScale * 100).toInt()}% • ${deviceProfile.homeGridColumns} colunas"
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DeviceInterfaceOverride.entries.forEach { profileOpt ->
+                        val isSelected = prefs.deviceInterfaceOverride == profileOpt
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .border(
+                                    width = if (isSelected) 2.dp else 1.dp,
+                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                .clickable { viewModel.setDeviceInterfaceOverride(profileOpt) }
+                                .testTag("settings_device_profile_${profileOpt.id}"),
+                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = profileOpt.labelPt,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = profileOpt.subtitlePt,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        lineHeight = 14.sp
+                                    )
+                                }
+                                if (isSelected) {
+                                    Icon(
+                                        Icons.Default.CheckCircle,
+                                        contentDescription = "Selecionado",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -894,20 +954,49 @@ fun SettingsScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Escala de Densidade dos Controles:", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Escala Automática por Tela",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Ajusta automaticamente para celular, dobrável, tablet, desktop e Android TV (${(deviceProfile.recommendedUiScale * 100).toInt()}%).",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = prefs.useAutoDeviceScale,
+                            onCheckedChange = { viewModel.setUseAutoDeviceScale(it) },
+                            modifier = Modifier.testTag("settings_auto_device_scale_switch")
+                        )
+                    }
+
+                    Text("Escala Manual dos Controles:", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
 
                     val scales = listOf(
+                        0.58f to "58% (Android TV 4K / Ultra Compacta)",
+                        0.64f to "64% (Android TV 1080p / Compacta)",
                         0.70f to "70% (Muito Pequena)",
-                        0.85f to "85% (Pequena / Padrão Kodanima)",
+                        0.85f to "85% (Pequena / Desktop / Padrão)",
                         1.00f to "100% (Normal)",
                         1.15f to "115% (Grande)"
                     )
 
                     scales.forEach { (scaleVal, label) ->
-                        val isSelected = Math.abs(prefs.uiScale - scaleVal) < 0.04f
+                        val isSelected = !prefs.useAutoDeviceScale && Math.abs(prefs.uiScale - scaleVal) < 0.03f
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)
                                 .border(1.dp, if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))

@@ -153,6 +153,7 @@ fun ClipModeWorkspace(
     onSelRotate90: () -> Unit = {},
     onSelNewLayer: () -> Unit = {},
     onSelDelete: () -> Unit = {},
+    onSelDeleteOutside: () -> Unit = {},
     onHeaderDragStart: ((panelId: String, title: String, rootXDp: Float, rootYDp: Float) -> Unit)? = null,
     onHeaderDragMove: ((panelId: String, rootXDp: Float, rootYDp: Float) -> Unit)? = null,
     onHeaderDragEnd: ((panelId: String, rootXDp: Float, rootYDp: Float) -> Unit)? = null,
@@ -683,6 +684,7 @@ fun ClipModeWorkspace(
                             onRotate90 = onSelRotate90,
                             onNewLayerFromSelection = onSelNewLayer,
                             onDelete = onSelDelete,
+                            onDeleteOutside = onSelDeleteOutside,
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .padding(bottom = 8.dp, start = 6.dp, end = 6.dp)

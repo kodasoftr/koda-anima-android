@@ -1,12 +1,16 @@
-# Compilação Multiplataforma (KMP) — Android, Windows e Linux
+# Compilação Multiplataforma — Android, Windows (`.exe` Rust) e Linux Debian (`.deb` Rust)
 
-A arquitetura do projeto mantém o app **Android (`:app`)** como módulo principal estável e adiciona módulos **KMP / Compose Multiplatform** opcionais (`-PenableKmpDesktop=true`):
+A arquitetura mantém o app **Android (`:app`)** intacto e separa o núcleo Rust (`rust-core/`) com features independentes:
+- `default = ["android-jni"]` → usado pelo Android NDK (`rust-core/build-ndk.sh`)
+- `desktop-native` → usado pelo app desktop nativo em Rust (`rust-desktop/`) **sem** dependência JNI
 
-- `:app` — Aplicativo Android completo (Kotlin + Jetpack Compose + Rust JNI).
-- `:shared-kmp` — Lógica e modelos compartilhados (`HardwareAccelerationProfile`, `RenderBackendKind`, `SharedStudioMode`, `FpsValidator`, `BrushFormatSupport`).
-- `:platform-windows-hw` — Detecção de CPU/GPU Windows e aceleração (`Vulkan → Direct3D11 → OpenGL → WARP`).
-- `:platform-linux-hw` — Detecção de CPU/GPU Linux e aceleração (**Mesa / OpenGL / Vulkan**).
-- `:desktop-app` — Entrada Compose Multiplatform Desktop (Windows `.msi`/`.exe` e Linux `.deb`/`.AppImage`).
+## Estrutura de Apps por Plataforma
+- **Android (`:app`)**: Kotlin + Jetpack Compose + Rust JNI (`kodanima_core`)
+- **Windows (`.exe`)**: `rust-desktop/` (Rust nativo `eframe/egui` + `wgpu` com **DirectX 12 / DirectX 11 / Vulkan / OpenGL / WARP**)
+- **Linux Debian (`.deb`)**: `rust-desktop/` (Rust nativo `eframe/egui` + `wgpu` com **Mesa / OpenGL / Vulkan / llvmpipe**)
+- **Launcher KMP opcional (`:desktop-app`)**: detecta hardware e inicia automaticamente `kodanima-2d` / `kodanima-2d.exe` quando compilado
+
+---
 
 ## 1. Android
 ```bash
@@ -20,32 +24,48 @@ A arquitetura do projeto mantém o app **Android (`:app`)** como módulo princip
 ./gradlew :app:testDebugUnitTest
 ```
 
-## 2. Linux (executar em um PC Linux com JDK 17+)
-```bash
-# Instalar ferramentas de detecção Mesa/Vulkan (Ubuntu/Debian)
-sudo apt install mesa-utils vulkan-tools libvulkan1 mesa-vulkan-drivers
-
-# Rodar direto
-./gradlew :desktop-app:run -PenableKmpDesktop=true
-
-# Empacotar .deb
-./gradlew :desktop-app:packageDeb -PenableKmpDesktop=true
-
-# Empacotar AppImage / Distribuição portátil
-./gradlew :desktop-app:packageAppImage -PenableKmpDesktop=true
-./gradlew :desktop-app:createDistributable -PenableKmpDesktop=true
-```
-
-## 3. Windows (executar em um PC Windows com JDK 17+ e WiX Toolset para MSI/EXE)
+## 2. Windows (`.exe` nativo Rust + DirectX 12 / Vulkan)
+No PC Windows com **Rust (`rustup` + `cargo`)** e **Visual Studio Build Tools (MSVC)**:
 ```powershell
-# Rodar direto
-.\gradlew.bat :desktop-app:run -PenableKmpDesktop=true
+powershell -ExecutionPolicy Bypass -File rust-desktop\build-windows.ps1
+```
+O executável final será salvo em `rust-desktop\dist-windows\kodanima-2d.exe`.
 
-# Empacotar instalador .msi
-.\gradlew.bat :desktop-app:packageMsi -PenableKmpDesktop=true
+> **Firewall Windows**: libere as portas **TCP 8765**, **TCP 8767** e **UDP 8766** para que aparelhos Android encontrem e desenhem junto com o PC na rede local (ou via Tailscale/ZeroTier/Internet).
 
-# Empacotar executável .exe
-.\gradlew.bat :desktop-app:packageExe -PenableKmpDesktop=true
+## 3. Linux Debian / Ubuntu (`.deb` nativo Rust + Mesa / OpenGL / Vulkan)
+Instale as dependências de build:
+```bash
+sudo apt install build-essential pkg-config libvulkan-dev libgl1-mesa-dev \
+  libx11-dev libwayland-dev libxkbcommon-dev libgtk-3-dev \
+  mesa-vulkan-drivers vulkan-tools mesa-utils
+```
+Gere o pacote `.deb`:
+```bash
+chmod +x rust-desktop/build-linux-deb.sh
+./rust-desktop/build-linux-deb.sh
+```
+Instale o `.deb` gerado em `rust-desktop/target/debian/`:
+```bash
+sudo dpkg -i rust-desktop/target/debian/kodanima-2d_*.deb
+kodanima-2d
 ```
 
-> **Nota**: Os pacotes nativos Windows (`.msi`/`.exe`) e Linux (`.deb`/`.AppImage`) devem ser compilados na respectiva plataforma (limitação do Skiko/jpackage).
+## 4. Desenhar Junto: Android ↔ Windows / Linux (LAN ou Internet)
+O `rust-desktop/src/network_coop.rs` implementa o **mesmo protocolo de rede do Android** (`MultiplayerStudioEngine.kt`):
+- **TCP `8765`**: sincronização em tempo real de traços (`STROKE`), cursores (`CURSOR`), quadros, camadas e desfazer/refazer
+- **UDP `8766`**: descoberta automática (`KODANIMA_ROOM_BEACON_V2`)
+- **TCP `8767`**: porta de controle
+- **mDNS `_kodanima._tcp.local.`**: descoberta zero-config na mesma rede Wi-Fi
+- **Handshake `CHUNKED_V2`**: envio/recebimento de projeto compactado em gzip+base64
+
+Para usar pela **Internet** fora do Wi-Fi local, use o mesmo IP via **Tailscale/ZeroTier** ou redirecionamento de porta **TCP 8765** no roteador e informe `IP:Porta` na tela **Rede LAN / Online** de ambos os dispositivos.
+
+---
+
+## 5. Paridade de Interface (Kotlin → Rust)
+O app `rust-desktop/` transcreve em Rust nativo:
+- **Home**: abas `Animação 2D (.koda2d)` e `Manga Studio (.khq)`, grade responsiva, 2 botões quadrados arredondados minimalistas (Importar e Criar), modal com FPS digitável, banner LAN e 3 Rodas de Tema.
+- **Editor**: os **5 modos** (`Kodanima Mod`, `Tony Mode`, `Clip Mode EX`, `Clip Neo`, `Flax Neo`), 15 ferramentas com ícones vetoriais, estabilizador nativo Rust, prévia em waveform dos sub-pincéis, seletor HSV, Navigator, camadas e pastas, linha do tempo (F5/F6/F7) e **botão único** de importação de pincel (`.kpp` / `.sut` / `.abr`).
+- **Manga Studio**: páginas, quadros Koma, screentone real em Rust (`eval_screentone_dot_mask`), balões de fala, tinta 1-bit, borracha, laço (apagar dentro ou fora) e exportação PNG.
+- **Configurações**: Mobile/PC, perfil de dispositivo, escala automática (58% TV até 115%), 12 temas de cores exatos, 12 idiomas, curva/níveis de mesa digitalizadora, diagnóstico DirectX/Mesa/Vulkan, perfil de energia (`ECO`/`NORMAL`/`TURBO`) e atalhos.

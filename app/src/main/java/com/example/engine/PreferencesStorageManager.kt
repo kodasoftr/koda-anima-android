@@ -34,6 +34,8 @@ object PreferencesStorageManager {
 
     // Keys
     private const val KEY_UI_MODE = "pref_ui_mode"
+    private const val KEY_DEVICE_INTERFACE_OVERRIDE = "pref_device_interface_override"
+    private const val KEY_USE_AUTO_DEVICE_SCALE = "pref_use_auto_device_scale"
     private const val KEY_WORKSPACE_UI_THEME = "pref_workspace_ui_theme"
     private const val KEY_THEME_ID = "pref_theme_id"
     private const val KEY_TIMELINE_LAYOUT = "pref_timeline_layout"
@@ -91,7 +93,7 @@ object PreferencesStorageManager {
         val timelineLayoutMode = TimelineLayoutMode.values().firstOrNull { it.id == tlLayoutId }
             ?: TimelineLayoutMode.HERITAGE_PROFISSIONAL
 
-        val uiScale = sp.getFloat(KEY_UI_SCALE, 0.85f).coerceIn(0.6f, 1.3f)
+        val uiScale = sp.getFloat(KEY_UI_SCALE, 0.85f).coerceIn(0.55f, 1.3f)
         val chunkCulling = sp.getBoolean(KEY_CHUNK_CULLING, true)
         val gpuAccel = sp.getBoolean(KEY_GPU_ACCEL, true)
         val lowPower = sp.getBoolean(KEY_LOW_POWER, false)
@@ -135,8 +137,15 @@ object PreferencesStorageManager {
             mouseScrollZoomEnabled = mouseZoom
         )
 
+        val deviceOverride = com.example.model.DeviceInterfaceOverride.fromId(
+            sp.getString(KEY_DEVICE_INTERFACE_OVERRIDE, com.example.model.DeviceInterfaceOverride.AUTO.id)
+        )
+        val useAutoDeviceScale = sp.getBoolean(KEY_USE_AUTO_DEVICE_SCALE, true)
+
         return AppPreferences(
             uiMode = uiMode,
+            deviceInterfaceOverride = deviceOverride,
+            useAutoDeviceScale = useAutoDeviceScale,
             workspaceUiTheme = com.example.model.WorkspaceUiTheme.fromId(
                 sp.getString(KEY_WORKSPACE_UI_THEME, com.example.model.WorkspaceUiTheme.KODANIMA_MOD.id)
             ),
@@ -442,6 +451,8 @@ object PreferencesStorageManager {
 
         sp.edit()
             .putString(KEY_UI_MODE, preferences.uiMode.name)
+            .putString(KEY_DEVICE_INTERFACE_OVERRIDE, preferences.deviceInterfaceOverride.id)
+            .putBoolean(KEY_USE_AUTO_DEVICE_SCALE, preferences.useAutoDeviceScale)
             .putString(KEY_WORKSPACE_UI_THEME, preferences.workspaceUiTheme.id)
             .putInt(KEY_THEME_ID, preferences.theme.id)
             .putInt(KEY_TIMELINE_LAYOUT, preferences.timelineLayoutMode.id)

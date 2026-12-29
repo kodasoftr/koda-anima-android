@@ -52,6 +52,31 @@ object MangaExportShareEngine {
         page: MangaPage,
         maxDimensionPx: Int = 4096
     ): Bitmap {
+        val lowRamCap = if (HardwareCapabilitiesEngine.currentProfile.isLowRamDevice) {
+            minOf(maxDimensionPx, 2048)
+        } else {
+            maxDimensionPx
+        }
+        val attempts = listOf(lowRamCap, minOf(lowRamCap, 2048), 1280).distinct()
+        var lastError: OutOfMemoryError? = null
+        for (targetMax in attempts) {
+            try {
+                return renderFullPageBitmapInternal(context, project, page, targetMax)
+            } catch (oom: OutOfMemoryError) {
+                lastError = oom
+                KodanimaBitmapPool.clear()
+                MangaLayerCompositor.clearCache()
+            }
+        }
+        throw lastError ?: OutOfMemoryError("Memória insuficiente para renderizar a página.")
+    }
+
+    private fun renderFullPageBitmapInternal(
+        context: Context?,
+        project: MangaProject,
+        page: MangaPage,
+        maxDimensionPx: Int
+    ): Bitmap {
         val maxSide = maxOf(page.widthPx, page.heightPx).coerceAtLeast(1)
         val scale = if (maxSide > maxDimensionPx) maxDimensionPx.toFloat() / maxSide else 1f
         val outW = (page.widthPx * scale).toInt().coerceAtLeast(64)

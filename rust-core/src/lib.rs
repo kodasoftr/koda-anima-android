@@ -13,6 +13,7 @@ pub mod frame_interp;
 pub mod hardware_backend;
 pub mod hybrid_renderer;
 pub mod i18n;
+#[cfg(feature = "android-jni")]
 pub mod jni_bridge;
 pub mod khq_format;
 pub mod krita_brush_engine;
@@ -36,6 +37,19 @@ pub mod mode_engines;
 pub mod selection_engine;
 pub mod workspace_studio;
 
+#[cfg(feature = "desktop-native")]
+pub fn desktop_core_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+#[cfg(feature = "desktop-native")]
+pub fn probe_desktop_hardware_summary(supports_vulkan: bool, gl_major: i32, renderer_hint: &str) -> hardware_backend::HardwareCapabilitiesReport {
+    hardware_backend::probe_hardware_report(supports_vulkan, gl_major, renderer_hint)
+}
+
+#[cfg(feature = "android-jni")]
+mod android_jni_exports {
+use super::*;
 use jni::objects::{JByteArray, JByteBuffer, JClass, JFloatArray, JIntArray, JObject, JString};
 use jni::sys::{jboolean, jfloat, jint, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
@@ -2262,4 +2276,5 @@ pub extern "system" fn Java_com_example_engine_NativeRustBridge_nativeBrushTipMa
         env.byte_array_from_slice(&mask.alpha).unwrap_or_default()
     })
 }
+} // mod android_jni_exports
 

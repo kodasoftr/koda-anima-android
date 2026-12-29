@@ -73,26 +73,32 @@ class BluetoothCoopManager(
         @SuppressLint("MissingPermission")
         override fun onReceive(ctx: Context, intent: Intent) {
             if (intent.action == BluetoothDevice.ACTION_FOUND) {
-                @Suppress("DEPRECATION")
-                val device = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
-                } else {
-                    intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE) as? BluetoothDevice
-                } ?: return
-                val addr = device.address ?: return
-                val devName = try { device.name ?: addr } catch (_: SecurityException) { addr }
-                val bonded = try { device.bondState == BluetoothDevice.BOND_BONDED } catch (_: SecurityException) { false }
-                discoveredMap[addr] = BluetoothPeerItem(devName, addr, bonded)
-                onDevicesUpdated(discoveredMap.values.toList())
+                try {
+                    @Suppress("DEPRECATION")
+                    val device = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                    } else {
+                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE) as? BluetoothDevice
+                    } ?: return
+                    val addr = try { device.address } catch (_: Throwable) { null } ?: return
+                    val devName = try { device.name ?: addr } catch (_: Throwable) { addr }
+                    val bonded = try { device.bondState == BluetoothDevice.BOND_BONDED } catch (_: Throwable) { false }
+                    discoveredMap[addr] = BluetoothPeerItem(devName, addr, bonded)
+                    onDevicesUpdated(discoveredMap.values.toList())
+                } catch (_: Throwable) {
+                    // Ignore malformed Bluetooth broadcasts on OEM stacks
+                }
             }
         }
     }
 
-    fun isBluetoothEnabled(): Boolean = adapter?.isEnabled == true
+    fun isBluetoothEnabled(): Boolean = runCatching {
+        adapter?.isEnabled == true
+    }.getOrDefault(false)
 
     @SuppressLint("MissingPermission")
     fun refreshPairedAndScan() {
-        val bt = adapter ?: run {
+        val bt = runCatching { adapter }.getOrNull() ?: run {
             onStatusMessage("Bluetooth não disponível neste dispositivo.")
             return
         }
@@ -100,15 +106,18 @@ class BluetoothCoopManager(
             onStatusMessage("Permissão de Bluetooth necessária para parear sem roteador.")
             return
         }
-        if (!bt.isEnabled) {
+        val enabled = runCatching { bt.isEnabled }.getOrDefault(false)
+        if (!enabled) {
             onStatusMessage("Ative o Bluetooth do celular para conectar sem Wi-Fi.")
             return
         }
         try {
             bt.bondedDevices?.forEach { dev ->
-                discoveredMap[dev.address] = BluetoothPeerItem(
-                    name = dev.name ?: dev.address,
-                    address = dev.address,
+                val addr = runCatching { dev.address }.getOrNull() ?: return@forEach
+                val name = runCatching { dev.name ?: addr }.getOrDefault(addr)
+                discoveredMap[addr] = BluetoothPeerItem(
+                    name = name,
+                    address = addr,
                     isBonded = true
                 )
             }
@@ -127,8 +136,10 @@ class BluetoothCoopManager(
             bt.startDiscovery()
             startBleScan(bt)
             onStatusMessage("Procurando aparelhos Bluetooth (Clássico + BLE) próximos...")
-        } catch (e: SecurityException) {
+        } catch (_: SecurityException) {
             onStatusMessage("Permissão Bluetooth negada.")
+        } catch (e: Throwable) {
+            onStatusMessage("Bluetooth indisponível neste dispositivo (${e.javaClass.simpleName}).")
         }
     }
 

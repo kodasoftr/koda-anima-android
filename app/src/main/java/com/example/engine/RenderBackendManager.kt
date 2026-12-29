@@ -54,15 +54,25 @@ object RamBudgetManager {
             }
         }
 
-        // Dynamic ceiling calibrated by available RAM and JVM maxMemory
-        val heapMaxMb = (Runtime.getRuntime().maxMemory() / (1024L * 1024L)).coerceAtLeast(128L)
-        val safeFractionMb = max(32L, minOf(availMb / 6L, heapMaxMb / 3L))
-        val scale = if (lowMem) 0.55f else 1.0f
+        // Dynamic ceiling calibrated by available RAM and JVM maxMemory so low-RAM/TV boxes stay light
+        val heapMaxMb = (Runtime.getRuntime().maxMemory() / (1024L * 1024L)).coerceAtLeast(96L)
+        val constrainedHeap = lowMem || heapMaxMb <= 192L
+        val safeFractionMb = max(16L, minOf(availMb / 6L, heapMaxMb / 3L))
+        val scale = when {
+            lowMem -> 0.45f
+            constrainedHeap -> 0.65f
+            else -> 1.0f
+        }
 
-        val bitmapPoolBytes = ((safeFractionMb * 0.40f * scale).toInt().coerceIn(12, 96)) * 1024 * 1024
-        val tileCacheBytes = ((safeFractionMb * 0.35f * scale).toInt().coerceIn(10, 72)) * 1024 * 1024
-        val sparsePageBytes = ((safeFractionMb * 0.45f * scale).toInt().coerceIn(16, 128)) * 1024 * 1024
-        val mangaPageBytes = ((safeFractionMb * 0.30f * scale).toInt().coerceIn(12, 96)) * 1024 * 1024
+        val minBitmapMb = if (constrainedHeap) 6 else 12
+        val minTileMb = if (constrainedHeap) 6 else 10
+        val minSparseMb = if (constrainedHeap) 8 else 16
+        val minMangaMb = if (constrainedHeap) 6 else 12
+
+        val bitmapPoolBytes = ((safeFractionMb * 0.40f * scale).toInt().coerceIn(minBitmapMb, 96)) * 1024 * 1024
+        val tileCacheBytes = ((safeFractionMb * 0.35f * scale).toInt().coerceIn(minTileMb, 72)) * 1024 * 1024
+        val sparsePageBytes = ((safeFractionMb * 0.45f * scale).toInt().coerceIn(minSparseMb, 128)) * 1024 * 1024
+        val mangaPageBytes = ((safeFractionMb * 0.30f * scale).toInt().coerceIn(minMangaMb, 96)) * 1024 * 1024
 
         return GlobalRamBudget(
             totalRamMb = totalMb,

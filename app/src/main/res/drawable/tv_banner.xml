@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 320x180dp proportional Android TV launcher banner -->
+    <item android:width="320dp" android:height="180dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="135"
+                android:startColor="#FF0E111B"
+                android:centerColor="#FF1B1933"
+                android:endColor="#FF0D2B38" />
+        </shape>
+    </item>
+    <item
+        android:width="304dp"
+        android:height="164dp"
+        android:gravity="center">
+        <shape android:shape="rectangle">
+            <corners android:radius="14dp" />
+            <stroke
+                android:width="2dp"
+                android:color="#55987EDC" />
+        </shape>
+    </item>
+    <item
+        android:width="92dp"
+        android:height="92dp"
+        android:gravity="center"
+        android:drawable="@drawable/ic_kodanima_k" />
+</layer-list>
