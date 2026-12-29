@@ -18,6 +18,16 @@ if [[ "$ARCH" == "arm64" ]]; then
   TARGET="aarch64-unknown-linux-gnu"
 fi
 
+if [[ "${1:-}" == "--clean" ]]; then
+  echo "==> Limpando cache antigo de kodanima-desktop / desktop-ui..."
+  cargo clean -p kodanima-desktop -p desktop-ui
+fi
+
+if [[ ! -f "$ROOT_DIR/assets/icons/ic_kodanima_k.png" ]]; then
+  echo "ERRO: Asset obrigatório ausente: assets/icons/ic_kodanima_k.png" >&2
+  exit 1
+fi
+
 echo "==> Compilando workspace Rust ($TARGET, release)..."
 cargo build --release --target "$TARGET" -p kodanima-desktop -p kodanima-debian
 

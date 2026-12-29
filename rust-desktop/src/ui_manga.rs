@@ -114,6 +114,44 @@ pub fn show_manga_editor(
     let mut action = None;
     if st.active_page >= project.pages.len() { st.active_page = 0; }
 
+    // Manga keyboard shortcuts
+    if !ctx.wants_keyboard_input() {
+        ctx.input(|i| {
+            if i.key_pressed(egui::Key::P) { st.active_tool = ToolType::Pen; }
+            if i.key_pressed(egui::Key::B) { st.active_tool = ToolType::Brush; }
+            if i.key_pressed(egui::Key::E) { st.active_tool = ToolType::Eraser; }
+            if i.key_pressed(egui::Key::L) { st.active_tool = ToolType::Lasso; }
+            if i.key_pressed(egui::Key::G) { st.active_tool = ToolType::Bucket; }
+            if i.key_pressed(egui::Key::I) { st.active_tool = ToolType::Eyedropper; }
+            if i.key_pressed(egui::Key::T) { st.active_tool = ToolType::Text; }
+            if i.key_pressed(egui::Key::U) { st.active_tool = ToolType::Line; }
+            if i.key_pressed(egui::Key::R) { st.active_tool = ToolType::Rectangle; }
+            if i.key_pressed(egui::Key::O) { st.active_tool = ToolType::Circle; }
+            if i.key_pressed(egui::Key::OpenBracket) { st.brush_size = (st.brush_size - 1.0).max(1.0); }
+            if i.key_pressed(egui::Key::CloseBracket) { st.brush_size = (st.brush_size + 1.0).min(50.0); }
+            if i.key_pressed(egui::Key::X) {
+                let cur = st.active_color_argb();
+                st.set_color_from_argb(st.bg_color_argb);
+                st.bg_color_argb = cur;
+            }
+            if i.key_pressed(egui::Key::Num0) { st.zoom = 1.0; }
+            if i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::Z) {
+                if let Some(page) = project.pages.get_mut(st.active_page) {
+                    if let Some(s) = st.redo_stack.pop() { page.strokes.push(s); }
+                }
+            } else if i.modifiers.ctrl && i.key_pressed(egui::Key::Z) {
+                if let Some(page) = project.pages.get_mut(st.active_page) {
+                    if let Some(s) = page.strokes.pop() { st.redo_stack.push(s); }
+                }
+            }
+            if i.modifiers.ctrl && i.key_pressed(egui::Key::Y) {
+                if let Some(page) = project.pages.get_mut(st.active_page) {
+                    if let Some(s) = st.redo_stack.pop() { page.strokes.push(s); }
+                }
+            }
+        });
+    }
+
     // Top Toolbar with embedded SVG icons
     egui::TopBottomPanel::top("manga_topbar")
         .exact_height(42.0)
@@ -239,6 +277,8 @@ pub fn show_manga_editor(
                     });
                 });
                 ui.add_space(4.0);
+                let mut del_page_idx = None;
+                let pages_len = project.pages.len();
                 for (i, p) in project.pages.iter().enumerate() {
                     let sel = i == st.active_page;
                     Frame::none()
@@ -261,9 +301,21 @@ pub fn show_manga_editor(
                                     st.active_page = i;
                                     st.active_panel = 0;
                                 }
+                                if pages_len > 1 {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if icon_button(ui, atlas, EmbeddedIcon::UiTrash, Vec2::splat(18.0), false, "Excluir página", colors).clicked() {
+                                            del_page_idx = Some(i);
+                                        }
+                                    });
+                                }
                             });
                         });
                     ui.add_space(3.0);
+                }
+                if let Some(dpi) = del_page_idx {
+                    project.pages.remove(dpi);
+                    if st.active_page >= project.pages.len() { st.active_page = project.pages.len() - 1; }
+                    st.active_panel = 0;
                 }
 
                 ui.separator();
@@ -282,12 +334,44 @@ pub fn show_manga_editor(
                             }
                         });
                     });
+                    // Quick Koma Layout Presets
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
+                        if ui.small_button("2 Div.").on_hover_text("Layout 2 quadros").clicked() {
+                            page.panels = vec![
+                                MangaPanel { id: Uuid::new_v4().to_string(), x: 0.06, y: 0.05, w: 0.88, h: 0.43, border_width: 3.0, has_screentone: false, tone_density: 0.25, tone_lpi: 55.0 },
+                                MangaPanel { id: Uuid::new_v4().to_string(), x: 0.06, y: 0.51, w: 0.88, h: 0.44, border_width: 3.0, has_screentone: false, tone_density: 0.25, tone_lpi: 55.0 },
+                            ];
+                            st.active_panel = 0;
+                        }
+                        if ui.small_button("3 Quadros").on_hover_text("Layout clássico 3 quadros").clicked() {
+                            page.panels = vec![
+                                MangaPanel { id: Uuid::new_v4().to_string(), x: 0.06, y: 0.05, w: 0.88, h: 0.38, border_width: 3.0, has_screentone: false, tone_density: 0.25, tone_lpi: 55.0 },
+                                MangaPanel { id: Uuid::new_v4().to_string(), x: 0.06, y: 0.46, w: 0.42, h: 0.49, border_width: 3.0, has_screentone: true, tone_density: 0.25, tone_lpi: 55.0 },
+                                MangaPanel { id: Uuid::new_v4().to_string(), x: 0.52, y: 0.46, w: 0.42, h: 0.49, border_width: 3.0, has_screentone: false, tone_density: 0.25, tone_lpi: 55.0 },
+                            ];
+                            st.active_panel = 0;
+                        }
+                        if ui.small_button("4-Koma").on_hover_text("Tirinha vertical 4 quadros").clicked() {
+                            page.panels = (0..4).map(|k| MangaPanel {
+                                id: Uuid::new_v4().to_string(),
+                                x: 0.14, y: 0.04 + k as f32 * 0.235, w: 0.72, h: 0.21,
+                                border_width: 2.8, has_screentone: false, tone_density: 0.22, tone_lpi: 55.0,
+                            }).collect();
+                            st.active_panel = 0;
+                        }
+                    });
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
                         for pi in 0..page.panels.len() {
                             if ui.selectable_label(st.active_panel == pi, format!("Q{}", pi + 1)).clicked() {
                                 st.active_panel = pi;
                             }
+                        }
+                        if page.panels.len() > 1 && ui.small_button("Remover Q").clicked() {
+                            let rem = st.active_panel.min(page.panels.len() - 1);
+                            page.panels.remove(rem);
+                            if st.active_panel >= page.panels.len() { st.active_panel = page.panels.len() - 1; }
                         }
                     });
                     if let Some(panel) = page.panels.get_mut(st.active_panel) {
@@ -297,6 +381,10 @@ pub fn show_manga_editor(
                             slim_slider_f32(ui, "Linhas (LPI)", &mut panel.tone_lpi, 20.0..=90.0, &format!("{:.0}", panel.tone_lpi), colors);
                         }
                         slim_slider_f32(ui, "Borda do Quadro", &mut panel.border_width, 1.0..=8.0, &format!("{:.1} px", panel.border_width), colors);
+                        slim_slider_f32(ui, "Posição X", &mut panel.x, 0.02..=0.85, &format!("{:.0}%", panel.x * 100.0), colors);
+                        slim_slider_f32(ui, "Posição Y", &mut panel.y, 0.02..=0.85, &format!("{:.0}%", panel.y * 100.0), colors);
+                        slim_slider_f32(ui, "Largura", &mut panel.w, 0.12..=0.96, &format!("{:.0}%", panel.w * 100.0), colors);
+                        slim_slider_f32(ui, "Altura", &mut panel.h, 0.10..=0.96, &format!("{:.0}%", panel.h * 100.0), colors);
                     }
 
                     ui.separator();
@@ -312,14 +400,12 @@ pub fn show_manga_editor(
                         });
                     }
                     let mut del_b = None;
-                    for (bi, b) in page.balloons.iter().enumerate() {
+                    for (bi, b) in page.balloons.iter_mut().enumerate() {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(format!("• {}", b.text)).size(11.0).color(colors.text_dim));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if icon_button(ui, atlas, EmbeddedIcon::UiTrash, Vec2::splat(18.0), false, "Remover balão", colors).clicked() {
-                                    del_b = Some(bi);
-                                }
-                            });
+                            ui.add(egui::TextEdit::singleline(&mut b.text).desired_width(ui.available_width() - 28.0));
+                            if icon_button(ui, atlas, EmbeddedIcon::UiTrash, Vec2::splat(18.0), false, "Remover balão", colors).clicked() {
+                                del_b = Some(bi);
+                            }
                         });
                     }
                     if let Some(bi) = del_b { page.balloons.remove(bi); }
@@ -390,24 +476,62 @@ pub fn show_manga_editor(
                     let nx = ((pos.x - sheet_rect.left()) / sheet_rect.width()).clamp(0.0, 1.0);
                     let ny = ((pos.y - sheet_rect.top()) / sheet_rect.height()).clamp(0.0, 1.0);
 
-                    if resp.drag_started_by(egui::PointerButton::Primary) {
-                        module_orchestrator::mark_stroke_started();
-                        if st.clip_to_active_panel {
-                            if let Some(hit_idx) = page.panels.iter().position(|p| nx >= p.x && nx <= p.x + p.w && ny >= p.y && ny <= p.y + p.h) {
-                                st.active_panel = hit_idx;
-                            }
+                    // Single-click tools in Manga Studio: Eyedropper, Bucket (Screentone), Text (Balloon drop)
+                    if resp.clicked_by(egui::PointerButton::Primary) {
+                        if let Some(hit_idx) = page.panels.iter().position(|p| nx >= p.x && nx <= p.x + p.w && ny >= p.y && ny <= p.y + p.h) {
+                            st.active_panel = hit_idx;
                         }
-                        let pv = st.stylus.sample_pressure(ctx, pos, prefs.pressure_curve, prefs.pressure_levels, true);
-                        let stroke_color = if st.active_tool == ToolType::Eraser {
-                            0xFFFFFFFF
-                        } else if page.monochrome_ink {
-                            0xFF000000
+                        if st.active_tool == ToolType::Eyedropper {
+                            let picked = page.strokes.iter().rev()
+                                .find(|s| s.points.iter().any(|p| (p.x - nx).hypot(p.y - ny) < 0.03))
+                                .map(|s| s.color_argb)
+                                .unwrap_or(0xFFFFFFFF);
+                            st.set_color_from_argb(picked);
+                            st.status_msg = format!("Cor capturada: #{:06X}", picked & 0x00FF_FFFF);
+                        } else if st.active_tool == ToolType::Bucket {
+                            if let Some(panel) = page.panels.get_mut(st.active_panel) {
+                                panel.has_screentone = !panel.has_screentone;
+                                st.status_msg = if panel.has_screentone {
+                                    format!("Retícula aplicada em Q{}!", st.active_panel + 1)
+                                } else {
+                                    format!("Retícula removida de Q{}", st.active_panel + 1)
+                                };
+                            }
+                        } else if st.active_tool == ToolType::Text {
+                            let bx = (nx - 0.16).clamp(0.02, 0.64);
+                            let by = (ny - 0.06).clamp(0.02, 0.85);
+                            page.balloons.push(MangaBalloon {
+                                id: Uuid::new_v4().to_string(),
+                                x: bx, y: by, w: 0.34, h: 0.13,
+                                text: st.new_balloon_text.clone(),
+                                style: "speech".to_string(),
+                            });
+                            st.status_msg = "Balão inserido! Arraste para posicionar.".to_string();
+                        }
+                    }
+
+                    if resp.drag_started_by(egui::PointerButton::Primary) {
+                        if matches!(st.active_tool, ToolType::Eyedropper | ToolType::Bucket | ToolType::Text) {
+                            // Handled cleanly on click
                         } else {
-                            st.active_color_argb()
-                        };
-                        let mut ds = DrawingStroke::new(author_id.to_string(), st.active_tool, stroke_color, st.brush_size, st.opacity, 0);
-                        ds.points.push(StrokePoint { x: nx, y: ny, pressure: pv });
-                        st.active_stroke = Some(ds);
+                            module_orchestrator::mark_stroke_started();
+                            if st.clip_to_active_panel {
+                                if let Some(hit_idx) = page.panels.iter().position(|p| nx >= p.x && nx <= p.x + p.w && ny >= p.y && ny <= p.y + p.h) {
+                                    st.active_panel = hit_idx;
+                                }
+                            }
+                            let pv = st.stylus.sample_pressure(ctx, pos, prefs.pressure_curve, prefs.pressure_levels, true);
+                            let stroke_color = if st.active_tool == ToolType::Eraser {
+                                0xFFFFFFFF
+                            } else if page.monochrome_ink {
+                                0xFF000000
+                            } else {
+                                st.active_color_argb()
+                            };
+                            let mut ds = DrawingStroke::new(author_id.to_string(), st.active_tool, stroke_color, st.brush_size, st.opacity, 0);
+                            ds.points.push(StrokePoint { x: nx, y: ny, pressure: pv });
+                            st.active_stroke = Some(ds);
+                        }
                     } else if resp.dragged_by(egui::PointerButton::Primary) {
                         let pv = st.stylus.sample_pressure(ctx, pos, prefs.pressure_curve, prefs.pressure_levels, false);
                         if let Some(ref mut ds) = st.active_stroke {
@@ -569,31 +693,59 @@ pub fn export_manga_page_png(project: &MangaProject, page_index: usize) -> Resul
             }
         }
     }
+    let draw_seg = |img: &mut image::RgbaImage, ax: f32, ay: f32, bx: f32, by: f32, rad: i32, r: u8, g: u8, b: u8| {
+        let steps = (bx - ax).hypot(by - ay).max(1.0) as i32;
+        for k in 0..=steps {
+            let t = k as f32 / steps as f32;
+            let px = (ax + (bx - ax) * t) as i32;
+            let py = (ay + (by - ay) * t) as i32;
+            for dy in -rad..=rad {
+                for dx in -rad..=rad {
+                    if dx * dx + dy * dy <= rad * rad {
+                        let ix = px + dx;
+                        let iy = py + dy;
+                        if ix >= 0 && ix < w as i32 && iy >= 0 && iy < h as i32 {
+                            img.put_pixel(ix as u32, iy as u32, image::Rgba([r, g, b, 255]));
+                        }
+                    }
+                }
+            }
+        }
+    };
     for s in &page.strokes {
         let r = ((s.color_argb >> 16) & 0xFF) as u8;
         let g = ((s.color_argb >> 8) & 0xFF) as u8;
         let b = (s.color_argb & 0xFF) as u8;
-        for pair in s.points.windows(2) {
-            let ax = pair[0].x * w as f32;
-            let ay = pair[0].y * h as f32;
-            let bx = pair[1].x * w as f32;
-            let by = pair[1].y * h as f32;
-            let steps = (bx - ax).hypot(by - ay).max(1.0) as i32;
-            let rad = ((s.brush_size * ((pair[0].pressure + pair[1].pressure) * 0.5)) * 0.55).round().max(1.0) as i32;
-            for k in 0..=steps {
-                let t = k as f32 / steps as f32;
-                let px = (ax + (bx - ax) * t) as i32;
-                let py = (ay + (by - ay) * t) as i32;
-                for dy in -rad..=rad {
-                    for dx in -rad..=rad {
-                        if dx * dx + dy * dy <= rad * rad {
-                            let ix = px + dx;
-                            let iy = py + dy;
-                            if ix >= 0 && ix < w as i32 && iy >= 0 && iy < h as i32 {
-                                img.put_pixel(ix as u32, iy as u32, image::Rgba([r, g, b, 255]));
-                            }
-                        }
-                    }
+        let base_rad = (s.brush_size * 0.55).round().max(1.0) as i32;
+        match s.tool {
+            ToolType::Line if s.points.len() >= 2 => {
+                let a = &s.points[0];
+                let z = &s.points[s.points.len() - 1];
+                draw_seg(&mut img, a.x * w as f32, a.y * h as f32, z.x * w as f32, z.y * h as f32, base_rad, r, g, b);
+            }
+            ToolType::Rectangle if s.points.len() >= 2 => {
+                let (ax, ay) = (s.points[0].x * w as f32, s.points[0].y * h as f32);
+                let (zx, zy) = (s.points[s.points.len() - 1].x * w as f32, s.points[s.points.len() - 1].y * h as f32);
+                draw_seg(&mut img, ax, ay, zx, ay, base_rad, r, g, b);
+                draw_seg(&mut img, zx, ay, zx, zy, base_rad, r, g, b);
+                draw_seg(&mut img, zx, zy, ax, zy, base_rad, r, g, b);
+                draw_seg(&mut img, ax, zy, ax, ay, base_rad, r, g, b);
+            }
+            ToolType::Circle if s.points.len() >= 2 => {
+                let (ax, ay) = (s.points[0].x * w as f32, s.points[0].y * h as f32);
+                let (zx, zy) = (s.points[s.points.len() - 1].x * w as f32, s.points[s.points.len() - 1].y * h as f32);
+                let rad_c = (zx - ax).hypot(zy - ay).max(1.0);
+                let segs = 72;
+                for i in 0..segs {
+                    let t0 = (i as f32 / segs as f32) * std::f32::consts::TAU;
+                    let t1 = ((i + 1) as f32 / segs as f32) * std::f32::consts::TAU;
+                    draw_seg(&mut img, ax + t0.cos() * rad_c, ay + t0.sin() * rad_c, ax + t1.cos() * rad_c, ay + t1.sin() * rad_c, base_rad, r, g, b);
+                }
+            }
+            _ => {
+                for pair in s.points.windows(2) {
+                    let rad = ((s.brush_size * ((pair[0].pressure + pair[1].pressure) * 0.5)) * 0.55).round().max(1.0) as i32;
+                    draw_seg(&mut img, pair[0].x * w as f32, pair[0].y * h as f32, pair[1].x * w as f32, pair[1].y * h as f32, rad, r, g, b);
                 }
             }
         }

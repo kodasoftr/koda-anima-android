@@ -7,9 +7,21 @@
 #   - Visual Studio Build Tools (MSVC + Windows 10/11 SDK)
 #   - Opcional: ffmpeg.exe no PATH para exportação MP4/MOV/WebM/GIF
 
+param([switch]$Clean)
+
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
+
+if ($Clean) {
+    Write-Host "==> Limpando cache antigo de kodanima-desktop / desktop-ui..." -ForegroundColor Yellow
+    cargo clean -p kodanima-desktop -p desktop-ui
+}
+
+$IconAsset = Join-Path $Root "assets\icons\ic_kodanima_k.png"
+if (-not (Test-Path $IconAsset)) {
+    throw "Asset obrigatório ausente: $IconAsset"
+}
 
 Write-Host "==> Compilando workspace Rust para x86_64-pc-windows-msvc (release)..." -ForegroundColor Cyan
 cargo build --release --target x86_64-pc-windows-msvc -p kodanima-desktop -p kodanima-windows

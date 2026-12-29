@@ -4,10 +4,12 @@
 //! - Manual IP:Port connect (works over Internet / Tailscale / ZeroTier / port forwarding)
 //! - Connected peers list & live event log
 
-use egui::{Align, Button, Frame, Layout, Margin, RichText, Rounding, Stroke, Vec2};
+use desktop_ui::{EmbeddedIcon, EmbeddedUiAtlas};
+use egui::{Align, Button, Frame, Layout, Margin, RichText, Rounding, Sense, Stroke, Vec2};
 
 use crate::models::{ConnectedPeer, DiscoveredRoom, UserAccount, DEFAULT_TCP_PORT};
 use crate::theme::{argb_to_color32, WorkspaceColors};
+use crate::ui_widgets::icon_button;
 
 pub struct NetworkUiState {
     pub room_name: String,
@@ -37,6 +39,7 @@ pub fn show_network_studio(
     ctx: &egui::Context,
     st: &mut NetworkUiState,
     user: &mut UserAccount,
+    atlas: &EmbeddedUiAtlas,
     colors: &WorkspaceColors,
     local_ip: &str,
     is_hosting: bool,
@@ -53,17 +56,19 @@ pub fn show_network_studio(
         .frame(Frame::none().fill(colors.header).inner_margin(Margin::symmetric(12.0, 6.0)).stroke(Stroke::new(1.0, colors.border)))
         .show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
-                if ui.small_button("← Home").clicked() {
+                if icon_button(ui, atlas, EmbeddedIcon::NavHome, Vec2::splat(30.0), false, "Voltar para Home", colors).clicked() {
                     action = Some(NetworkAction::BackHome);
                 }
                 ui.separator();
-                ui.label(RichText::new("🌐 Rede LAN / Internet — Cooperação com Android").strong().color(colors.text));
+                let (ic_r, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                atlas.draw_tinted_icon(ui, ic_r, EmbeddedIcon::NetLan, colors.accent);
+                ui.label(RichText::new("Rede LAN / Internet — Cooperação com Android").strong().color(colors.text));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if is_connected || is_hosting {
                         if ui.add(Button::new(RichText::new("Desconectar").color(egui::Color32::WHITE)).fill(colors.danger)).clicked() {
                             action = Some(NetworkAction::Disconnect);
                         }
-                        if ui.add(Button::new(RichText::new("Desenhar Juntos →").color(colors.accent_fg)).fill(colors.accent)).clicked() {
+                        if ui.add(Button::new(RichText::new("Desenhar Juntos").color(colors.accent_fg)).fill(colors.accent)).clicked() {
                             action = Some(NetworkAction::OpenEditor);
                         }
                     }
@@ -97,7 +102,7 @@ pub fn show_network_studio(
                         action = Some(NetworkAction::HostRoom(st.room_name.clone()));
                     }
                     if is_hosting {
-                        ui.label(RichText::new(format!("✔ Compartilhe este IP com Android/PC: {}:{}", local_ip, DEFAULT_TCP_PORT)).color(colors.accent));
+                        ui.label(RichText::new(format!("ATIVO — Compartilhe este IP com Android/PC: {}:{}", local_ip, DEFAULT_TCP_PORT)).color(colors.accent));
                     }
                 });
 

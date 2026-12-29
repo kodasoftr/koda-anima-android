@@ -67,7 +67,10 @@ pub struct EditorUiState {
     pub undo_stack: Vec<(usize, usize, DrawingStroke)>,
     pub redo_stack: Vec<(usize, usize, DrawingStroke)>,
     pub status_toast: String,
+    pub toast_timer_sec: f32,
     pub last_cursor_send: f64,
+    pub pending_move_stroke_idx: Option<usize>,
+    pub last_drag_canvas_pos: Option<Pos2>,
 }
 
 impl Default for EditorUiState {
@@ -107,7 +110,10 @@ impl Default for EditorUiState {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             status_toast: String::new(),
+            toast_timer_sec: 0.0,
             last_cursor_send: 0.0,
+            pending_move_stroke_idx: None,
+            last_drag_canvas_pos: None,
         }
     }
 }
@@ -126,6 +132,11 @@ impl EditorUiState {
 
     pub fn sync_fps_buf(&mut self, fps: u32) {
         self.fps_edit_buf = fps.to_string();
+    }
+
+    pub fn notify(&mut self, msg: impl Into<String>) {
+        self.status_toast = msg.into();
+        self.toast_timer_sec = 3.2;
     }
 }
 
@@ -168,6 +179,15 @@ pub fn show_editor(
     if let Some(f) = project.frames.get(st.active_frame) {
         if st.active_layer >= f.layers.len() {
             st.active_layer = f.layers.len().saturating_sub(1);
+        }
+    }
+
+    if st.toast_timer_sec > 0.0 {
+        st.toast_timer_sec = (st.toast_timer_sec - dt_sec).max(0.0);
+        if st.toast_timer_sec == 0.0 {
+            st.status_toast.clear();
+        } else {
+            ctx.request_repaint();
         }
     }
 
@@ -232,7 +252,35 @@ pub fn show_editor(
                 st.active_frame = pos;
                 actions.push(EditorAction::AddFrameBroadcast { insert_at: pos });
             }
-            if i.modifiers.ctrl && i.key_pressed(egui::Key::Z) {
+            if i.key_pressed(egui::Key::OpenBracket) {
+                st.brush_size = (st.brush_size - 2.0).max(1.0);
+            }
+            if i.key_pressed(egui::Key::CloseBracket) {
+                st.brush_size = (st.brush_size + 2.0).min(120.0);
+            }
+            if i.key_pressed(egui::Key::ArrowLeft) && st.active_frame > 0 {
+                st.active_frame -= 1;
+            }
+            if i.key_pressed(egui::Key::ArrowRight) && st.active_frame + 1 < project.frames.len() {
+                st.active_frame += 1;
+            }
+            if i.key_pressed(egui::Key::Home) {
+                st.active_frame = 0;
+            }
+            if i.key_pressed(egui::Key::End) {
+                st.active_frame = project.frames.len().saturating_sub(1);
+            }
+            if i.key_pressed(egui::Key::Num0) {
+                st.zoom = 1.0;
+                st.pan = Vec2::ZERO;
+            }
+            if i.key_pressed(egui::Key::V) { st.active_tool = ToolType::SelectionArrow; }
+            if i.modifiers.ctrl && i.key_pressed(egui::Key::S) {
+                actions.push(EditorAction::SaveProject);
+            }
+            if i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::Z) {
+                perform_redo(st, project);
+            } else if i.modifiers.ctrl && i.key_pressed(egui::Key::Z) {
                 perform_undo(st, project, &mut actions);
             }
             if i.modifiers.ctrl && i.key_pressed(egui::Key::Y) {
@@ -305,7 +353,8 @@ pub fn show_editor(
                         st.quick_dock.brush_studio_open = true;
                         ui.close_menu();
                     }
-                    if ui.button("Resetar Câmera (100%)").clicked() {
+                    ui.checkbox(&mut prefs.show_rulers, "Guias de Câmera & Regra dos Terços");
+                    if ui.button("Resetar Câmera (0 / 100%)").clicked() {
                         st.zoom = 1.0;
                         st.pan = Vec2::ZERO;
                         ui.close_menu();
@@ -478,26 +527,49 @@ pub fn show_editor(
             painter.rect_filled(paper_rect, Rounding::ZERO, argb_to_color32(project.background_argb));
             painter.rect_stroke(paper_rect, Rounding::ZERO, Stroke::new(1.0, colors.border));
 
+            // Strict canvas clipping painter so strokes never bleed onto dark pasteboard
+            let paper_painter = ui.painter_at(paper_rect);
+
             let sx = paper_rect.width() / project.width.max(1) as f32;
             let sy = paper_rect.height() / project.height.max(1) as f32;
 
             // Onion skin (prev red, next cyan)
             if prefs.onion_skin {
                 if st.active_frame > 0 {
-                    draw_frame_strokes(&painter, &project.frames[st.active_frame - 1], paper_rect, sx, sy, Some(Color32::from_rgba_unmultiplied(235, 65, 65, 72)));
+                    draw_frame_strokes(&paper_painter, &project.frames[st.active_frame - 1], paper_rect, sx, sy, Some(Color32::from_rgba_unmultiplied(235, 65, 65, 72)));
                 }
                 if st.active_frame + 1 < project.frames.len() {
-                    draw_frame_strokes(&painter, &project.frames[st.active_frame + 1], paper_rect, sx, sy, Some(Color32::from_rgba_unmultiplied(40, 175, 240, 68)));
+                    draw_frame_strokes(&paper_painter, &project.frames[st.active_frame + 1], paper_rect, sx, sy, Some(Color32::from_rgba_unmultiplied(40, 175, 240, 68)));
                 }
             }
 
             // Active frame
             if let Some(frame) = project.frames.get(st.active_frame) {
-                draw_frame_strokes(&painter, frame, paper_rect, sx, sy, None);
+                draw_frame_strokes(&paper_painter, frame, paper_rect, sx, sy, None);
             }
 
-            // Stylus / Mouse Drawing
+            // Optional Camera Safe-Frame & Rule-of-Thirds Guides
+            if prefs.show_rulers {
+                let guide_col = Color32::from_rgba_unmultiplied(colors.accent.r(), colors.accent.g(), colors.accent.b(), 110);
+                let safe = paper_rect.shrink2(Vec2::new(paper_rect.width() * 0.08, paper_rect.height() * 0.08));
+                paper_painter.rect_stroke(safe, Rounding::ZERO, Stroke::new(1.0, guide_col));
+                for k in [1.0 / 3.0, 2.0 / 3.0] {
+                    let gx = paper_rect.left() + paper_rect.width() * k;
+                    let gy = paper_rect.top() + paper_rect.height() * k;
+                    paper_painter.line_segment([Pos2::new(gx, paper_rect.top()), Pos2::new(gx, paper_rect.bottom())], Stroke::new(0.8, guide_col));
+                    paper_painter.line_segment([Pos2::new(paper_rect.left(), gy), Pos2::new(paper_rect.right(), gy)], Stroke::new(0.8, guide_col));
+                }
+            }
+
+            // Stylus / Mouse Drawing & Tools
             let primary_down = ui.input(|i| i.pointer.primary_down());
+            let active_layer_editable = project
+                .frames
+                .get(st.active_frame)
+                .and_then(|f| f.layers.get(st.active_layer))
+                .map(|l| l.visible && !l.locked && !l.is_folder)
+                .unwrap_or(false);
+
             if let Some(pos) = resp.interact_pointer_pos() {
                 let cx = (pos.x - paper_rect.left()) / sx;
                 let cy = (pos.y - paper_rect.top()) / sy;
@@ -512,17 +584,57 @@ pub fn show_editor(
                     });
                 }
 
-                if resp.drag_started_by(egui::PointerButton::Primary) {
-                    module_orchestrator::mark_stroke_started();
-                    let p_val = st.stylus.sample_pressure(ctx, pos, prefs.pressure_curve, prefs.pressure_levels, true);
+                // Single-click tools (Eyedropper & Bucket)
+                if resp.clicked_by(egui::PointerButton::Primary) {
                     if st.active_tool == ToolType::Eyedropper {
-                        if let Some(layer) = project.frames.get(st.active_frame).and_then(|f| f.layers.get(st.active_layer)) {
-                            if let Some(hit) = layer.strokes.iter().rev().find(|s| s.points.iter().any(|p| (p.x - cx).hypot(p.y - cy) < 18.0)) {
-                                st.set_color_from_argb(hit.color_argb);
-                                st.status_toast = "Cor capturada!".to_string();
+                        let mut found = None;
+                        if let Some(frame) = project.frames.get(st.active_frame) {
+                            for layer in frame.layers.iter().rev().filter(|l| l.visible && !l.is_folder) {
+                                if let Some(hit) = layer.strokes.iter().rev().find(|s| s.points.iter().any(|p| (p.x - cx).hypot(p.y - cy) < 20.0)) {
+                                    found = Some(hit.color_argb);
+                                    break;
+                                }
                             }
                         }
+                        let picked = found.unwrap_or(project.background_argb);
+                        st.set_color_from_argb(picked);
+                        st.notify(format!("Cor capturada: #{:06X}", picked & 0x00FF_FFFF));
+                    } else if st.active_tool == ToolType::Bucket {
+                        project.background_argb = st.active_color_argb();
+                        st.notify("Fundo preenchido com a cor ativa!");
+                    }
+                }
+
+                if resp.drag_started_by(egui::PointerButton::Primary) {
+                    if st.active_tool == ToolType::Eyedropper {
+                        let mut found = None;
+                        if let Some(frame) = project.frames.get(st.active_frame) {
+                            for layer in frame.layers.iter().rev().filter(|l| l.visible && !l.is_folder) {
+                                if let Some(hit) = layer.strokes.iter().rev().find(|s| s.points.iter().any(|p| (p.x - cx).hypot(p.y - cy) < 20.0)) {
+                                    found = Some(hit.color_argb);
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some(picked) = found {
+                            st.set_color_from_argb(picked);
+                            st.notify(format!("Cor capturada: #{:06X}", picked & 0x00FF_FFFF));
+                        }
+                    } else if st.active_tool == ToolType::Bucket {
+                        project.background_argb = st.active_color_argb();
+                        st.notify("Fundo preenchido com a cor ativa!");
+                    } else if st.active_tool == ToolType::SelectionArrow {
+                        if active_layer_editable {
+                            if let Some(layer) = project.frames.get(st.active_frame).and_then(|f| f.layers.get(st.active_layer)) {
+                                st.pending_move_stroke_idx = layer.strokes.iter().rposition(|s| s.points.iter().any(|p| (p.x - cx).hypot(p.y - cy) < 24.0));
+                                st.last_drag_canvas_pos = Some(Pos2::new(cx, cy));
+                            }
+                        }
+                    } else if !active_layer_editable {
+                        st.notify("Camada oculta, bloqueada ou pasta!");
                     } else {
+                        module_orchestrator::mark_stroke_started();
+                        let p_val = st.stylus.sample_pressure(ctx, pos, prefs.pressure_curve, prefs.pressure_levels, true);
                         let col = if st.active_tool == ToolType::Eraser { 0xFFFFFFFF } else { st.active_color_argb() };
                         let mut ds = DrawingStroke::new(
                             prefs.user.id.clone(),
@@ -536,26 +648,48 @@ pub fn show_editor(
                         st.active_stroke = Some(ds);
                     }
                 } else if resp.dragged_by(egui::PointerButton::Primary) {
-                    let p_val = st.stylus.sample_pressure(ctx, pos, prefs.pressure_curve, prefs.pressure_levels, false);
-                    if let Some(ref mut ds) = st.active_stroke {
-                        if matches!(ds.tool, ToolType::Line | ToolType::Rectangle | ToolType::Circle) {
-                            if ds.points.len() >= 2 {
-                                ds.points[1] = StrokePoint { x: cx, y: cy, pressure: 1.0 };
-                            } else {
-                                ds.points.push(StrokePoint { x: cx, y: cy, pressure: 1.0 });
+                    if st.active_tool == ToolType::SelectionArrow {
+                        if let (Some(si), Some(prev)) = (st.pending_move_stroke_idx, st.last_drag_canvas_pos) {
+                            let dx = cx - prev.x;
+                            let dy = cy - prev.y;
+                            if let Some(layer) = project.frames.get_mut(st.active_frame).and_then(|f| f.layers.get_mut(st.active_layer)) {
+                                if let Some(s) = layer.strokes.get_mut(si) {
+                                    for p in &mut s.points {
+                                        p.x += dx;
+                                        p.y += dy;
+                                    }
+                                }
                             }
+                            st.last_drag_canvas_pos = Some(Pos2::new(cx, cy));
                         } else {
-                            ds.points.push(StrokePoint { x: cx, y: cy, pressure: p_val });
+                            st.pan += resp.drag_delta();
+                        }
+                    } else {
+                        let p_val = st.stylus.sample_pressure(ctx, pos, prefs.pressure_curve, prefs.pressure_levels, false);
+                        if let Some(ref mut ds) = st.active_stroke {
+                            if matches!(ds.tool, ToolType::Line | ToolType::Rectangle | ToolType::Circle) {
+                                if ds.points.len() >= 2 {
+                                    ds.points[1] = StrokePoint { x: cx, y: cy, pressure: 1.0 };
+                                } else {
+                                    ds.points.push(StrokePoint { x: cx, y: cy, pressure: 1.0 });
+                                }
+                            } else {
+                                ds.points.push(StrokePoint { x: cx, y: cy, pressure: p_val });
+                            }
                         }
                     }
                 }
             }
 
             if resp.drag_stopped_by(egui::PointerButton::Primary) {
+                st.pending_move_stroke_idx = None;
+                st.last_drag_canvas_pos = None;
                 st.stylus.on_pen_up();
                 module_orchestrator::record_pen_up();
                 if let Some(mut ds) = st.active_stroke.take() {
-                    if ds.tool == ToolType::Lasso && ds.points.len() >= 3 {
+                    if !active_layer_editable {
+                        // Ignore edits on locked/hidden/folder layers
+                    } else if ds.tool == ToolType::Lasso && ds.points.len() >= 3 {
                         let poly: Vec<[f32; 2]> = ds.points.iter().map(|p| [p.x, p.y]).collect();
                         let erase_out = st.erase_outside_lasso;
                         if let Some(layer) = project.frames.get_mut(st.active_frame).and_then(|f| f.layers.get_mut(st.active_layer)) {
@@ -590,27 +724,25 @@ pub fn show_editor(
                                 .collect();
                         }
                         if let Some(layer) = project.frames.get_mut(st.active_frame).and_then(|f| f.layers.get_mut(st.active_layer)) {
-                            if !layer.locked && !layer.is_folder {
-                                layer.strokes.push(ds.clone());
-                                st.undo_stack.push((st.active_frame, st.active_layer, ds.clone()));
-                                st.redo_stack.clear();
+                            layer.strokes.push(ds.clone());
+                            st.undo_stack.push((st.active_frame, st.active_layer, ds.clone()));
+                            st.redo_stack.clear();
+                            actions.push(EditorAction::StrokeCommitted {
+                                frame_index: st.active_frame,
+                                layer_index: st.active_layer,
+                                stroke: ds.clone(),
+                            });
+                            if prefs.mirror_x {
+                                let mut mirrored = ds;
+                                mirrored.id = uuid::Uuid::new_v4().to_string();
+                                let pw = project.width as f32;
+                                for p in &mut mirrored.points { p.x = pw - p.x; }
+                                layer.strokes.push(mirrored.clone());
                                 actions.push(EditorAction::StrokeCommitted {
                                     frame_index: st.active_frame,
                                     layer_index: st.active_layer,
-                                    stroke: ds.clone(),
+                                    stroke: mirrored,
                                 });
-                                if prefs.mirror_x {
-                                    let mut mirrored = ds;
-                                    mirrored.id = uuid::Uuid::new_v4().to_string();
-                                    let pw = project.width as f32;
-                                    for p in &mut mirrored.points { p.x = pw - p.x; }
-                                    layer.strokes.push(mirrored.clone());
-                                    actions.push(EditorAction::StrokeCommitted {
-                                        frame_index: st.active_frame,
-                                        layer_index: st.active_layer,
-                                        stroke: mirrored,
-                                    });
-                                }
                             }
                         }
                     }
@@ -619,16 +751,16 @@ pub fn show_editor(
 
             if prefs.mirror_x {
                 let cx = paper_rect.center().x;
-                painter.line_segment(
+                paper_painter.line_segment(
                     [Pos2::new(cx, paper_rect.top()), Pos2::new(cx, paper_rect.bottom())],
                     Stroke::new(1.0, colors.accent.linear_multiply(0.55)),
                 );
             }
 
-            // Active stroke preview with variable pressure width
+            // Active stroke preview clipped inside canvas with variable pressure width
             if let Some(ref ds) = st.active_stroke {
                 draw_variable_width_stroke(
-                    &painter,
+                    &paper_painter,
                     ds,
                     paper_rect,
                     sx,
@@ -670,6 +802,15 @@ pub fn show_editor(
             painter.rect_filled(bar_rect, Rounding::same(3.0), Color32::from_gray(70));
             let fill_w = bar_rect.width() * st.stylus.active_pressure.clamp(0.05, 1.0);
             painter.rect_filled(Rect::from_min_size(bar_rect.min, Vec2::new(fill_w, bar_rect.height())), Rounding::same(3.0), colors.accent);
+
+            // Live status toast pill (top-center of canvas)
+            if !st.status_toast.is_empty() && st.toast_timer_sec > 0.0 {
+                let alpha = (st.toast_timer_sec.min(0.6) / 0.6).clamp(0.0, 1.0);
+                let tw = (st.status_toast.chars().count() as f32 * 6.8 + 26.0).clamp(120.0, 420.0);
+                let toast_rect = Rect::from_center_size(Pos2::new(full_rect.center().x, full_rect.top() + 26.0), Vec2::new(tw, 28.0));
+                painter.rect_filled(toast_rect, Rounding::same(14.0), colors.accent.linear_multiply(0.92 * alpha));
+                painter.text(toast_rect.center(), Align2::CENTER_CENTER, &st.status_toast, egui::FontId::proportional(11.5), colors.accent_fg);
+            }
         });
 
     // 8. Draggable Bandeja Flutuante ("Quick Floating Dock" — Android parity!)
@@ -738,7 +879,7 @@ pub fn show_editor(
             for s in &mut layer.strokes {
                 s.color_argb = apply_filter_to_argb(s.color_argb, &st.filter_state);
             }
-            st.status_toast = "Filtro aplicado!".to_string();
+            st.notify("Filtro aplicado na camada ativa!");
         }
     }
 
@@ -868,7 +1009,14 @@ fn render_navigator_panel(ui: &mut egui::Ui, st: &mut EditorUiState, project: &A
         });
     });
     let nw = ui.available_width().max(120.0);
-    let (nav_rect, _) = ui.allocate_exact_size(Vec2::new(nw, 74.0), Sense::hover());
+    let (nav_rect, nav_resp) = ui.allocate_exact_size(Vec2::new(nw, 74.0), Sense::click_and_drag());
+    if nav_resp.dragged() {
+        st.pan -= nav_resp.drag_delta() * (3.2 * st.zoom.max(0.5));
+    }
+    if nav_resp.double_clicked() {
+        st.zoom = 1.0;
+        st.pan = Vec2::ZERO;
+    }
     ui.painter().rect_filled(nav_rect, Rounding::same(6.0), Color32::WHITE);
     ui.painter().rect_stroke(nav_rect, Rounding::same(6.0), Stroke::new(1.0, colors.border));
     if let Some(frame) = project.frames.get(st.active_frame) {
@@ -958,6 +1106,10 @@ fn render_layers_and_folders(
         ui.separator();
         egui::ScrollArea::vertical().id_salt("layers_list").show(ui, |ui| {
             let mut del_idx = None;
+            let mut dup_idx = None;
+            let mut move_up = None;
+            let mut move_dn = None;
+            let len = frame.layers.len();
             for (i, layer) in frame.layers.iter_mut().enumerate().rev() {
                 let sel = i == st.active_layer;
                 Frame::none()
@@ -967,28 +1119,33 @@ fn render_layers_and_folders(
                     .inner_margin(Margin::symmetric(6.0, 4.0))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing = Vec2::new(3.0, 0.0);
+                            ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
                             if icon_button(ui, atlas, EmbeddedIcon::LayerEyeOn, Vec2::splat(20.0), layer.visible, "Visibilidade", colors).clicked() {
                                 layer.visible = !layer.visible;
                             }
                             let ic = if layer.is_folder { EmbeddedIcon::LayerFolder } else { EmbeddedIcon::LayerItem };
                             atlas.draw_tinted_icon(ui, ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover()).0, ic, colors.text_dim);
-                            let short = if layer.name.chars().count() > 14 {
-                                format!("{}…", layer.name.chars().take(13).collect::<String>())
+                            let short = if layer.name.chars().count() > 11 {
+                                format!("{}…", layer.name.chars().take(10).collect::<String>())
                             } else {
                                 layer.name.clone()
                             };
-                            if ui.selectable_label(sel, RichText::new(short).size(11.0)).clicked() {
+                            if ui.selectable_label(sel, RichText::new(short).size(10.5)).clicked() {
                                 st.active_layer = i;
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
-                                if icon_button(ui, atlas, EmbeddedIcon::UiTrash, Vec2::splat(20.0), false, "Excluir camada", colors).clicked() {
+                                ui.spacing_mut().item_spacing = Vec2::new(1.5, 0.0);
+                                if icon_button(ui, atlas, EmbeddedIcon::UiTrash, Vec2::splat(18.0), false, "Excluir camada", colors).clicked() {
                                     del_idx = Some(i);
                                 }
-                                if icon_button(ui, atlas, EmbeddedIcon::LayerLock, Vec2::splat(20.0), layer.locked, "Bloquear camada", colors).clicked() {
+                                if icon_button(ui, atlas, EmbeddedIcon::UiDuplicate, Vec2::splat(18.0), false, "Duplicar camada", colors).clicked() {
+                                    dup_idx = Some(i);
+                                }
+                                if icon_button(ui, atlas, EmbeddedIcon::LayerLock, Vec2::splat(18.0), layer.locked, "Bloquear camada", colors).clicked() {
                                     layer.locked = !layer.locked;
                                 }
+                                if i > 0 && ui.small_button("↓").on_hover_text("Mover abaixo").clicked() { move_dn = Some(i); }
+                                if i + 1 < len && ui.small_button("↑").on_hover_text("Mover acima").clicked() { move_up = Some(i); }
                             });
                         });
                     });
@@ -998,6 +1155,24 @@ fn render_layers_and_folders(
                 if frame.layers.len() > 1 {
                     frame.layers.remove(di);
                     if st.active_layer >= frame.layers.len() { st.active_layer = frame.layers.len() - 1; }
+                }
+            } else if let Some(ci) = dup_idx {
+                let mut copy = frame.layers[ci].clone();
+                copy.id = uuid::Uuid::new_v4().to_string();
+                copy.name = format!("{} (Cópia)", copy.name);
+                frame.layers.insert(ci + 1, copy);
+                st.active_layer = ci + 1;
+            } else if let Some(mi) = move_up {
+                if mi + 1 < frame.layers.len() {
+                    frame.layers.swap(mi, mi + 1);
+                    if st.active_layer == mi { st.active_layer = mi + 1; }
+                    else if st.active_layer == mi + 1 { st.active_layer = mi; }
+                }
+            } else if let Some(mi) = move_dn {
+                if mi > 0 {
+                    frame.layers.swap(mi, mi - 1);
+                    if st.active_layer == mi { st.active_layer = mi - 1; }
+                    else if st.active_layer == mi - 1 { st.active_layer = mi; }
                 }
             }
         });
@@ -1100,8 +1275,17 @@ fn draw_frame_strokes(
 ) {
     for layer in &frame.layers {
         if !layer.visible || layer.is_folder { continue; }
+        let layer_alpha = layer.opacity.clamp(0.0, 1.0);
+        if layer_alpha <= 0.01 { continue; }
         for ds in &layer.strokes {
-            draw_variable_width_stroke(painter, ds, paper_rect, sx, sy, tint);
+            let effective_tint = tint.map(|t| t.linear_multiply(layer_alpha));
+            if effective_tint.is_some() || layer_alpha >= 0.99 {
+                draw_variable_width_stroke(painter, ds, paper_rect, sx, sy, effective_tint);
+            } else {
+                let mut faded = ds.clone();
+                faded.opacity *= layer_alpha;
+                draw_variable_width_stroke(painter, &faded, paper_rect, sx, sy, None);
+            }
         }
     }
 }
@@ -1116,29 +1300,81 @@ pub fn export_active_frame_png(project: &AnimationProject, frame_index: usize) -
 
     let w = project.width.clamp(320, 4096);
     let h = project.height.clamp(320, 4096);
-    let mut img = image::RgbaImage::from_pixel(w, h, image::Rgba([255, 255, 255, 255]));
+    let bg_r = ((project.background_argb >> 16) & 0xFF) as u8;
+    let bg_g = ((project.background_argb >> 8) & 0xFF) as u8;
+    let bg_b = (project.background_argb & 0xFF) as u8;
+    let mut img = image::RgbaImage::from_pixel(w, h, image::Rgba([bg_r, bg_g, bg_b, 255]));
+    let blend_px = |img: &mut image::RgbaImage, ix: i32, iy: i32, r: u8, g: u8, b: u8, a: f32| {
+        if ix >= 0 && ix < w as i32 && iy >= 0 && iy < h as i32 {
+            let p = img.get_pixel_mut(ix as u32, iy as u32);
+            let inv = 1.0 - a;
+            p[0] = (r as f32 * a + p[0] as f32 * inv).clamp(0.0, 255.0) as u8;
+            p[1] = (g as f32 * a + p[1] as f32 * inv).clamp(0.0, 255.0) as u8;
+            p[2] = (b as f32 * a + p[2] as f32 * inv).clamp(0.0, 255.0) as u8;
+            p[3] = 255;
+        }
+    };
+    let draw_seg = |img: &mut image::RgbaImage, x0: f32, y0: f32, x1: f32, y1: f32, rad: i32, r: u8, g: u8, b: u8, a: f32| {
+        let steps = (x1 - x0).hypot(y1 - y0).max(1.0) as i32;
+        for k in 0..=steps {
+            let t = k as f32 / steps as f32;
+            let px = (x0 + (x1 - x0) * t) as i32;
+            let py = (y0 + (y1 - y0) * t) as i32;
+            for dy in -rad..=rad {
+                for dx in -rad..=rad {
+                    if dx * dx + dy * dy <= rad * rad {
+                        blend_px(img, px + dx, py + dy, r, g, b, a);
+                    }
+                }
+            }
+        }
+    };
     for layer in frame.layers.iter().filter(|l| l.visible && !l.is_folder) {
+        let la = layer.opacity.clamp(0.0, 1.0);
+        if la <= 0.01 { continue; }
         for s in &layer.strokes {
             let r = ((s.color_argb >> 16) & 0xFF) as u8;
             let g = ((s.color_argb >> 8) & 0xFF) as u8;
             let b = (s.color_argb & 0xFF) as u8;
-            for pair in s.points.windows(2) {
-                let steps = (pair[1].x - pair[0].x).hypot(pair[1].y - pair[0].y).max(1.0) as i32;
-                for k in 0..=steps {
-                    let t = k as f32 / steps as f32;
-                    let px = (pair[0].x + (pair[1].x - pair[0].x) * t) as i32;
-                    let py = (pair[0].y + (pair[1].y - pair[0].y) * t) as i32;
-                    let rad = ((s.brush_size * ((pair[0].pressure + pair[1].pressure) * 0.5)) * 0.45).round().max(1.0) as i32;
-                    for dy in -rad..=rad {
-                        for dx in -rad..=rad {
-                            if dx * dx + dy * dy <= rad * rad {
-                                let ix = px + dx;
-                                let iy = py + dy;
-                                if ix >= 0 && ix < w as i32 && iy >= 0 && iy < h as i32 {
-                                    img.put_pixel(ix as u32, iy as u32, image::Rgba([r, g, b, 255]));
-                                }
-                            }
-                        }
+            let alpha = (s.opacity * la).clamp(0.02, 1.0);
+            let base_rad = (s.brush_size * 0.45).round().max(1.0) as i32;
+            match s.tool {
+                ToolType::Line if s.points.len() >= 2 => {
+                    let a = &s.points[0];
+                    let z = &s.points[s.points.len() - 1];
+                    draw_seg(&mut img, a.x, a.y, z.x, z.y, base_rad, r, g, b, alpha);
+                }
+                ToolType::Rectangle if s.points.len() >= 2 => {
+                    let a = &s.points[0];
+                    let z = &s.points[s.points.len() - 1];
+                    draw_seg(&mut img, a.x, a.y, z.x, a.y, base_rad, r, g, b, alpha);
+                    draw_seg(&mut img, z.x, a.y, z.x, z.y, base_rad, r, g, b, alpha);
+                    draw_seg(&mut img, z.x, z.y, a.x, z.y, base_rad, r, g, b, alpha);
+                    draw_seg(&mut img, a.x, z.y, a.x, a.y, base_rad, r, g, b, alpha);
+                }
+                ToolType::Circle if s.points.len() >= 2 => {
+                    let a = &s.points[0];
+                    let z = &s.points[s.points.len() - 1];
+                    let radius = (z.x - a.x).hypot(z.y - a.y).max(1.0);
+                    let segs = 72;
+                    for i in 0..segs {
+                        let t0 = (i as f32 / segs as f32) * std::f32::consts::TAU;
+                        let t1 = ((i + 1) as f32 / segs as f32) * std::f32::consts::TAU;
+                        draw_seg(
+                            &mut img,
+                            a.x + t0.cos() * radius,
+                            a.y + t0.sin() * radius,
+                            a.x + t1.cos() * radius,
+                            a.y + t1.sin() * radius,
+                            base_rad,
+                            r, g, b, alpha,
+                        );
+                    }
+                }
+                _ => {
+                    for pair in s.points.windows(2) {
+                        let rad = ((s.brush_size * ((pair[0].pressure + pair[1].pressure) * 0.5)) * 0.45).round().max(1.0) as i32;
+                        draw_seg(&mut img, pair[0].x, pair[0].y, pair[1].x, pair[1].y, rad, r, g, b, alpha);
                     }
                 }
             }

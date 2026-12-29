@@ -303,18 +303,26 @@ impl KodanimaDesktopApp {
             .add_filter("Kodanima Projects", &["koda2d", "khq", "json"])
             .pick_file()
         {
-            if let Ok(text) = fs::read_to_string(&path) {
-                if let Ok(anim) = serde_json::from_str::<AnimationProject>(&text) {
-                    self.anim_projects.push(anim);
-                    self.active_anim_idx = self.anim_projects.len() - 1;
-                    self.screen = AppScreen::Editor;
-                    save_workspace(&self.prefs, &self.anim_projects, &self.manga_projects);
-                } else if let Ok(manga) = serde_json::from_str::<MangaProject>(&text) {
-                    self.manga_projects.push(manga);
-                    self.active_manga_idx = self.manga_projects.len() - 1;
-                    self.screen = AppScreen::MangaEditor;
-                    save_workspace(&self.prefs, &self.anim_projects, &self.manga_projects);
+            match fs::read_to_string(&path) {
+                Ok(text) => {
+                    if let Ok(anim) = serde_json::from_str::<AnimationProject>(&text) {
+                        self.editor_ui.sync_fps_buf(anim.fps);
+                        self.editor_ui.notify(format!("Projeto '{}' importado!", anim.name));
+                        self.anim_projects.push(anim);
+                        self.active_anim_idx = self.anim_projects.len() - 1;
+                        self.screen = AppScreen::Editor;
+                        save_workspace(&self.prefs, &self.anim_projects, &self.manga_projects);
+                    } else if let Ok(manga) = serde_json::from_str::<MangaProject>(&text) {
+                        self.manga_ui.status_msg = format!("Mangá '{}' importado!", manga.name);
+                        self.manga_projects.push(manga);
+                        self.active_manga_idx = self.manga_projects.len() - 1;
+                        self.screen = AppScreen::MangaEditor;
+                        save_workspace(&self.prefs, &self.anim_projects, &self.manga_projects);
+                    } else {
+                        self.push_log("Erro ao importar: formato de projeto inválido.".to_string());
+                    }
                 }
+                Err(e) => self.push_log(format!("Erro ao ler arquivo de projeto: {}", e)),
             }
         }
     }
@@ -382,8 +390,17 @@ impl KodanimaDesktopApp {
             }
 
             self.editor_ui.brush_category = "Brush".to_string();
-            self.editor_ui.active_brush_idx = self.editor_ui.brushes.len() - 1;
-            self.editor_ui.status_toast = format!("{} pincel(is) .{} importado(s) via Rust!", imported, ext);
+            let last_idx = self.editor_ui.brushes.len() - 1;
+            self.editor_ui.active_brush_idx = last_idx;
+            if let Some(b) = self.editor_ui.brushes.get(last_idx) {
+                self.editor_ui.brush_size = b.size;
+                self.editor_ui.stabilization = b.stabilization;
+                self.editor_ui.anti_alias = b.anti_alias;
+                self.manga_ui.brush_size = b.size;
+            }
+            let msg = format!("{} pincel(is) .{} importado(s) via Rust!", imported, ext);
+            self.editor_ui.notify(msg.clone());
+            self.manga_ui.status_msg = msg;
         }
     }
 }
@@ -533,7 +550,7 @@ impl eframe::App for KodanimaDesktopApp {
                         }
                         EditorAction::SaveProject => {
                             save_workspace(&self.prefs, &self.anim_projects, &self.manga_projects);
-                            self.editor_ui.status_toast = "Projeto salvo!".to_string();
+                            self.editor_ui.notify("Projeto salvo!");
                         }
                         EditorAction::ImportBrushFile => self.import_brush_dialog(),
                         EditorAction::ToggleRustModules => {
@@ -541,11 +558,12 @@ impl eframe::App for KodanimaDesktopApp {
                         }
                         EditorAction::ExportFramePng => {
                             module_orchestrator::set_module_enabled(RustModuleId::VideoExport, true);
-                            if let Ok(p) = ui_editor::export_active_frame_png(
+                            match ui_editor::export_active_frame_png(
                                 &self.anim_projects[idx],
                                 self.editor_ui.active_frame,
                             ) {
-                                self.editor_ui.status_toast = format!("PNG salvo: {}", p);
+                                Ok(p) => self.editor_ui.notify(format!("PNG salvo: {}", p)),
+                                Err(e) => self.editor_ui.notify(e),
                             }
                         }
                         EditorAction::StrokeCommitted { frame_index, layer_index, stroke } => {
@@ -622,6 +640,7 @@ impl eframe::App for KodanimaDesktopApp {
                     ctx,
                     &mut self.network_ui,
                     &mut self.prefs.user,
+                    &self.atlas,
                     &colors,
                     &self.hw.lan_ip,
                     self.coop.is_hosting,
