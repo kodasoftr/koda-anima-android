@@ -182,12 +182,24 @@ pub fn show_settings(
                         ui.label(format!("GPU: {} [{}]", hw.gpu_name, hw.gpu_vendor));
                         ui.label(format!("Backend ativo: {}", hw.active_backend));
                         ui.label(format!(
-                            "DX12: {} • DX11: {} • Vulkan: {} • OpenGL: {}",
+                            "DX12: {} • DX11: {} • DX10: {} • DX9: {}",
                             yn(hw.directx12_available),
                             yn(hw.directx11_available),
+                            yn(hw.directx10_available),
+                            yn(hw.directx9_available),
+                        ));
+                        ui.label(format!(
+                            "Vulkan: {} • OpenGL: {}",
                             yn(hw.vulkan_available),
                             yn(hw.opengl_available),
                         ));
+                        if !hw.fallback_chain.is_empty() {
+                            ui.label(
+                                RichText::new(format!("Prioridade: {}", hw.fallback_chain.join(" → ")))
+                                    .size(10.5)
+                                    .color(colors.text_dim),
+                            );
+                        }
                         if let Some(ref m) = hw.mesa_driver {
                             ui.label(format!("Mesa: {}", m));
                         }
@@ -197,7 +209,7 @@ pub fn show_settings(
                         ui.separator();
                         ui.label("Backend preferencial (aplicado ao reiniciar):");
                         ui.horizontal_wrapped(|ui| {
-                            for b in ["AUTO", "DX12", "DX11", "VULKAN", "GL"] {
+                            for b in ["AUTO", "DX12", "DX11", "DX10", "DX9", "VULKAN", "GL"] {
                                 let sel = prefs.preferred_backend.eq_ignore_ascii_case(b);
                                 if ui.selectable_label(sel, b).clicked() {
                                     prefs.preferred_backend = b.to_string();

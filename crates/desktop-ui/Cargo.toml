@@ -1,0 +1,25 @@
+[package]
+name = "desktop-ui"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "1:1 native Rust UI replica of Android ChromeOS/Tablet Kodanima layout with embedded TTF/SVG/PNG assets (include_bytes!), resvg RGBA8 atlas, DPI regeneration, alpha-blend validation, and easing animations"
+
+[dependencies]
+engine-core = { path = "../engine-core", default-features = false, features = ["desktop-native"] }
+platform-hal = { path = "../platform-hal" }
+egui = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+image = { workspace = true }
+resvg = "0.43"
+usvg = "0.43"
+tiny-skia = "0.11"
+wgpu = "22"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+wgpu = { version = "22", features = ["dx12", "vulkan", "gles"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wgpu = { version = "22", features = ["vulkan", "gles"] }

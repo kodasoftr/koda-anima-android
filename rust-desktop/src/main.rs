@@ -105,6 +105,7 @@ struct KodanimaDesktopApp {
     net_logs: Vec<String>,
     show_three_wheels: bool,
     last_frame_time: Option<f64>,
+    atlas: desktop_ui::EmbeddedUiAtlas,
 }
 
 impl KodanimaDesktopApp {
@@ -134,6 +135,7 @@ impl KodanimaDesktopApp {
             net_logs: vec!["Kodanima Desktop iniciado. Escutando salas Android em UDP 8766.".to_string()],
             show_three_wheels: false,
             last_frame_time: None,
+            atlas: desktop_ui::EmbeddedUiAtlas::default(),
         }
     }
 
@@ -311,6 +313,8 @@ impl eframe::App for KodanimaDesktopApp {
             self.prefs.custom_three_wheels,
         );
         apply_egui_theme(ctx, &colors, self.prefs.ui_scale);
+        // Critical: register embedded TTF fonts & regenerate resvg RGBA8 icon atlas on DPI change BEFORE drawing!
+        self.atlas.ensure_ready(ctx, self.prefs.ui_scale);
 
         match self.screen {
             AppScreen::Home => {

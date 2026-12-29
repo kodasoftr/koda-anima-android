@@ -30,7 +30,11 @@ data class WindowsGpuAdapter(
     val isHardwareAccelerated: Boolean,
     val supportsVulkan: Boolean,
     val supportsDirect3D11: Boolean,
-    val supportsOpenGl: Boolean
+    val supportsOpenGl: Boolean,
+    val supportsDirect3D12: Boolean = false,
+    val supportsDirect3D10: Boolean = false,
+    val supportsDirect3D9: Boolean = false,
+    val fallbackChain: List<String> = emptyList()
 )
 
 data class WindowsHardwareReport(
@@ -39,5 +43,6 @@ data class WindowsHardwareReport(
     val primaryAdapter: WindowsGpuAdapter?,
     val selectedBackend: RenderBackendKind,
     val jvmProperties: Map<String, String>,
-    val warnings: List<String> = emptyList()
+    val warnings: List<String> = emptyList(),
+    val fallbackChain: List<String> = primaryAdapter?.fallbackChain.orEmpty()
 )

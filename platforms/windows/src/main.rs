@@ -53,7 +53,16 @@ fn main() -> eframe::Result<()> {
 
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.heading("Kodanima 2D/3D Studio — Windows Native Runner");
-                ui.label(format!("GPU: {} • Backend: {}", self.caps.gpu_name, self.caps.selected_backend.as_str()));
+                ui.label(format!("GPU: {} • Backend ativo: {}", self.caps.gpu_name, self.caps.selected_backend.as_str()));
+                let avail_list = self.caps.available_backends
+                    .iter()
+                    .map(|b| b.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" → ");
+                ui.label(format!("APIs detectadas: {}", avail_list));
+                for note in &self.caps.notes {
+                    ui.label(egui::RichText::new(format!("• {}", note)).size(11.5).color(c.text_dim));
+                }
                 ui.label(format!("CPU: {} ({} threads) • RAM: {} MB", self.caps.cpu_name, self.caps.cpu_cores, self.caps.ram_mb));
                 ui.label(format!("Mesa/Ink/Wintab32: {:?}", self.tablets));
                 ui.label(format!("Áudio: {} • Vídeo: {} ({})", self.audio_name, self.video_name, if self.video_ok { "OK" } else { "instale ffmpeg" }));

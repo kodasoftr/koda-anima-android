@@ -65,8 +65,12 @@ impl PlatformGpu for WindowsHal {
         let sys32 = format!("{}\\System32", sys_root);
         let dx12 = Path::new(&format!("{}\\d3d12.dll", sys32)).exists();
         let dx11 = Path::new(&format!("{}\\d3d11.dll", sys32)).exists();
+        let dx10 = Path::new(&format!("{}\\d3d10_1.dll", sys32)).exists()
+            || Path::new(&format!("{}\\d3d10.dll", sys32)).exists();
+        let dx9 = Path::new(&format!("{}\\d3d9.dll", sys32)).exists();
         let vk = Path::new(&format!("{}\\vulkan-1.dll", sys32)).exists();
         let gl = Path::new(&format!("{}\\opengl32.dll", sys32)).exists();
+        let has_dxc = Path::new(&format!("{}\\dxcompiler.dll", sys32)).exists();
 
         let cpu_name = cmd_out("powershell", &["-NoProfile", "-Command", "(Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty Name)"])
             .unwrap_or_else(|| std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_else(|_| "x86_64 CPU".to_string()));
@@ -90,32 +94,43 @@ impl PlatformGpu for WindowsHal {
         }
         .to_string();
 
+        // Ordered best-to-legacy fallback chain across all DirectX generations + Vulkan + OpenGL
         let mut avail = Vec::new();
         if dx12 { avail.push(GpuBackendKind::DirectX12); }
         if vk { avail.push(GpuBackendKind::Vulkan); }
         if dx11 { avail.push(GpuBackendKind::DirectX11); }
+        if dx10 { avail.push(GpuBackendKind::DirectX10); }
         if gl { avail.push(GpuBackendKind::OpenGlDesktop); }
+        if dx9 { avail.push(GpuBackendKind::DirectX9); }
         avail.push(GpuBackendKind::WarpSoftware);
 
-        let selected = if dx12 && gpu_vendor != "MICROSOFT_WARP" {
+        let is_hw = gpu_vendor != "MICROSOFT_WARP";
+        let selected = if is_hw && dx12 {
             GpuBackendKind::DirectX12
-        } else if vk {
+        } else if is_hw && vk {
             GpuBackendKind::Vulkan
-        } else if dx11 {
+        } else if is_hw && dx11 {
             GpuBackendKind::DirectX11
-        } else if gl {
+        } else if is_hw && dx10 {
+            GpuBackendKind::DirectX10
+        } else if is_hw && gl {
             GpuBackendKind::OpenGlDesktop
+        } else if is_hw && dx9 {
+            GpuBackendKind::DirectX9
         } else {
             GpuBackendKind::WarpSoftware
         };
 
+        let chain_label = avail.iter().map(|b| b.as_str()).collect::<Vec<_>>().join(" → ");
         let mut notes = vec![
-            format!("Windows Ink (WM_POINTER): ativo"),
+            format!("Ordem automática de APIs: {}", chain_label),
+            format!("Compilador DX12: {}", if has_dxc { "DXC (moderno)" } else { "FXC (legado/compatível)" }),
+            "Windows Ink (WM_POINTER): ativo".to_string(),
             format!("Wintab32.dll (Wacom/Huion/XP-Pen): {}", if Self::has_wintab32() { "detectado" } else { "não instalado" }),
             "Firewall: libere TCP 8765/8767 e UDP 8766 para coop com Android/Linux.".to_string(),
         ];
-        if gpu_vendor == "MICROSOFT_WARP" {
-            notes.push("Adaptador básico detectado — ativando fallback seguro.".to_string());
+        if !is_hw {
+            notes.push("Adaptador básico detectado — ativando fallback seguro (WARP/OpenGL).".to_string());
         }
 
         GpuCapabilities {
@@ -137,21 +152,60 @@ impl PlatformGpu for WindowsHal {
     }
 
     fn apply_backend_env(&self, preferred: &str, caps: &GpuCapabilities) {
+        let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+        let has_dxc = Path::new(&format!("{}\\System32\\dxcompiler.dll", sys_root)).exists();
+        if std::env::var_os("WGPU_DX12_COMPILER").is_none() {
+            std::env::set_var("WGPU_DX12_COMPILER", if has_dxc { "dxc" } else { "fxc" });
+        }
+
         if std::env::var_os("WGPU_BACKEND").is_some() {
             return;
         }
-        let val = match preferred.to_ascii_uppercase().as_str() {
-            "DX12" => "dx12",
-            "DX11" => "dx12,gl",
-            "VULKAN" => "vulkan",
-            "GL" | "OPENGL" => "gl",
+
+        let has = |k: GpuBackendKind| caps.available_backends.contains(&k);
+        let choice = match preferred.to_ascii_uppercase().as_str() {
+            "DX12" if has(GpuBackendKind::DirectX12) => {
+                "dx12,vulkan,gl"
+            }
+            "VULKAN" if has(GpuBackendKind::Vulkan) => {
+                "vulkan,dx12,gl"
+            }
+            "DX11" if has(GpuBackendKind::DirectX11) => {
+                // ANGLE maps D3D11 cleanly for wgpu GLES backend on GPUs without DX12/Vulkan
+                std::env::set_var("ANGLE_DEFAULT_PLATFORM", "d3d11");
+                "gl,dx12"
+            }
+            "DX10" if has(GpuBackendKind::DirectX10) => {
+                // DirectX 10 uses ANGLE D3D11 (Feature Level 10_0/10_1) or desktop OpenGL fallback
+                std::env::set_var("ANGLE_DEFAULT_PLATFORM", "d3d11");
+                "gl"
+            }
+            "DX9" if has(GpuBackendKind::DirectX9) => {
+                // Legacy DirectX 9 GPUs route via ANGLE D3D9 or OpenGL fallback
+                std::env::set_var("ANGLE_DEFAULT_PLATFORM", "d3d9");
+                "gl"
+            }
+            "GL" | "OPENGL" if has(GpuBackendKind::OpenGlDesktop) => {
+                std::env::set_var("ANGLE_DEFAULT_PLATFORM", "gl");
+                "gl"
+            }
             _ => match caps.selected_backend {
                 GpuBackendKind::DirectX12 => "dx12,vulkan,gl",
                 GpuBackendKind::Vulkan => "vulkan,dx12,gl",
-                _ => "gl",
+                GpuBackendKind::DirectX11 | GpuBackendKind::DirectX10 => {
+                    std::env::set_var("ANGLE_DEFAULT_PLATFORM", "d3d11");
+                    "gl,dx12"
+                }
+                GpuBackendKind::DirectX9 => {
+                    std::env::set_var("ANGLE_DEFAULT_PLATFORM", "d3d9");
+                    "gl"
+                }
+                GpuBackendKind::OpenGlDesktop => "gl",
+                _ => "gl,dx12",
             },
         };
-        std::env::set_var("WGPU_BACKEND", val);
+
+        std::env::set_var("WGPU_BACKEND", choice);
         std::env::set_var("WGPU_POWER_PREF", "high");
     }
 }

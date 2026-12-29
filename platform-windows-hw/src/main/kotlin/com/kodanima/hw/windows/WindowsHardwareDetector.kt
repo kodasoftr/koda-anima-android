@@ -48,7 +48,9 @@ object WindowsHardwareDetector {
             hardwareAccelerated = gpu?.isHardwareAccelerated == true,
             vulkanAvailable = gpu?.supportsVulkan == true,
             openGlAvailable = gpu?.supportsOpenGl == true,
-            direct3DAvailable = gpu?.supportsDirect3D11 == true,
+            direct3DAvailable = gpu?.let {
+                it.supportsDirect3D12 || it.supportsDirect3D11 || it.supportsDirect3D10 || it.supportsDirect3D9
+            } == true,
             mesaDriver = null
         )
     }
@@ -92,10 +94,29 @@ object WindowsHardwareDetector {
         val psScript = "Get-CimInstance Win32_VideoController | ForEach-Object { \"\$(\$_.Name)|\$(\$_.DriverVersion)|\$(\$_.AdapterRAM)\" }"
         val raw = runCmd(listOf("powershell", "-NoProfile", "-Command", psScript), timeoutMs = 4000L)
         if (raw.isNullOrBlank()) {
-            warnings += "Sem resposta de Win32_VideoController; aplicando fallback Direct3D11/OpenGL."
+            warnings += "Sem resposta de Win32_VideoController; aplicando fallback DirectX/OpenGL."
             return emptyList()
         }
-        val vulkanPresent = File(System.getenv("SystemRoot") ?: "C:\\Windows", "System32\\vulkan-1.dll").exists()
+        val sysRoot = System.getenv("SystemRoot") ?: "C:\\Windows"
+        fun hasSysDll(name: String): Boolean = File(sysRoot, "System32\\$name").exists()
+
+        val dx12Present = hasSysDll("d3d12.dll")
+        val dx11Present = hasSysDll("d3d11.dll")
+        val dx10Present = hasSysDll("d3d10_1.dll") || hasSysDll("d3d10.dll")
+        val dx9Present = hasSysDll("d3d9.dll")
+        val vulkanPresent = hasSysDll("vulkan-1.dll")
+        val openGlPresent = hasSysDll("opengl32.dll")
+
+        val chain = buildList {
+            if (dx12Present) add("DirectX 12")
+            if (vulkanPresent) add("Vulkan")
+            if (dx11Present) add("DirectX 11")
+            if (dx10Present) add("DirectX 10")
+            if (openGlPresent) add("OpenGL")
+            if (dx9Present) add("DirectX 9")
+            add("WARP Software")
+        }
+
         return raw.lineSequence()
             .map { it.trim() }
             .filter { it.contains('|') }
@@ -117,8 +138,12 @@ object WindowsHardwareDetector {
                     dedicatedVramMb = vramMb,
                     isHardwareAccelerated = isHw,
                     supportsVulkan = isHw && vulkanPresent,
-                    supportsDirect3D11 = isHw,
-                    supportsOpenGl = isHw
+                    supportsDirect3D11 = isHw && dx11Present,
+                    supportsOpenGl = isHw && openGlPresent,
+                    supportsDirect3D12 = isHw && dx12Present,
+                    supportsDirect3D10 = isHw && dx10Present,
+                    supportsDirect3D9 = isHw && dx9Present,
+                    fallbackChain = if (isHw) chain else listOf("WARP Software")
                 )
             }
             .toList()
