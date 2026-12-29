@@ -1,0 +1,22 @@
+[package]
+name = "kodanima-debian"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Kodanima 2D/3D Studio — Native Linux Debian Runner (X11 + Wayland, XInput2/Tablet v2, Mesa/Vulkan)"
+
+[[bin]]
+name = "kodanima-debian"
+path = "src/main.rs"
+
+[dependencies]
+platform-hal = { path = "../../crates/platform-hal" }
+engine-core = { path = "../../crates/engine-core", default-features = false, features = ["desktop-native"] }
+engine-ui = { path = "../../crates/engine-ui" }
+eframe = { workspace = true }
+egui = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.29", default-features = false, features = ["wgpu", "default_fonts", "persistence", "x11", "wayland"] }
+wgpu = { version = "22", features = ["vulkan", "gles"] }

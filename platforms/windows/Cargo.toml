@@ -1,0 +1,21 @@
+[package]
+name = "kodanima-windows"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Kodanima 2D/3D Studio — Native Windows Runner (Win32 DPI, DirectX 12/Vulkan, Windows Ink/Wintab32)"
+
+[[bin]]
+name = "kodanima-windows"
+path = "src/main.rs"
+
+[dependencies]
+platform-hal = { path = "../../crates/platform-hal" }
+engine-core = { path = "../../crates/engine-core", default-features = false, features = ["desktop-native"] }
+engine-ui = { path = "../../crates/engine-ui" }
+eframe = { workspace = true }
+egui = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "22", features = ["dx12", "vulkan", "gles"] }

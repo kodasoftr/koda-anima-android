@@ -1,0 +1,17 @@
+[package]
+name = "engine-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Shared cross-platform Kodanima engine facade over kodanima_core with unified WGSL shader and project manifest compatibility"
+
+[features]
+default = ["desktop-native"]
+desktop-native = ["kodanima_core/desktop-native"]
+android-jni = ["kodanima_core/android-jni"]
+
+[dependencies]
+kodanima_core = { path = "../../rust-core", default-features = false }
+serde = { workspace = true }
+serde_json = { workspace = true }

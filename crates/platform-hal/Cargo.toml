@@ -1,0 +1,21 @@
+[package]
+name = "platform-hal"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Hardware Abstraction Layer traits and OS implementations (Android, Windows Win32/Ink/Wintab32, Linux Debian X11/Wayland/XInput2)"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rfd = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# Win32 / DirectX / Wintab32 hooks can be loaded dynamically at runtime via std::ffi / LoadLibraryW
+# keeping builds lean and portable even without extra C++ SDK headers.
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# XInput2 / Wayland Tablet Protocol adapters probe runtime sockets and Mesa/Vulkan ICDs cleanly.

@@ -1,0 +1,24 @@
+{
+  "version": "4.7.0",
+  "themes": [
+    { "index": 0, "name": "Roxo Black", "bg": 4279372318, "panel": 4280030508, "accent": 4288184028, "text": 4293781496, "secondary": 4278248959, "is_light": false },
+    { "index": 1, "name": "Pink Vinho", "bg": 4280685087, "panel": 4281605163, "accent": 4293029032, "text": 4294502641, "secondary": 4294948685, "is_light": false },
+    { "index": 2, "name": "Branco Gelo Azulado", "bg": 4293718006, "panel": 4294967295, "accent": 4282278835, "text": 4279968304, "secondary": 4293284096, "is_light": true },
+    { "index": 3, "name": "Laranja Amadeirado", "bg": 4280490258, "panel": 4281541915, "accent": 4293432911, "text": 4294569180, "secondary": 4294956367, "is_light": false },
+    { "index": 4, "name": "Ciano Cyber Neon", "bg": 4278849559, "panel": 4279376936, "accent": 4278248959, "text": 4293195519, "secondary": 4294918273, "is_light": false },
+    { "index": 5, "name": "Esmeralda Brasil", "bg": 4278983187, "panel": 4279510814, "accent": 4278249078, "text": 4293195756, "secondary": 4294956544, "is_light": false },
+    { "index": 6, "name": "Azul Meia-Noite", "bg": 4278849828, "panel": 4279442746, "accent": 4284259839, "text": 4293258751, "secondary": 4284809178, "is_light": false },
+    { "index": 7, "name": "Papel Aquarela", "bg": 4294307812, "panel": 4294966776, "accent": 4290272571, "text": 4280951067, "secondary": 4281236847, "is_light": true },
+    { "index": 8, "name": "Carmim Sakura", "bg": 4280290580, "panel": 4281209886, "accent": 4294925950, "text": 4294831343, "secondary": 4294948685, "is_light": false },
+    { "index": 9, "name": "Grafite Estúdio Pro", "bg": 4279572252, "panel": 4280296234, "accent": 4283279103, "text": 4293454832, "secondary": 4289126958, "is_light": false },
+    { "index": 10, "name": "Preto OLED (PC)", "bg": 4278190080, "panel": 4278913806, "accent": 4283409407, "text": 4294244090, "secondary": 4278248959, "is_light": false },
+    { "index": 11, "name": "Cinza Claro (PC Padrão)", "bg": 4292270300, "panel": 4293323004, "accent": 4279530470, "text": 4279901473, "secondary": 4293284096, "is_light": true }
+  ],
+  "workspaces": [
+    { "id": "KODANIMA_MOD", "name": "Kodanima Mod", "bg": 4279110933, "panel": 4279702818, "panel_alt": 4280360496, "accent": 4288380159, "text": 4294111482, "border": 4281544266 },
+    { "id": "TONY_MODE", "name": "Tony Mode", "bg": 4281019179, "panel": 4281874488, "panel_alt": 4282663996, "accent": 4283409407, "text": 4293585642, "border": 4283848278 },
+    { "id": "CLIP_MODE", "name": "Clip Mode EX", "bg": 4280559145, "panel": 4281480506, "panel_alt": 4282204488, "accent": 4282362357, "text": 4293323246, "border": 4283389022 },
+    { "id": "CLIP_NEX", "name": "Clip Neo", "bg": 4279900958, "panel": 4280624683, "panel_alt": 4281348664, "accent": 4294916956, "text": 4294309626, "border": 4282204233 },
+    { "id": "FLAX_NEO", "name": "Flax Neo", "bg": 4280163870, "panel": 4280953386, "panel_alt": 4281677109, "accent": 4279530470, "text": 4293717228, "border": 4282927176 }
+  ]
+}
