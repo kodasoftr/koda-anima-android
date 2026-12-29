@@ -5,11 +5,13 @@
 
 use egui::{Align, Button, Frame, Layout, Margin, RichText, Rounding, Stroke, Vec2};
 use kodanima_core::i18n::{build_catalog_for, SupportedLang};
+use kodanima_core::module_orchestrator::{self, PowerProfileMode};
 
 use crate::models::{
     AppPreferences, AppUiMode, DeviceProfileOverride, PowerProfile, PressureCurve,
     TimelineLayoutMode, WorkspaceUiTheme,
 };
+use crate::stylus::draw_pressure_curve_preview;
 use crate::theme::{argb_to_color32, WorkspaceColors, KODANIMA_THEMES};
 
 #[cfg(target_os = "windows")]
@@ -20,6 +22,7 @@ use crate::platform_linux::HardwareReport;
 pub enum SettingsAction {
     Back,
     ResetThreeWheels,
+    OpenRustModules,
 }
 
 const LANGUAGES: [(&str, &str); 12] = [
@@ -169,6 +172,20 @@ pub fn show_settings(
                                 ui.selectable_value(&mut prefs.pressure_levels, lvl, format!("{}", lvl));
                             }
                         });
+                        ui.add_space(6.0);
+                        draw_pressure_curve_preview(
+                            ui,
+                            prefs.pressure_curve,
+                            0.62,
+                            colors.accent,
+                            colors.bg,
+                            colors.border,
+                        );
+                        ui.label(
+                            RichText::new("Detecta pressão real via Windows Ink / Wintab / XInput2 / Wayland com suavização por velocidade para mouse.")
+                                .size(10.5)
+                                .color(colors.text_dim),
+                        );
                     });
 
                     cols[1].add_space(10.0);
@@ -218,9 +235,30 @@ pub fn show_settings(
                         });
                         ui.separator();
                         ui.label(RichText::new(cat.rust_modules_title).strong().color(colors.text));
+                        let prev_pp = prefs.power_profile;
                         ui.horizontal(|ui| {
                             for pp in PowerProfile::all() {
                                 ui.selectable_value(&mut prefs.power_profile, *pp, pp.label());
+                            }
+                        });
+                        if prefs.power_profile != prev_pp {
+                            let mode = match prefs.power_profile {
+                                PowerProfile::Eco => PowerProfileMode::Eco,
+                                PowerProfile::Normal => PowerProfileMode::Normal,
+                                PowerProfile::Turbo => PowerProfileMode::Turbo,
+                            };
+                            module_orchestrator::set_power_profile(mode);
+                        }
+                        let snap = module_orchestrator::get_snapshot();
+                        let active_mods = snap.modules.iter().filter(|m| m.enabled).count();
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("Ativos: {}/7 módulos", active_mods))
+                                    .size(11.0)
+                                    .color(colors.accent),
+                            );
+                            if ui.small_button("Gerenciar Módulos Rust").clicked() {
+                                action = Some(SettingsAction::OpenRustModules);
                             }
                         });
                         for n in &hw.notes {

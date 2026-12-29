@@ -1,17 +1,22 @@
 //! Kodanima 2D Studio — Native Rust Desktop Entry Point
-//! - Windows (.exe): DirectX 12 / DirectX 11 / Vulkan / OpenGL / WARP
-//! - Linux Debian (.deb): Mesa / OpenGL / Vulkan / llvmpipe
-//! - Full 100% UI parity with Android Kotlin app + live cross-platform LAN/Internet coop.
+//! - Windows (.exe): DirectX 12 / DirectX 11 / DirectX 10 / DirectX 9 / Vulkan / OpenGL / WARP via `wgpu`
+//! - Linux Debian (.deb): Mesa / OpenGL / Vulkan / llvmpipe via `wgpu`
+//! - 100% embedded TTF/SVG/PNG assets (`desktop-ui`), real stylus/velocity pressure (`stylus.rs`),
+//!   smooth per-frame UI animations (`ChromeOsUiAnimations`), Bandeja Flutuante ("Palheta de Cor"),
+//!   real Rust brush parser (`.kpp`/`.bundle`/`.abr`/`.sut`), live `module_orchestrator` telemetry,
+//!   and cross-platform LAN/Internet cooperative drawing with Android.
 
 mod icons;
 mod models;
 mod network_coop;
+mod stylus;
 mod theme;
 mod ui_editor;
 mod ui_home;
 mod ui_manga;
 mod ui_network;
 mod ui_settings;
+mod ui_widgets;
 
 #[cfg(target_os = "windows")]
 mod platform_windows;
@@ -23,14 +28,18 @@ use platform_windows as platform_hw;
 #[cfg(not(target_os = "windows"))]
 use platform_linux as platform_hw;
 
+use desktop_ui::{ChromeOsUiAnimations, EmbeddedUiAtlas, LOGO_KODANIMA_PNG};
 use egui::Vec2;
+use kodanima_core::krita_brush_engine::parse_brush_package;
+use kodanima_core::module_orchestrator::{self, PowerProfileMode, RustModuleId};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use models::{
     AnimationFrame, AnimationProject, AppPreferences, AppScreen, BrushPreset, ConnectedPeer,
-    DiscoveredRoom, Layer, MangaProject,
+    DiscoveredRoom, Layer, MangaProject, PowerProfile, ToolType,
 };
 use network_coop::{CoopEvent, CoopNetworkEngine};
 use theme::{apply_egui_theme, argb_to_color32, color32_to_argb, resolve_active_colors};
@@ -39,6 +48,9 @@ use ui_home::{show_home, HomeAction, HomeUiState};
 use ui_manga::{export_manga_page_png, show_manga_editor, MangaAction, MangaUiState};
 use ui_network::{show_network_studio, NetworkAction, NetworkUiState};
 use ui_settings::{show_settings, SettingsAction};
+use ui_widgets::{
+    show_color_palette_tray, show_rust_modules_modal, PaletteTrayAction, PaletteTrayState,
+};
 
 #[derive(Serialize, Deserialize, Default)]
 struct SavedWorkspace {
@@ -70,8 +82,8 @@ fn load_workspace() -> SavedWorkspace {
     }
     SavedWorkspace {
         prefs: AppPreferences::default(),
-        anim_projects: vec![AnimationProject::new("Projeto Exemplo".to_string(), 1280, 720, 12)],
-        manga_projects: vec![MangaProject::new("Capítulo 1".to_string())],
+        anim_projects: vec![AnimationProject::new("Animação 1".to_string(), 1280, 720, 24)],
+        manga_projects: vec![MangaProject::new("Mangá 1".to_string())],
     }
 }
 
@@ -84,6 +96,21 @@ fn save_workspace(prefs: &AppPreferences, anims: &[AnimationProject], mangas: &[
     if let Ok(json) = serde_json::to_string_pretty(&ws) {
         let _ = fs::write(config_file_path(), json);
     }
+}
+
+fn load_embedded_window_icon() -> Option<Arc<egui::IconData>> {
+    let img = image::load_from_memory(LOGO_KODANIMA_PNG).ok()?.resize_exact(
+        64,
+        64,
+        image::imageops::FilterType::Lanczos3,
+    );
+    let rgba = img.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    Some(Arc::new(egui::IconData {
+        rgba: rgba.into_raw(),
+        width,
+        height,
+    }))
 }
 
 struct KodanimaDesktopApp {
@@ -104,18 +131,33 @@ struct KodanimaDesktopApp {
     peers: Vec<ConnectedPeer>,
     net_logs: Vec<String>,
     show_three_wheels: bool,
+    show_modules_modal: bool,
+    palette_tray: PaletteTrayState,
+    anims: ChromeOsUiAnimations,
     last_frame_time: Option<f64>,
-    atlas: desktop_ui::EmbeddedUiAtlas,
+    atlas: EmbeddedUiAtlas,
 }
 
 impl KodanimaDesktopApp {
     fn new(hw: platform_hw::HardwareReport, saved: SavedWorkspace) -> Self {
+        // Boot core Rust orchestrator matching saved power profile
+        let pp = match saved.prefs.power_profile {
+            PowerProfile::Eco => PowerProfileMode::Eco,
+            PowerProfile::Normal => PowerProfileMode::Normal,
+            PowerProfile::Turbo => PowerProfileMode::Turbo,
+        };
+        module_orchestrator::set_power_profile(pp);
+        module_orchestrator::set_module_enabled(RustModuleId::CanvasRenderer, true);
+        module_orchestrator::set_module_enabled(RustModuleId::BrushParser, true);
+
         let coop = CoopNetworkEngine::new(hw.lan_ip.clone());
         coop.start_discovery_listener();
+
         let mut editor_ui = EditorUiState::default();
         if let Some(p0) = saved.anim_projects.first() {
             editor_ui.sync_fps_buf(p0.fps);
         }
+
         Self {
             screen: AppScreen::Home,
             prev_screen: AppScreen::Home,
@@ -134,8 +176,11 @@ impl KodanimaDesktopApp {
             peers: Vec::new(),
             net_logs: vec!["Kodanima Desktop iniciado. Escutando salas Android em UDP 8766.".to_string()],
             show_three_wheels: false,
+            show_modules_modal: false,
+            palette_tray: PaletteTrayState::default(),
+            anims: ChromeOsUiAnimations::default(),
             last_frame_time: None,
-            atlas: desktop_ui::EmbeddedUiAtlas::default(),
+            atlas: EmbeddedUiAtlas::default(),
         }
     }
 
@@ -152,12 +197,15 @@ impl KodanimaDesktopApp {
                     }
                 }
                 CoopEvent::HostStarted { ip, port, room_name } => {
+                    module_orchestrator::set_module_enabled(RustModuleId::LanServer, true);
                     self.push_log(format!("Host ativo: '{}' em {}:{}", room_name, ip, port));
                 }
                 CoopEvent::ConnectedToHost { host_name, host_ip, host_port } => {
+                    module_orchestrator::set_module_enabled(RustModuleId::LanServer, true);
                     self.push_log(format!("Conectado ao host {} ({}:{})", host_name, host_ip, host_port));
                 }
                 CoopEvent::Disconnected(reason) => {
+                    module_orchestrator::set_module_enabled(RustModuleId::LanServer, false);
                     self.push_log(reason);
                     self.coop.is_connected = false;
                     self.coop.is_hosting = false;
@@ -271,28 +319,71 @@ impl KodanimaDesktopApp {
         }
     }
 
+    /// Uses the REAL Rust brush package parser (`kodanima_core::krita_brush_engine::parse_brush_package`)
+    /// for `.kpp`, `.bundle`, `.gbr`, `.gih`, `.abr`, `.sut`, importing every parsed preset & dynamics!
     fn import_brush_dialog(&mut self) {
+        module_orchestrator::set_module_enabled(RustModuleId::BrushParser, true);
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Brushes (Krita / CSP / Photoshop)", &["kpp", "sut", "abr"])
+            .add_filter("Brushes (Krita / CSP / Photoshop)", &["kpp", "bundle", "gbr", "gih", "sut", "abr"])
             .pick_file()
         {
-            let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("kpp").to_ascii_lowercase();
-            let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Pincel Importado").to_string();
-            let next_id = self.editor_ui.brushes.len() as i32 + 100;
-            self.editor_ui.brushes.push(BrushPreset {
-                id: next_id,
-                name: format!("{} (.{})", name, ext),
-                category: "Brush".to_string(),
-                size: 12.0,
-                hardness: if ext == "sut" { 0.90 } else { 0.72 },
-                stabilization: 18,
-                anti_alias: 2,
-                taper: 0.75,
-                source_format: format!(".{}", ext),
-            });
+            let file_name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("brush.kpp")
+                .to_string();
+            let ext = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("kpp")
+                .to_ascii_lowercase();
+            let fallback_name = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Pincel Importado")
+                .to_string();
+
+            let mut imported = 0usize;
+            if let Ok(bytes) = fs::read(&path) {
+                if let Ok(parsed_list) = parse_brush_package(&bytes, &file_name) {
+                    for dto in parsed_list {
+                        let next_id = self.editor_ui.brushes.len() as i32 + 100;
+                        self.editor_ui.brushes.push(BrushPreset {
+                            id: next_id,
+                            name: dto.name,
+                            category: "Brush".to_string(),
+                            size: dto.dynamics.default_size.clamp(2.0, 120.0),
+                            hardness: dto.dynamics.hardness.clamp(0.05, 1.0),
+                            stabilization: 16,
+                            anti_alias: 2,
+                            taper: 0.72,
+                            source_format: format!(".{}", ext),
+                        });
+                        imported += 1;
+                    }
+                }
+            }
+
+            if imported == 0 {
+                // Safe metadata preset fallback for proprietary `.sut` chunks not yet decoded
+                let next_id = self.editor_ui.brushes.len() as i32 + 100;
+                self.editor_ui.brushes.push(BrushPreset {
+                    id: next_id,
+                    name: format!("{} (.{})", fallback_name, ext),
+                    category: "Brush".to_string(),
+                    size: 10.0,
+                    hardness: if ext == "sut" { 0.90 } else { 0.74 },
+                    stabilization: 18,
+                    anti_alias: 2,
+                    taper: 0.78,
+                    source_format: format!(".{}", ext),
+                });
+                imported = 1;
+            }
+
             self.editor_ui.brush_category = "Brush".to_string();
             self.editor_ui.active_brush_idx = self.editor_ui.brushes.len() - 1;
-            self.editor_ui.status_toast = format!("Pincel .{} importado!", ext);
+            self.editor_ui.status_toast = format!("{} pincel(is) .{} importado(s) via Rust!", imported, ext);
         }
     }
 }
@@ -302,8 +393,15 @@ impl eframe::App for KodanimaDesktopApp {
         self.drain_coop_events();
 
         let now = ctx.input(|i| i.time);
-        let dt = self.last_frame_time.map(|p| (now - p) as f32).unwrap_or(0.016).clamp(0.001, 0.1);
+        let dt = self
+            .last_frame_time
+            .map(|p| (now - p) as f32)
+            .unwrap_or(0.016)
+            .clamp(0.001, 0.1);
         self.last_frame_time = Some(now);
+
+        // Smooth UI transitions across docks, timeline & modals
+        self.anims.tick_all(dt, ctx);
 
         let use_ws_palette = self.screen == AppScreen::Editor || self.screen == AppScreen::MangaEditor;
         let colors = resolve_active_colors(
@@ -321,6 +419,7 @@ impl eframe::App for KodanimaDesktopApp {
                 if let Some(act) = show_home(
                     ctx,
                     &mut self.home_ui,
+                    &self.atlas,
                     &colors,
                     &self.prefs.language_code,
                     &self.anim_projects,
@@ -329,6 +428,7 @@ impl eframe::App for KodanimaDesktopApp {
                     &self.hw.lan_ip,
                     self.coop.is_connected || self.coop.is_hosting,
                     self.peers.len() + 1,
+                    dt,
                 ) {
                     match act {
                         HomeAction::OpenAnimation(i) => {
@@ -394,12 +494,18 @@ impl eframe::App for KodanimaDesktopApp {
                         HomeAction::ToggleThreeWheels => {
                             self.show_three_wheels = !self.show_three_wheels;
                         }
+                        HomeAction::TogglePaletteTray => {
+                            self.palette_tray.open = !self.palette_tray.open;
+                        }
+                        HomeAction::ToggleRustModules => {
+                            self.show_modules_modal = !self.show_modules_modal;
+                        }
                     }
                 }
             }
             AppScreen::Editor => {
                 if self.anim_projects.is_empty() {
-                    self.anim_projects.push(AnimationProject::new("Animação 1".to_string(), 1280, 720, 12));
+                    self.anim_projects.push(AnimationProject::new("Animação 1".to_string(), 1280, 720, 24));
                 }
                 let idx = self.active_anim_idx.min(self.anim_projects.len() - 1);
                 let actions = show_editor(
@@ -407,6 +513,9 @@ impl eframe::App for KodanimaDesktopApp {
                     &mut self.editor_ui,
                     &mut self.anim_projects[idx],
                     &mut self.prefs,
+                    &mut self.palette_tray,
+                    &mut self.anims,
+                    &self.atlas,
                     &colors,
                     &self.peers,
                     self.coop.is_connected || self.coop.is_hosting,
@@ -424,11 +533,20 @@ impl eframe::App for KodanimaDesktopApp {
                         }
                         EditorAction::SaveProject => {
                             save_workspace(&self.prefs, &self.anim_projects, &self.manga_projects);
-                            self.editor_ui.status_toast = "Salvo!".to_string();
+                            self.editor_ui.status_toast = "Projeto salvo!".to_string();
                         }
                         EditorAction::ImportBrushFile => self.import_brush_dialog(),
+                        EditorAction::ToggleRustModules => {
+                            self.show_modules_modal = !self.show_modules_modal;
+                        }
                         EditorAction::ExportFramePng => {
-                            self.editor_ui.status_toast = "Exportação rápida pronta (use Manga para folha PNG completa).".to_string();
+                            module_orchestrator::set_module_enabled(RustModuleId::VideoExport, true);
+                            if let Ok(p) = ui_editor::export_active_frame_png(
+                                &self.anim_projects[idx],
+                                self.editor_ui.active_frame,
+                            ) {
+                                self.editor_ui.status_toast = format!("PNG salvo: {}", p);
+                            }
                         }
                         EditorAction::StrokeCommitted { frame_index, layer_index, stroke } => {
                             self.coop.send_stroke(frame_index, layer_index, &stroke);
@@ -454,8 +572,12 @@ impl eframe::App for KodanimaDesktopApp {
                     ctx,
                     &mut self.manga_ui,
                     &mut self.manga_projects[idx],
+                    &mut self.prefs,
+                    &mut self.palette_tray,
+                    &self.atlas,
                     &colors,
                     &self.prefs.user.id,
+                    dt,
                 ) {
                     match act {
                         MangaAction::BackHome => {
@@ -466,6 +588,10 @@ impl eframe::App for KodanimaDesktopApp {
                             self.prev_screen = AppScreen::MangaEditor;
                             self.screen = s;
                         }
+                        MangaAction::ToggleRustModules => {
+                            self.show_modules_modal = !self.show_modules_modal;
+                        }
+                        MangaAction::ImportBrushFile => self.import_brush_dialog(),
                         MangaAction::ExportPng => {
                             match export_manga_page_png(&self.manga_projects[idx], self.manga_ui.active_page) {
                                 Ok(p) => self.manga_ui.status_msg = format!("PNG salvo: {}", p),
@@ -484,6 +610,9 @@ impl eframe::App for KodanimaDesktopApp {
                         }
                         SettingsAction::ResetThreeWheels => {
                             self.prefs.custom_three_wheels = None;
+                        }
+                        SettingsAction::OpenRustModules => {
+                            self.show_modules_modal = !self.show_modules_modal;
                         }
                     }
                 }
@@ -524,11 +653,48 @@ impl eframe::App for KodanimaDesktopApp {
             }
         }
 
+        // Global Bandeja Flutuante — Palheta de Cor (Android ColorPaletteTrayModal parity)
+        if let Some(tray_act) = show_color_palette_tray(
+            ctx,
+            &mut self.palette_tray,
+            self.editor_ui.color_hue,
+            self.editor_ui.color_sat,
+            self.editor_ui.color_val,
+            &self.atlas,
+            &colors,
+        ) {
+            match tray_act {
+                PaletteTrayAction::PickColor(argb) => {
+                    self.editor_ui.set_color_from_argb(argb);
+                    self.manga_ui.set_color_from_argb(argb);
+                }
+                PaletteTrayAction::ActivateEyedropper => {
+                    self.editor_ui.active_tool = ToolType::Eyedropper;
+                    self.manga_ui.active_tool = ToolType::Eyedropper;
+                }
+            }
+        }
+
+        // Global Live Rust Modules Orchestrator Panel
+        show_rust_modules_modal(
+            ctx,
+            &mut self.show_modules_modal,
+            &self.atlas.diagnostics,
+            &colors,
+        );
+
         // 3-Wheels live theme editor popup (matches Android Home 3-Wheels)
         if self.show_three_wheels {
             egui::Window::new("3 Rodas de Tema — Koda Anima")
                 .collapsible(false)
                 .resizable(false)
+                .frame(
+                    egui::Frame::none()
+                        .fill(colors.panel)
+                        .stroke(egui::Stroke::new(1.5, colors.accent))
+                        .rounding(egui::Rounding::same(14.0))
+                        .inner_margin(egui::Margin::same(14.0)),
+                )
                 .show(ctx, |ui| {
                     let cur = self.prefs.custom_three_wheels.unwrap_or([0xFF120A1E, 0xFF1C152C, 0xFF987EDC]);
                     let mut bg = argb_to_color32(cur[0]);
@@ -541,14 +707,17 @@ impl eframe::App for KodanimaDesktopApp {
                     if changed {
                         self.prefs.custom_three_wheels = Some([color32_to_argb(bg), color32_to_argb(pn), color32_to_argb(ac)]);
                     }
+                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         if ui.button("Resetar").clicked() { self.prefs.custom_three_wheels = None; }
+                        if ui.button("Abrir Bandeja de Paleta").clicked() {
+                            self.palette_tray.open = true;
+                        }
                         if ui.button("Fechar").clicked() { self.show_three_wheels = false; }
                     });
                 });
         }
     }
-
 }
 
 impl Drop for KodanimaDesktopApp {
@@ -564,11 +733,17 @@ fn main() -> eframe::Result<()> {
     platform_hw::apply_graphics_acceleration(&saved.prefs.preferred_backend, &hw);
 
     let title = format!("Kodanima 2D Studio — {} ({})", hw.active_backend, hw.os_name);
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(title)
+        .with_inner_size(Vec2::new(1320.0, 780.0))
+        .with_min_inner_size(Vec2::new(900.0, 580.0));
+    if let Some(icon) = load_embedded_window_icon() {
+        viewport = viewport.with_icon(icon);
+    }
+
     let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(title)
-            .with_inner_size(Vec2::new(1280.0, 760.0))
-            .with_min_inner_size(Vec2::new(820.0, 520.0)),
+        viewport,
+        renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
 

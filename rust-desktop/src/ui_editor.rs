@@ -1,29 +1,36 @@
-//! Full Rust transcription of the Kodanima 2D Studio Editor supporting ALL 5 workspace modes
-//! with authentic layout separation:
-//! - Kodanima Mod: balanced modern studio
-//! - Tony Mode: Art Layers (Overlay/Line/Colour/Underlay), Node View & Xsheet tabs
-//! - Clip Mode EX: ultra-thin docked bars, Sub-Tool waveform preview, Tool Property, Color Wheel,
-//!   Navigator, Layer Property (Border/Tone/Expr), Layers & Folders
-//! - Clip Neo: minimal top/bottom dock + Frames Viewer
-//! - Flax Neo: Stage/Pasteboard, RIGHT-side toolbar (Adobe Animate style), F5/F6/F7 timeline
-//!
-//! Includes unified 1-button brush import (.kpp / .sut / .abr), real mouse/stylus drawing,
-//! eraser, lasso inside/outside erase, onion skin, mirror X, editable FPS, and live remote
-//! Android peer cursors/strokes!
+//! Full Kodanima Android-parity 2D Animation Studio Editor in Rust:
+//! - ALL 5 workspace modes: Kodanima Mod, Tony Mode, Clip Mode EX, Clip Neo, Flax Neo
+//! - Embedded `resvg` RGBA8 SVG icons (`EmbeddedUiAtlas`) — zero clipped labels or missing glyphs
+//! - Animated collapsible docks & timeline (`ChromeOsUiAnimations`)
+//! - Authentic circular HSV Color Wheel + inner SV square + FG/BG swatches + Swap (`X`)
+//! - Draggable **Bandeja Flutuante** quick dock over the canvas + Brush Studio + Filters Modal
+//! - Real stylus/tablet pressure (`StylusTracker`) + variable-width inked strokes + live pressure meter
+//! - Professional Timeline with mini drawn-frame thumbnails, playhead bar, loop, F5/F6/F7 & typed FPS
+//! - Live `module_orchestrator` pen-up/stroke tracking & live Android coop peer cursors
 
-use egui::{Align, Button, Color32, Frame, Layout, Margin, Pos2, Rect, RichText, Rounding, Sense, Stroke, Vec2};
+use desktop_ui::{ChromeOsUiAnimations, EmbeddedIcon, EmbeddedUiAtlas};
+use egui::{
+    Align, Align2, Button, Color32, Frame, Layout, Margin, Pos2, Rect, RichText, Rounding, Sense,
+    Shape, Stroke, Vec2,
+};
+use kodanima_core::module_orchestrator;
 use kodanima_core::workspace_studio::{
     argb_to_hsv, compute_navigator_viewport_rect, compute_stroke_waveform, hsv_to_argb,
     stabilize_and_correct_stroke_xyp,
 };
 
-use crate::icons::{draw_play_icon, draw_tool_icon};
 use crate::models::{
     AnimationFrame, AnimationProject, AppPreferences, AppScreen, BlendModeKind, BrushPreset,
     ConnectedPeer, DrawingStroke, Layer, StrokePoint, TimelineLayoutMode, ToolType,
     WorkspaceUiTheme,
 };
-use crate::theme::{argb_to_color32, color32_to_argb, WorkspaceColors};
+use crate::stylus::{draw_variable_width_stroke, StylusTracker};
+use crate::theme::{argb_to_color32, WorkspaceColors};
+use crate::ui_widgets::{
+    apply_filter_to_argb, draw_hsv_color_wheel, icon_button, show_brush_studio_drawer,
+    show_filter_modal, slim_slider_f32, slim_slider_i32, tool_to_embedded_icon, FilterDialogState,
+    FloatingQuickDockState, PaletteTrayState,
+};
 
 pub struct EditorUiState {
     pub active_frame: usize,
@@ -41,14 +48,21 @@ pub struct EditorUiState {
     pub color_hue: f32,
     pub color_sat: f32,
     pub color_val: f32,
+    pub bg_color_argb: u32,
     pub zoom: f32,
     pub pan: Vec2,
     pub is_playing: bool,
+    pub loop_playback: bool,
     pub play_accum_sec: f32,
     pub fps_edit_buf: String,
-    pub tony_art_layer: usize, // 0=Overlay, 1=Line, 2=Colour, 3=Underlay
+    pub tony_art_layer: usize,
     pub tony_show_nodes: bool,
-    pub clip_show_frames_strip: bool,
+    pub left_dock_open: bool,
+    pub right_dock_open: bool,
+    pub timeline_open: bool,
+    pub quick_dock: FloatingQuickDockState,
+    pub filter_state: FilterDialogState,
+    pub stylus: StylusTracker,
     pub active_stroke: Option<DrawingStroke>,
     pub undo_stack: Vec<(usize, usize, DrawingStroke)>,
     pub redo_stack: Vec<(usize, usize, DrawingStroke)>,
@@ -74,14 +88,21 @@ impl Default for EditorUiState {
             color_hue: 215.0,
             color_sat: 0.78,
             color_val: 0.14,
+            bg_color_argb: 0xFFFFFFFF,
             zoom: 1.0,
             pan: Vec2::ZERO,
             is_playing: false,
+            loop_playback: true,
             play_accum_sec: 0.0,
-            fps_edit_buf: "12".to_string(),
+            fps_edit_buf: "24".to_string(),
             tony_art_layer: 1,
             tony_show_nodes: false,
-            clip_show_frames_strip: true,
+            left_dock_open: true,
+            right_dock_open: true,
+            timeline_open: true,
+            quick_dock: FloatingQuickDockState::default(),
+            filter_state: FilterDialogState::default(),
+            stylus: StylusTracker::default(),
             active_stroke: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -113,6 +134,7 @@ pub enum EditorAction {
     OpenScreen(AppScreen),
     SaveProject,
     ImportBrushFile,
+    ToggleRustModules,
     ExportFramePng,
     StrokeCommitted { frame_index: usize, layer_index: usize, stroke: DrawingStroke },
     CursorMoved { frame_index: usize, x: f32, y: f32, is_drawing: bool },
@@ -122,11 +144,15 @@ pub enum EditorAction {
     AddLayerBroadcast { layer_name: String },
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show_editor(
     ctx: &egui::Context,
     st: &mut EditorUiState,
     project: &mut AnimationProject,
     prefs: &mut AppPreferences,
+    palette_tray: &mut PaletteTrayState,
+    anims: &mut ChromeOsUiAnimations,
+    atlas: &EmbeddedUiAtlas,
     colors: &WorkspaceColors,
     peers: &[ConnectedPeer],
     coop_active: bool,
@@ -145,23 +171,32 @@ pub fn show_editor(
         }
     }
 
+    // Drive smooth animated dock & timeline widths
+    anims.left_dock.set_target(if st.left_dock_open { 1.0 } else { 0.0 });
+    anims.right_dock.set_target(if st.right_dock_open { 1.0 } else { 0.0 });
+    anims.timeline_open.set_target(if st.timeline_open { 1.0 } else { 0.0 });
+
     // Playback loop
     if st.is_playing && project.frames.len() > 1 {
         st.play_accum_sec += dt_sec;
         let frame_dur = 1.0 / project.fps.max(1) as f32;
         if st.play_accum_sec >= frame_dur {
             st.play_accum_sec -= frame_dur;
-            st.active_frame = (st.active_frame + 1) % project.frames.len();
+            if st.active_frame + 1 < project.frames.len() {
+                st.active_frame += 1;
+            } else if st.loop_playback {
+                st.active_frame = 0;
+            } else {
+                st.is_playing = false;
+            }
         }
         ctx.request_repaint();
     }
 
-    // Keyboard shortcuts (non-conflicting when not typing)
+    // Keyboard shortcuts
     if !ctx.wants_keyboard_input() {
         ctx.input(|i| {
-            if i.key_pressed(egui::Key::Space) {
-                st.is_playing = !st.is_playing;
-            }
+            if i.key_pressed(egui::Key::Space) { st.is_playing = !st.is_playing; }
             if i.key_pressed(egui::Key::P) { st.active_tool = ToolType::Pen; }
             if i.key_pressed(egui::Key::B) { st.active_tool = ToolType::Brush; }
             if i.key_pressed(egui::Key::E) { st.active_tool = ToolType::Eraser; }
@@ -172,6 +207,11 @@ pub fn show_editor(
             if i.key_pressed(egui::Key::R) { st.active_tool = ToolType::Rectangle; }
             if i.key_pressed(egui::Key::O) { st.active_tool = ToolType::Circle; }
             if i.key_pressed(egui::Key::T) { st.active_tool = ToolType::Text; }
+            if i.key_pressed(egui::Key::X) {
+                let cur = st.active_color_argb();
+                st.set_color_from_argb(st.bg_color_argb);
+                st.bg_color_argb = cur;
+            }
             if i.key_pressed(egui::Key::F5) {
                 if let Some(f) = project.frames.get_mut(st.active_frame) {
                     f.hold_count = (f.hold_count + 1).min(60);
@@ -206,33 +246,116 @@ pub fn show_editor(
     let is_clip = ws == WorkspaceUiTheme::ClipMode;
     let is_clip_neo = ws == WorkspaceUiTheme::ClipNex;
     let is_tony = ws == WorkspaceUiTheme::TonyMode;
-    let thin_h = if is_clip { 26.0 } else { 32.0 };
 
-    // 1. Top Slim Menu / Studio Header Bar
+    // 1. Slim Studio Menu Bar (matches Clip Studio Paint EX / Kodanima PC)
     egui::TopBottomPanel::top("ed_menu_bar")
-        .exact_height(thin_h)
-        .frame(Frame::none().fill(colors.header).inner_margin(Margin::symmetric(8.0, 2.0)).stroke(Stroke::new(1.0, colors.border)))
+        .exact_height(24.0)
+        .frame(
+            Frame::none()
+                .fill(colors.header)
+                .inner_margin(Margin::symmetric(8.0, 2.0))
+                .stroke(Stroke::new(1.0, colors.border)),
+        )
+        .show(ctx, |ui| {
+            egui::menu::bar(ui, |ui| {
+                ui.menu_button(RichText::new("Arquivo").size(11.0).color(colors.text), |ui| {
+                    if ui.button("Salvar Projeto (Ctrl+S)").clicked() { actions.push(EditorAction::SaveProject); ui.close_menu(); }
+                    if ui.button("Exportar Quadro PNG").clicked() { actions.push(EditorAction::ExportFramePng); ui.close_menu(); }
+                    ui.separator();
+                    if ui.button("Voltar para Home").clicked() { actions.push(EditorAction::BackHome); ui.close_menu(); }
+                });
+                ui.menu_button(RichText::new("Editar").size(11.0).color(colors.text), |ui| {
+                    if ui.button("Desfazer (Ctrl+Z)").clicked() { perform_undo(st, project, &mut actions); ui.close_menu(); }
+                    if ui.button("Refazer (Ctrl+Y)").clicked() { perform_redo(st, project); ui.close_menu(); }
+                });
+                ui.menu_button(RichText::new("Animação").size(11.0).color(colors.text), |ui| {
+                    if ui.button("Novo Quadro Vazio (F7)").clicked() {
+                        let pos = st.active_frame + 1;
+                        project.frames.insert(pos, AnimationFrame::new(pos));
+                        st.active_frame = pos;
+                        actions.push(EditorAction::AddFrameBroadcast { insert_at: pos });
+                        ui.close_menu();
+                    }
+                    if ui.button("Duplicar Quadro (F6)").clicked() {
+                        let mut nf = project.frames[st.active_frame].clone();
+                        nf.id = uuid::Uuid::new_v4().to_string();
+                        let pos = st.active_frame + 1;
+                        project.frames.insert(pos, nf);
+                        st.active_frame = pos;
+                        ui.close_menu();
+                    }
+                    if ui.checkbox(&mut prefs.onion_skin, "Onion Skin").changed() { ui.close_menu(); }
+                });
+                ui.menu_button(RichText::new("Filtro").size(11.0).color(colors.text), |ui| {
+                    if ui.button("Ajustar Brilho / Saturação / Matiz / Sépia...").clicked() {
+                        st.quick_dock.filter_modal_open = true;
+                        ui.close_menu();
+                    }
+                });
+                ui.menu_button(RichText::new("Janela").size(11.0).color(colors.text), |ui| {
+                    ui.checkbox(&mut st.left_dock_open, "Painel Esquerdo (Pincéis & Cor)");
+                    ui.checkbox(&mut st.right_dock_open, "Painel Direito (Navigator & Camadas)");
+                    ui.checkbox(&mut st.timeline_open, "Linha do Tempo");
+                    ui.checkbox(&mut st.quick_dock.visible, "Bandeja Flutuante");
+                    if ui.button("Palheta de Cor (3 Rodas)").clicked() {
+                        palette_tray.open = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Brush Studio").clicked() {
+                        st.quick_dock.brush_studio_open = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Resetar Câmera (100%)").clicked() {
+                        st.zoom = 1.0;
+                        st.pan = Vec2::ZERO;
+                        ui.close_menu();
+                    }
+                });
+                if ui.small_button(RichText::new("Módulos Rust").size(11.0).color(colors.accent)).clicked() {
+                    actions.push(EditorAction::ToggleRustModules);
+                }
+            });
+        });
+
+    // 2. Slim Icon Command Toolbar
+    egui::TopBottomPanel::top("ed_command_bar")
+        .exact_height(if is_clip { 32.0 } else { 36.0 })
+        .frame(
+            Frame::none()
+                .fill(colors.panel)
+                .inner_margin(Margin::symmetric(8.0, 2.0))
+                .stroke(Stroke::new(1.0, colors.border)),
+        )
         .show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
-                if ui.small_button("←").on_hover_text("Home").clicked() {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 0.0);
+                if icon_button(ui, atlas, EmbeddedIcon::NavHome, Vec2::splat(28.0), false, "Home", colors).clicked() {
                     actions.push(EditorAction::BackHome);
                 }
-                ui.label(RichText::new(format!("{} — {}", ws.display_name(), project.name)).strong().size(12.0).color(colors.text));
-                ui.separator();
-                if ui.small_button("Salvar").clicked() {
+                if icon_button(ui, atlas, EmbeddedIcon::ActionSave, Vec2::splat(28.0), false, "Salvar", colors).clicked() {
                     actions.push(EditorAction::SaveProject);
                 }
-                if ui.small_button("Desfazer").clicked() {
+                if icon_button(ui, atlas, EmbeddedIcon::EditUndo, Vec2::splat(28.0), false, "Desfazer (Ctrl+Z)", colors).clicked() {
                     perform_undo(st, project, &mut actions);
                 }
-                if ui.small_button("Refazer").clicked() {
+                if icon_button(ui, atlas, EmbeddedIcon::EditRedo, Vec2::splat(28.0), false, "Refazer (Ctrl+Y)", colors).clicked() {
                     perform_redo(st, project);
                 }
-                if ui.small_button("Exportar PNG").clicked() {
-                    actions.push(EditorAction::ExportFramePng);
-                }
-                // Quick studio mode switcher pill
                 ui.separator();
+                if icon_button(ui, atlas, EmbeddedIcon::TlOnion, Vec2::splat(28.0), prefs.onion_skin, "Onion Skin", colors).clicked() {
+                    prefs.onion_skin = !prefs.onion_skin;
+                }
+                if icon_button(ui, atlas, EmbeddedIcon::CanvasMirror, Vec2::splat(28.0), prefs.mirror_x, "Espelho Horizontal", colors).clicked() {
+                    prefs.mirror_x = !prefs.mirror_x;
+                }
+                if icon_button(ui, atlas, EmbeddedIcon::ThemeWheels, Vec2::splat(28.0), palette_tray.open, "Bandeja Flutuante — Palheta de Cor", colors).clicked() {
+                    palette_tray.open = !palette_tray.open;
+                }
+                if icon_button(ui, atlas, EmbeddedIcon::BrushImport, Vec2::splat(28.0), false, "Importar Pincel (.kpp/.sut/.abr)", colors).clicked() {
+                    actions.push(EditorAction::ImportBrushFile);
+                }
+                ui.separator();
+                ui.label(RichText::new(&project.name).strong().size(12.0).color(colors.text));
                 egui::ComboBox::from_id_salt("ws_mode_switch")
                     .selected_text(RichText::new(ws.display_name()).size(11.0))
                     .width(108.0)
@@ -241,58 +364,65 @@ pub fn show_editor(
                             ui.selectable_value(&mut prefs.workspace_theme, *m, m.display_name());
                         }
                     });
+
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("⚙").clicked() {
+                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 0.0);
+                    if icon_button(ui, atlas, EmbeddedIcon::NavSettings, Vec2::splat(28.0), false, "Configurações", colors).clicked() {
                         actions.push(EditorAction::OpenScreen(AppScreen::Settings));
                     }
-                    let net_lbl = if coop_active { format!("● {} online", peers.len() + 1) } else { "LAN".to_string() };
-                    if ui.small_button(RichText::new(net_lbl).color(if coop_active { colors.accent } else { colors.text })).clicked() {
+                    if icon_button(ui, atlas, EmbeddedIcon::NetLan, Vec2::splat(28.0), coop_active, "Rede LAN / Online", colors).clicked() {
                         actions.push(EditorAction::OpenScreen(AppScreen::NetworkStudio));
                     }
-                    if ui.small_button(if prefs.mirror_x { "Espelho ON" } else { "Espelho" }).clicked() {
-                        prefs.mirror_x = !prefs.mirror_x;
+                    if ui.add(Button::new(RichText::new("PNG").size(10.5).strong().color(colors.accent_fg)).fill(colors.accent).min_size(Vec2::new(40.0, 24.0))).clicked() {
+                        actions.push(EditorAction::ExportFramePng);
                     }
-                    if ui.small_button(if prefs.onion_skin { "Onion ON" } else { "Onion" }).clicked() {
-                        prefs.onion_skin = !prefs.onion_skin;
+                    if ui.small_button(if st.quick_dock.visible { "Bandeja ON" } else { "Bandeja" }).clicked() {
+                        st.quick_dock.visible = !st.quick_dock.visible;
                     }
-                    // Unified single brush import button (.kpp / .sut / .abr)
-                    if ui.small_button("Importar Pincel (.kpp/.sut/.abr)").clicked() {
-                        actions.push(EditorAction::ImportBrushFile);
+                    if ui.small_button("Filtros").clicked() {
+                        st.quick_dock.filter_modal_open = true;
+                    }
+                    if ui.small_button("Brush Studio").clicked() {
+                        st.quick_dock.brush_studio_open = !st.quick_dock.brush_studio_open;
                     }
                 });
             });
         });
 
-    // 2. Flax Neo Authentic RIGHT-side Tool Strip vs Left Tool Strip (Clip/Tony/Kodanima/ClipNeo)
+    // 3. Slim Tool Icon Strip (RIGHT side on Flax Neo — Adobe Animate style; LEFT on others!)
     if is_flax {
         egui::SidePanel::right("flax_tool_strip_right")
-            .exact_width(38.0)
+            .exact_width(40.0)
             .frame(Frame::none().fill(colors.panel).inner_margin(Margin::symmetric(3.0, 6.0)).stroke(Stroke::new(1.0, colors.border)))
-            .show(ctx, |ui| render_thin_tool_strip(ui, st, colors));
+            .show(ctx, |ui| render_thin_tool_strip(ui, st, atlas, colors));
     } else {
         egui::SidePanel::left("studio_tool_strip_left")
-            .exact_width(if is_clip { 34.0 } else { 38.0 })
-            .frame(Frame::none().fill(colors.panel).inner_margin(Margin::symmetric(2.0, 4.0)).stroke(Stroke::new(1.0, colors.border)))
-            .show(ctx, |ui| render_thin_tool_strip(ui, st, colors));
+            .exact_width(40.0)
+            .frame(Frame::none().fill(colors.panel).inner_margin(Margin::symmetric(3.0, 6.0)).stroke(Stroke::new(1.0, colors.border)))
+            .show(ctx, |ui| render_thin_tool_strip(ui, st, atlas, colors));
     }
 
-    // 3. Docked Panels per Mode
-    if !is_clip_neo {
-        // Sub-Tool + Tool Property + Color Wheel (Left on Clip/Tony/Kodanima)
-        if !is_flax {
-            let w = if is_clip { 196.0 } else { 184.0 };
-            egui::SidePanel::left("studio_subtool_dock")
-                .exact_width(w)
-                .frame(Frame::none().fill(colors.panel).inner_margin(Margin::same(6.0)).stroke(Stroke::new(1.0, colors.border)))
-                .show(ctx, |ui| {
-                    render_subtool_and_color_dock(ui, st, colors, &mut actions);
+    // 4. Animated Docked Sub-Tool + Tool Property + REAL Circular HSV Color Wheel
+    if !is_clip_neo && !is_flax && anims.left_dock.current > 0.04 {
+        let target_w = if is_clip { 222.0 } else { 216.0 } * anims.left_dock.current;
+        egui::SidePanel::left("studio_subtool_dock")
+            .exact_width(target_w)
+            .resizable(false)
+            .frame(Frame::none().fill(colors.panel).inner_margin(Margin::same(8.0)).stroke(Stroke::new(1.0, colors.border)))
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    render_subtool_and_color_dock(ui, st, palette_tray, atlas, colors, &mut actions);
                 });
-        }
+            });
+    }
 
-        // Right Dock: Navigator + Layer Property + Layers/Folders (or Flax Properties)
+    // 5. Animated Right Dock: Navigator + Layer Property + Layers & Folders
+    if !is_clip_neo && anims.right_dock.current > 0.04 {
+        let target_w = if is_clip { 232.0 } else { 224.0 } * anims.right_dock.current;
         egui::SidePanel::right("studio_layers_dock")
-            .exact_width(if is_clip { 206.0 } else { 198.0 })
-            .frame(Frame::none().fill(colors.panel).inner_margin(Margin::same(6.0)).stroke(Stroke::new(1.0, colors.border)))
+            .exact_width(target_w)
+            .resizable(false)
+            .frame(Frame::none().fill(colors.panel).inner_margin(Margin::same(8.0)).stroke(Stroke::new(1.0, colors.border)))
             .show(ctx, |ui| {
                 if is_flax {
                     render_flax_properties(ui, st, project, colors);
@@ -305,74 +435,68 @@ pub fn show_editor(
                     render_tony_art_layers(ui, st, colors);
                     ui.separator();
                 }
-                render_layers_and_folders(ui, st, project, colors, &mut actions);
+                render_layers_and_folders(ui, st, project, atlas, colors, &mut actions);
             });
     }
 
-    // 4. Bottom Timeline (thin pro bar / Flax F5-F6-F7 / Clip Neo Frames Viewer)
-    let tl_height = if is_clip_neo { 92.0 } else if prefs.timeline_layout == TimelineLayoutMode::Simple { 84.0 } else { 114.0 };
-    egui::TopBottomPanel::bottom("studio_timeline")
-        .exact_height(tl_height)
-        .frame(Frame::none().fill(colors.panel).inner_margin(Margin::symmetric(8.0, 4.0)).stroke(Stroke::new(1.0, colors.border)))
-        .show(ctx, |ui| {
-            render_timeline(ui, st, project, colors, ws, &mut actions);
-        });
+    // 6. Animated Bottom Timeline with mini drawn frame thumbnails & playhead bar
+    if anims.timeline_open.current > 0.04 {
+        let base_h = if is_clip_neo { 104.0 } else if prefs.timeline_layout == TimelineLayoutMode::Simple { 96.0 } else { 126.0 };
+        egui::TopBottomPanel::bottom("studio_timeline")
+            .exact_height((base_h * anims.timeline_open.current).max(10.0))
+            .frame(Frame::none().fill(colors.panel).inner_margin(Margin::symmetric(10.0, 5.0)).stroke(Stroke::new(1.0, colors.border)))
+            .show(ctx, |ui| {
+                render_timeline(ui, st, project, atlas, colors, ws, &mut actions);
+            });
+    }
 
-    // 5. Central Interactive Canvas / Stage & Pasteboard
+    // 7. Central Interactive Canvas + Draggable Bandeja Flutuante
     egui::CentralPanel::default()
         .frame(Frame::none().fill(if is_flax { colors.pasteboard } else { colors.canvas_backdrop }))
         .show(ctx, |ui| {
             let full_rect = ui.available_rect_before_wrap();
             let resp = ui.allocate_rect(full_rect, Sense::click_and_drag());
 
-            // Zoom with scroll wheel
+            // Wheel zoom
             let scroll = ui.input(|i| i.raw_scroll_delta.y);
             if resp.hovered() && scroll.abs() > 0.1 {
                 st.zoom = (st.zoom * (1.0 + scroll * 0.0015)).clamp(0.25, 8.0);
             }
-            // Middle-button pan
             if resp.dragged_by(egui::PointerButton::Middle) {
                 st.pan += resp.drag_delta();
             }
 
             let aspect = project.width.max(1) as f32 / project.height.max(1) as f32;
-            let fit_h = (full_rect.height() - 28.0).max(120.0);
-            let fit_w = (fit_h * aspect).min(full_rect.width() - 28.0).max(120.0);
+            let fit_h = (full_rect.height() - 32.0).max(140.0);
+            let fit_w = (fit_h * aspect).min(full_rect.width() - 32.0).max(140.0);
             let base_w = fit_w * st.zoom;
-            let base_h = (base_w / aspect).max(90.0);
+            let base_h = (base_w / aspect).max(100.0);
             let paper_rect = Rect::from_center_size(full_rect.center() + st.pan, Vec2::new(base_w, base_h));
 
             let painter = ui.painter_at(full_rect);
-            // Subtle drop shadow + paper fill
-            painter.rect_filled(paper_rect.translate(Vec2::splat(3.0)), Rounding::ZERO, Color32::from_black_alpha(65));
+            painter.rect_filled(paper_rect.translate(Vec2::splat(4.0)), Rounding::ZERO, Color32::from_black_alpha(72));
             painter.rect_filled(paper_rect, Rounding::ZERO, argb_to_color32(project.background_argb));
             painter.rect_stroke(paper_rect, Rounding::ZERO, Stroke::new(1.0, colors.border));
-
-            // Optional rulers (Clip Mode / Flax Neo)
-            if prefs.show_rulers {
-                painter.rect_filled(Rect::from_min_max(full_rect.min, Pos2::new(full_rect.right(), full_rect.top() + 14.0)), Rounding::ZERO, colors.header);
-                painter.rect_filled(Rect::from_min_max(full_rect.min, Pos2::new(full_rect.left() + 14.0, full_rect.bottom())), Rounding::ZERO, colors.header);
-            }
 
             let sx = paper_rect.width() / project.width.max(1) as f32;
             let sy = paper_rect.height() / project.height.max(1) as f32;
 
-            // Onion skin (prev frame red tint, next frame cyan tint)
+            // Onion skin (prev red, next cyan)
             if prefs.onion_skin {
                 if st.active_frame > 0 {
-                    draw_frame_strokes(&painter, &project.frames[st.active_frame - 1], paper_rect, sx, sy, Some(Color32::from_rgba_unmultiplied(235, 65, 65, 68)));
+                    draw_frame_strokes(&painter, &project.frames[st.active_frame - 1], paper_rect, sx, sy, Some(Color32::from_rgba_unmultiplied(235, 65, 65, 72)));
                 }
                 if st.active_frame + 1 < project.frames.len() {
-                    draw_frame_strokes(&painter, &project.frames[st.active_frame + 1], paper_rect, sx, sy, Some(Color32::from_rgba_unmultiplied(40, 175, 240, 62)));
+                    draw_frame_strokes(&painter, &project.frames[st.active_frame + 1], paper_rect, sx, sy, Some(Color32::from_rgba_unmultiplied(40, 175, 240, 68)));
                 }
             }
 
-            // Active frame strokes
+            // Active frame
             if let Some(frame) = project.frames.get(st.active_frame) {
                 draw_frame_strokes(&painter, frame, paper_rect, sx, sy, None);
             }
 
-            // Pointer drawing on paper (primary button)
+            // Stylus / Mouse Drawing
             let primary_down = ui.input(|i| i.pointer.primary_down());
             if let Some(pos) = resp.interact_pointer_pos() {
                 let cx = (pos.x - paper_rect.left()) / sx;
@@ -389,12 +513,13 @@ pub fn show_editor(
                 }
 
                 if resp.drag_started_by(egui::PointerButton::Primary) {
+                    module_orchestrator::mark_stroke_started();
+                    let p_val = st.stylus.sample_pressure(ctx, pos, prefs.pressure_curve, prefs.pressure_levels, true);
                     if st.active_tool == ToolType::Eyedropper {
-                        // Sample active stroke color nearest pointer
                         if let Some(layer) = project.frames.get(st.active_frame).and_then(|f| f.layers.get(st.active_layer)) {
-                            if let Some(hit) = layer.strokes.iter().rev().find(|s| s.points.iter().any(|p| (p.x - cx).hypot(p.y - cy) < 16.0)) {
+                            if let Some(hit) = layer.strokes.iter().rev().find(|s| s.points.iter().any(|p| (p.x - cx).hypot(p.y - cy) < 18.0)) {
                                 st.set_color_from_argb(hit.color_argb);
-                                st.status_toast = "Cor capturada".to_string();
+                                st.status_toast = "Cor capturada!".to_string();
                             }
                         }
                     } else {
@@ -407,10 +532,11 @@ pub fn show_editor(
                             st.opacity,
                             st.active_brush_idx as i32,
                         );
-                        ds.points.push(StrokePoint { x: cx, y: cy, pressure: 1.0 });
+                        ds.points.push(StrokePoint { x: cx, y: cy, pressure: p_val });
                         st.active_stroke = Some(ds);
                     }
                 } else if resp.dragged_by(egui::PointerButton::Primary) {
+                    let p_val = st.stylus.sample_pressure(ctx, pos, prefs.pressure_curve, prefs.pressure_levels, false);
                     if let Some(ref mut ds) = st.active_stroke {
                         if matches!(ds.tool, ToolType::Line | ToolType::Rectangle | ToolType::Circle) {
                             if ds.points.len() >= 2 {
@@ -419,13 +545,15 @@ pub fn show_editor(
                                 ds.points.push(StrokePoint { x: cx, y: cy, pressure: 1.0 });
                             }
                         } else {
-                            ds.points.push(StrokePoint { x: cx, y: cy, pressure: 1.0 });
+                            ds.points.push(StrokePoint { x: cx, y: cy, pressure: p_val });
                         }
                     }
                 }
             }
 
             if resp.drag_stopped_by(egui::PointerButton::Primary) {
+                st.stylus.on_pen_up();
+                module_orchestrator::record_pen_up();
                 if let Some(mut ds) = st.active_stroke.take() {
                     if ds.tool == ToolType::Lasso && ds.points.len() >= 3 {
                         let poly: Vec<[f32; 2]> = ds.points.iter().map(|p| [p.x, p.y]).collect();
@@ -440,7 +568,7 @@ pub fn show_editor(
                             layer.strokes.retain(|s| s.points.len() >= 2);
                         }
                     } else if ds.tool == ToolType::Eraser {
-                        let r = ds.brush_size.max(8.0) * 1.1;
+                        let r = ds.brush_size.max(8.0) * 1.15;
                         if let Some(layer) = project.frames.get_mut(st.active_frame).and_then(|f| f.layers.get_mut(st.active_layer)) {
                             for s in &mut layer.strokes {
                                 s.points.retain(|pt| !ds.points.iter().any(|ep| (ep.x - pt.x).hypot(ep.y - pt.y) < r));
@@ -448,7 +576,6 @@ pub fn show_editor(
                             layer.strokes.retain(|s| s.points.len() >= 2);
                         }
                     } else if !ds.points.is_empty() {
-                        // Apply Rust stabilizer from kodanima_core
                         if !matches!(ds.tool, ToolType::Line | ToolType::Rectangle | ToolType::Circle) && ds.points.len() >= 3 {
                             let mut flat = Vec::with_capacity(ds.points.len() * 3);
                             for p in &ds.points {
@@ -472,14 +599,11 @@ pub fn show_editor(
                                     layer_index: st.active_layer,
                                     stroke: ds.clone(),
                                 });
-                                // Mirror X optional twin stroke
                                 if prefs.mirror_x {
                                     let mut mirrored = ds;
                                     mirrored.id = uuid::Uuid::new_v4().to_string();
                                     let pw = project.width as f32;
-                                    for p in &mut mirrored.points {
-                                        p.x = pw - p.x;
-                                    }
+                                    for p in &mut mirrored.points { p.x = pw - p.x; }
                                     layer.strokes.push(mirrored.clone());
                                     actions.push(EditorAction::StrokeCommitted {
                                         frame_index: st.active_frame,
@@ -493,65 +617,149 @@ pub fn show_editor(
                 }
             }
 
-            // Mirror center guideline
             if prefs.mirror_x {
                 let cx = paper_rect.center().x;
                 painter.line_segment(
                     [Pos2::new(cx, paper_rect.top()), Pos2::new(cx, paper_rect.bottom())],
-                    Stroke::new(1.0, colors.accent.linear_multiply(0.5)),
+                    Stroke::new(1.0, colors.accent.linear_multiply(0.55)),
                 );
             }
 
-            // Active stroke preview
+            // Active stroke preview with variable pressure width
             if let Some(ref ds) = st.active_stroke {
-                draw_single_stroke(&painter, ds, paper_rect, sx, sy, if ds.tool == ToolType::Lasso { Some(colors.accent) } else { None });
+                draw_variable_width_stroke(
+                    &painter,
+                    ds,
+                    paper_rect,
+                    sx,
+                    sy,
+                    if ds.tool == ToolType::Lasso { Some(colors.accent) } else { None },
+                );
             }
 
-            // Remote Android / Desktop live peer cursors!
+            // Remote coop peer cursors
             for p in peers {
                 if p.cursor_frame == st.active_frame {
                     let pos = Pos2::new(paper_rect.left() + p.cursor_x * sx, paper_rect.top() + p.cursor_y * sy);
                     let pc = argb_to_color32(p.avatar_color);
                     painter.circle_stroke(pos, if p.is_drawing { 7.0 } else { 5.0 }, Stroke::new(2.0, pc));
-                    painter.text(pos + Vec2::new(10.0, -10.0), egui::Align2::LEFT_BOTTOM, &p.name, egui::FontId::proportional(11.0), pc);
+                    painter.text(pos + Vec2::new(10.0, -10.0), Align2::LEFT_BOTTOM, &p.name, egui::FontId::proportional(11.0), pc);
                 }
             }
 
-            // Bottom-left compact zoom/status pill
-            let hud_pos = Pos2::new(full_rect.left() + 20.0, full_rect.bottom() - 8.0);
+            // Bottom-left HUD Pill with LIVE stylus pressure meter!
+            let hud_bg = Rect::from_min_size(Pos2::new(full_rect.left() + 10.0, full_rect.bottom() - 28.0), Vec2::new(330.0, 22.0));
+            painter.rect_filled(hud_bg, Rounding::same(6.0), Color32::from_black_alpha(175));
             painter.text(
-                hud_pos,
-                egui::Align2::LEFT_BOTTOM,
+                hud_bg.left_center() + Vec2::new(8.0, 0.0),
+                Align2::LEFT_CENTER,
                 format!(
-                    "{:.0}% • {}x{} • {} FPS • Stab:{} {}",
+                    "{:.0}% • {}×{} • {} FPS • {} {}%",
                     st.zoom * 100.0,
                     project.width,
                     project.height,
                     project.fps,
-                    st.stabilization,
-                    st.status_toast
+                    st.stylus.last_source_label,
+                    (st.stylus.active_pressure * 100.0).round() as i32
                 ),
-                egui::FontId::proportional(11.0),
-                colors.text_dim,
+                egui::FontId::proportional(10.5),
+                Color32::WHITE,
             );
+            // Pressure bar
+            let bar_rect = Rect::from_min_size(Pos2::new(hud_bg.right() - 62.0, hud_bg.center().y - 3.0), Vec2::new(52.0, 6.0));
+            painter.rect_filled(bar_rect, Rounding::same(3.0), Color32::from_gray(70));
+            let fill_w = bar_rect.width() * st.stylus.active_pressure.clamp(0.05, 1.0);
+            painter.rect_filled(Rect::from_min_size(bar_rect.min, Vec2::new(fill_w, bar_rect.height())), Rounding::same(3.0), colors.accent);
         });
+
+    // 8. Draggable Bandeja Flutuante ("Quick Floating Dock" — Android parity!)
+    if st.quick_dock.visible {
+        egui::Window::new("Bandeja Flutuante")
+            .collapsible(true)
+            .resizable(false)
+            .default_pos(Pos2::new(280.0, 74.0))
+            .frame(
+                Frame::none()
+                    .fill(colors.panel.linear_multiply(0.95))
+                    .stroke(Stroke::new(1.2, colors.accent.linear_multiply(0.65)))
+                    .rounding(Rounding::same(12.0))
+                    .inner_margin(Margin::symmetric(8.0, 6.0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 0.0);
+                    for tool in [ToolType::Pen, ToolType::Brush, ToolType::Eraser, ToolType::Lasso, ToolType::Bucket, ToolType::Eyedropper] {
+                        if icon_button(ui, atlas, tool_to_embedded_icon(tool), Vec2::splat(28.0), st.active_tool == tool, tool.label_pt(), colors).clicked() {
+                            st.active_tool = tool;
+                        }
+                    }
+                    ui.separator();
+                    for &sw in palette_tray.swatches.iter().take(4) {
+                        let (r, resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+                        ui.painter().rect_filled(r, Rounding::same(5.0), argb_to_color32(sw));
+                        ui.painter().rect_stroke(r, Rounding::same(5.0), Stroke::new(1.0, colors.border));
+                        if resp.clicked() { st.set_color_from_argb(sw); }
+                    }
+                    ui.separator();
+                    if icon_button(ui, atlas, EmbeddedIcon::ThemeWheels, Vec2::splat(28.0), palette_tray.open, "Palheta Completa (3 Rodas)", colors).clicked() {
+                        palette_tray.open = !palette_tray.open;
+                    }
+                    if icon_button(ui, atlas, EmbeddedIcon::TlOnion, Vec2::splat(28.0), prefs.onion_skin, "Onion Skin", colors).clicked() {
+                        prefs.onion_skin = !prefs.onion_skin;
+                    }
+                    if icon_button(ui, atlas, EmbeddedIcon::CanvasMirror, Vec2::splat(28.0), prefs.mirror_x, "Espelho X", colors).clicked() {
+                        prefs.mirror_x = !prefs.mirror_x;
+                    }
+                });
+            });
+    }
+
+    // 9. Brush Studio Configurator Drawer
+    if show_brush_studio_drawer(
+        ctx,
+        &mut st.quick_dock.brush_studio_open,
+        &mut st.brushes,
+        st.active_brush_idx,
+        &mut st.brush_size,
+        &mut st.opacity,
+        &mut st.stabilization,
+        &mut st.post_correction,
+        &mut st.anti_alias,
+        &mut prefs.pressure_curve,
+        st.stylus.active_pressure,
+        colors,
+    ) {
+        actions.push(EditorAction::ImportBrushFile);
+    }
+
+    // 10. Non-destructive Filter Dialog
+    if show_filter_modal(ctx, &mut st.quick_dock.filter_modal_open, &mut st.filter_state, colors) {
+        if let Some(layer) = project.frames.get_mut(st.active_frame).and_then(|f| f.layers.get_mut(st.active_layer)) {
+            for s in &mut layer.strokes {
+                s.color_argb = apply_filter_to_argb(s.color_argb, &st.filter_state);
+            }
+            st.status_toast = "Filtro aplicado!".to_string();
+        }
+    }
 
     actions
 }
 
-fn render_thin_tool_strip(ui: &mut egui::Ui, st: &mut EditorUiState, colors: &WorkspaceColors) {
+fn render_thin_tool_strip(ui: &mut egui::Ui, st: &mut EditorUiState, atlas: &EmbeddedUiAtlas, colors: &WorkspaceColors) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.vertical_centered(|ui| {
             for tool in ToolType::all() {
-                let sel = st.active_tool == *tool;
-                let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
-                if sel {
-                    ui.painter().rect_filled(rect, Rounding::same(4.0), colors.accent);
-                } else if resp.hovered() {
-                    ui.painter().rect_filled(rect, Rounding::same(4.0), colors.panel_alt);
-                }
-                draw_tool_icon(ui.painter(), rect.shrink(4.0), *tool, if sel { colors.accent_fg } else { colors.text });
-                if resp.on_hover_text(format!("{} ({})", tool.label_pt(), tool.shortcut_hint())).clicked() {
+                if icon_button(
+                    ui,
+                    atlas,
+                    tool_to_embedded_icon(*tool),
+                    Vec2::splat(30.0),
+                    st.active_tool == *tool,
+                    &format!("{} ({})", tool.label_pt(), tool.shortcut_hint()),
+                    colors,
+                )
+                .clicked()
+                {
                     st.active_tool = *tool;
                 }
                 ui.add_space(2.0);
@@ -563,46 +771,43 @@ fn render_thin_tool_strip(ui: &mut egui::Ui, st: &mut EditorUiState, colors: &Wo
 fn render_subtool_and_color_dock(
     ui: &mut egui::Ui,
     st: &mut EditorUiState,
+    palette_tray: &mut PaletteTrayState,
+    atlas: &EmbeddedUiAtlas,
     colors: &WorkspaceColors,
     actions: &mut Vec<EditorAction>,
 ) {
-    ui.label(RichText::new(format!("Sub Tool [{}]", st.active_tool.label_pt())).strong().size(11.5).color(colors.text));
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(format!("Sub Tool [{}]", st.active_tool.label_pt())).strong().size(11.5).color(colors.text));
+    });
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
         for cat in ["Pen", "Marker", "Brush", "Eraser"] {
-            if ui.selectable_label(st.brush_category == cat, cat).clicked() {
+            if ui.selectable_label(st.brush_category == cat, RichText::new(cat).size(10.5)).clicked() {
                 st.brush_category = cat.to_string();
             }
         }
     });
 
-    // Sub-Tool list with live Rust stroke waveform previews
-    egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+    ui.add_space(4.0);
+    egui::ScrollArea::vertical().id_salt("subtool_list").max_height(132.0).show(ui, |ui| {
         let mut selected_idx = None;
         for (idx, br) in st.brushes.iter().enumerate() {
-            if br.category != st.brush_category && st.brush_category != "All" {
+            if br.category != st.brush_category {
                 continue;
             }
             let sel = st.active_brush_idx == idx;
-            let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
-            ui.painter().rect_filled(rect, Rounding::same(4.0), if sel { colors.accent.linear_multiply(0.32) } else { colors.panel_alt });
-            // Draw stroke waveform from kodanima_core
-            let wf = compute_stroke_waveform(br.size, br.hardness, br.stabilization, br.anti_alias, br.taper, 1.0, 20);
-            let pts: Vec<Pos2> = wf.chunks_exact(3).map(|c| {
-                Pos2::new(rect.left() + 6.0 + c[0] * 54.0, rect.top() + c[1] * rect.height())
-            }).collect();
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
+            ui.painter().rect_filled(rect, Rounding::same(5.0), if sel { colors.accent.linear_multiply(0.32) } else { colors.panel_alt });
+            if sel {
+                ui.painter().rect_stroke(rect, Rounding::same(5.0), Stroke::new(1.0, colors.accent));
+            }
+            let wf = compute_stroke_waveform(br.size, br.hardness, br.stabilization, br.anti_alias, br.taper, 1.0, 18);
+            let pts: Vec<Pos2> = wf.chunks_exact(3).map(|c| Pos2::new(rect.left() + 6.0 + c[0] * 48.0, rect.top() + c[1] * rect.height())).collect();
             if pts.len() >= 2 {
-                ui.painter().add(egui::Shape::line(pts, Stroke::new((br.size * 0.22).clamp(1.2, 4.0), colors.text)));
+                ui.painter().add(Shape::line(pts, Stroke::new((br.size * 0.22).clamp(1.2, 3.8), colors.text)));
             }
-            ui.painter().text(
-                Pos2::new(rect.left() + 68.0, rect.center().y),
-                egui::Align2::LEFT_CENTER,
-                &br.name,
-                egui::FontId::proportional(11.0),
-                colors.text,
-            );
-            if resp.clicked() {
-                selected_idx = Some(idx);
-            }
+            ui.painter().text(Pos2::new(rect.left() + 62.0, rect.center().y), Align2::LEFT_CENTER, &br.name, egui::FontId::proportional(10.5), colors.text);
+            if resp.clicked() { selected_idx = Some(idx); }
             ui.add_space(2.0);
         }
         if let Some(i) = selected_idx {
@@ -614,32 +819,42 @@ fn render_subtool_and_color_dock(
         }
     });
 
-    if ui.small_button("+ Importar (.kpp/.sut/.abr)").clicked() {
+    ui.add_space(4.0);
+    if ui.add(Button::new(RichText::new("+ Importar (.kpp/.sut/.abr)").size(10.5).color(colors.text)).fill(colors.panel_alt).min_size(Vec2::new(ui.available_width(), 24.0))).clicked() {
         actions.push(EditorAction::ImportBrushFile);
     }
 
     ui.separator();
     ui.label(RichText::new("Tool Property").strong().size(11.5).color(colors.text));
-    ui.add(egui::Slider::new(&mut st.brush_size, 1.0..=120.0).text("Tam."));
-    ui.add(egui::Slider::new(&mut st.opacity, 0.05..=1.0).text("Opac."));
-    ui.add(egui::Slider::new(&mut st.stabilization, 0..=100).text("Stab."));
-    ui.add(egui::Slider::new(&mut st.post_correction, 0..=10).text("Corr."));
+    slim_slider_f32(ui, "Tamanho", &mut st.brush_size, 1.0..=120.0, &format!("{:.1} px", st.brush_size), colors);
+    slim_slider_f32(ui, "Opacidade", &mut st.opacity, 0.05..=1.0, &format!("{:.0}%", st.opacity * 100.0), colors);
+    slim_slider_i32(ui, "Estabilização", &mut st.stabilization, 0..=100, colors);
+    slim_slider_i32(ui, "Pós-correção", &mut st.post_correction, 0..=10, colors);
     if st.active_tool == ToolType::Lasso {
         ui.checkbox(&mut st.erase_outside_lasso, "Laço apaga FORA");
     }
 
     ui.separator();
-    ui.label(RichText::new("Color Wheel (HSV)").strong().size(11.5).color(colors.text));
-    let mut c32 = argb_to_color32(st.active_color_argb());
     ui.horizontal(|ui| {
-        if ui.color_edit_button_srgba(&mut c32).changed() {
-            st.set_color_from_argb(color32_to_argb(c32));
-        }
-        ui.label(RichText::new(format!("H:{:.0} S:{:.0}% V:{:.0}%", st.color_hue, st.color_sat * 100.0, st.color_val * 100.0)).size(10.5).color(colors.text_dim));
+        ui.label(RichText::new("Color Wheel (HSV)").strong().size(11.5).color(colors.text));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if icon_button(ui, atlas, EmbeddedIcon::ThemeWheels, Vec2::splat(22.0), palette_tray.open, "Abrir Bandeja de Paleta", colors).clicked() {
+                palette_tray.open = !palette_tray.open;
+            }
+        });
     });
-    ui.add(egui::Slider::new(&mut st.color_hue, 0.0..=360.0).text("H"));
-    ui.add(egui::Slider::new(&mut st.color_sat, 0.0..=1.0).text("S"));
-    ui.add(egui::Slider::new(&mut st.color_val, 0.0..=1.0).text("V"));
+    let wheel_d = (ui.available_width() - 6.0).clamp(132.0, 178.0);
+    ui.vertical_centered(|ui| {
+        draw_hsv_color_wheel(
+            ui,
+            &mut st.color_hue,
+            &mut st.color_sat,
+            &mut st.color_val,
+            &mut st.bg_color_argb,
+            wheel_d,
+            colors,
+        );
+    });
 }
 
 fn render_navigator_panel(ui: &mut egui::Ui, st: &mut EditorUiState, project: &AnimationProject, colors: &WorkspaceColors) {
@@ -652,20 +867,27 @@ fn render_navigator_panel(ui: &mut egui::Ui, st: &mut EditorUiState, project: &A
             }
         });
     });
-    let (nav_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 64.0), Sense::hover());
-    ui.painter().rect_filled(nav_rect, Rounding::same(4.0), Color32::WHITE);
-    ui.painter().rect_stroke(nav_rect, Rounding::same(4.0), Stroke::new(1.0, colors.border));
+    let nw = ui.available_width().max(120.0);
+    let (nav_rect, _) = ui.allocate_exact_size(Vec2::new(nw, 74.0), Sense::hover());
+    ui.painter().rect_filled(nav_rect, Rounding::same(6.0), Color32::WHITE);
+    ui.painter().rect_stroke(nav_rect, Rounding::same(6.0), Stroke::new(1.0, colors.border));
+    if let Some(frame) = project.frames.get(st.active_frame) {
+        let sx = nav_rect.width() / project.width.max(1) as f32;
+        let sy = nav_rect.height() / project.height.max(1) as f32;
+        draw_frame_strokes(&ui.painter_at(nav_rect), frame, nav_rect, sx, sy, None);
+    }
     let [l, t, r, b] = compute_navigator_viewport_rect(st.zoom, st.pan.x, st.pan.y, project.width as f32, project.height as f32);
     let vp = Rect::from_min_max(
         Pos2::new(nav_rect.left() + l * nav_rect.width(), nav_rect.top() + t * nav_rect.height()),
         Pos2::new(nav_rect.left() + r * nav_rect.width(), nav_rect.top() + b * nav_rect.height()),
     );
     ui.painter().rect_stroke(vp, Rounding::ZERO, Stroke::new(1.5, colors.playhead));
-    ui.add(egui::Slider::new(&mut st.zoom, 0.25..=6.0).text("Zoom"));
+    ui.add_space(4.0);
+    slim_slider_f32(ui, "Zoom", &mut st.zoom, 0.25..=6.0, &format!("{:.0}%", st.zoom * 100.0), colors);
 }
 
 fn render_tony_art_layers(ui: &mut egui::Ui, st: &mut EditorUiState, colors: &WorkspaceColors) {
-    ui.label(RichText::new("Art Layers (Tony Mode)").strong().size(11.5).color(colors.accent));
+    ui.label(RichText::new("Art Layers (Tony Mode)").strong().size(11.0).color(colors.accent));
     ui.horizontal(|ui| {
         for (id, lbl) in [(0, "OV"), (1, "LA"), (2, "CA"), (3, "UL")] {
             ui.selectable_value(&mut st.tony_art_layer, id, lbl);
@@ -679,33 +901,33 @@ fn render_flax_properties(ui: &mut egui::Ui, st: &mut EditorUiState, project: &m
     ui.horizontal(|ui| {
         ui.label("FPS:");
         if ui.add(egui::TextEdit::singleline(&mut st.fps_edit_buf).desired_width(48.0)).lost_focus() {
-            if let Ok(fps) = st.fps_edit_buf.trim().parse::<u32>() {
-                project.fps = fps.clamp(1, 120);
-            }
+            if let Ok(fps) = st.fps_edit_buf.trim().parse::<u32>() { project.fps = fps.clamp(1, 120); }
             st.fps_edit_buf = project.fps.to_string();
         }
     });
-    ui.add(egui::Slider::new(&mut st.brush_size, 1.0..=120.0).text("Tam."));
-    ui.add(egui::Slider::new(&mut st.opacity, 0.05..=1.0).text("Opac."));
+    slim_slider_f32(ui, "Tamanho", &mut st.brush_size, 1.0..=120.0, &format!("{:.1} px", st.brush_size), colors);
+    slim_slider_f32(ui, "Opacidade", &mut st.opacity, 0.05..=1.0, &format!("{:.0}%", st.opacity * 100.0), colors);
 }
 
 fn render_layers_and_folders(
     ui: &mut egui::Ui,
     st: &mut EditorUiState,
     project: &mut AnimationProject,
+    atlas: &EmbeddedUiAtlas,
     colors: &WorkspaceColors,
     actions: &mut Vec<EditorAction>,
 ) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Camadas & Pastas").strong().size(11.5).color(colors.text));
+        ui.label(RichText::new("Camadas").strong().size(11.5).color(colors.text));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.small_button("📁").on_hover_text("Nova Pasta").clicked() {
+            ui.spacing_mut().item_spacing = Vec2::new(3.0, 0.0);
+            if icon_button(ui, atlas, EmbeddedIcon::LayerFolder, Vec2::splat(24.0), false, "Nova Pasta", colors).clicked() {
                 if let Some(f) = project.frames.get_mut(st.active_frame) {
                     let name = format!("Pasta {}", f.layers.len() + 1);
                     f.layers.push(Layer::new_folder(name));
                 }
             }
-            if ui.small_button("+").on_hover_text("Nova Camada").clicked() {
+            if icon_button(ui, atlas, EmbeddedIcon::UiPlus, Vec2::splat(24.0), false, "Nova Camada", colors).clicked() {
                 if let Some(f) = project.frames.get_mut(st.active_frame) {
                     let name = format!("Camada {}", f.layers.len() + 1);
                     f.layers.push(Layer::new_drawing(name.clone()));
@@ -718,59 +940,64 @@ fn render_layers_and_folders(
 
     if let Some(frame) = project.frames.get_mut(st.active_frame) {
         if let Some(active) = frame.layers.get_mut(st.active_layer) {
+            egui::ComboBox::from_id_salt("blend_cb")
+                .selected_text(active.blend_mode.label())
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for bm in BlendModeKind::all() {
+                        ui.selectable_value(&mut active.blend_mode, *bm, bm.label());
+                    }
+                });
+            slim_slider_f32(ui, "Opacidade da Camada", &mut active.opacity, 0.0..=1.0, &format!("{:.0}%", active.opacity * 100.0), colors);
             ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt("blend_cb")
-                    .selected_text(active.blend_mode.label())
-                    .width(92.0)
-                    .show_ui(ui, |ui| {
-                        for bm in BlendModeKind::all() {
-                            ui.selectable_value(&mut active.blend_mode, *bm, bm.label());
-                        }
-                    });
-                ui.add(egui::Slider::new(&mut active.opacity, 0.0..=1.0).show_value(false));
-            });
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut active.border_enabled, "Borda");
-                ui.checkbox(&mut active.tone_enabled, "Tone");
-                ui.checkbox(&mut active.is_reference, "Ref");
+                ui.checkbox(&mut active.border_enabled, RichText::new("Borda").size(10.5));
+                ui.checkbox(&mut active.tone_enabled, RichText::new("Tone").size(10.5));
+                ui.checkbox(&mut active.is_reference, RichText::new("Ref").size(10.5));
             });
         }
         ui.separator();
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("layers_list").show(ui, |ui| {
             let mut del_idx = None;
             for (i, layer) in frame.layers.iter_mut().enumerate().rev() {
                 let sel = i == st.active_layer;
                 Frame::none()
                     .fill(if sel { colors.accent.linear_multiply(0.28) } else { colors.panel_alt })
-                    .rounding(Rounding::same(4.0))
-                    .inner_margin(Margin::symmetric(6.0, 3.0))
+                    .stroke(Stroke::new(1.0, if sel { colors.accent } else { Color32::TRANSPARENT }))
+                    .rounding(Rounding::same(6.0))
+                    .inner_margin(Margin::symmetric(6.0, 4.0))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            if ui.small_button(if layer.visible { "👁" } else { "—" }).clicked() {
+                            ui.spacing_mut().item_spacing = Vec2::new(3.0, 0.0);
+                            if icon_button(ui, atlas, EmbeddedIcon::LayerEyeOn, Vec2::splat(20.0), layer.visible, "Visibilidade", colors).clicked() {
                                 layer.visible = !layer.visible;
                             }
-                            let prefix = if layer.is_folder { "📁 " } else if layer.parent_folder_id.is_some() { "  ↳ " } else { "" };
-                            if ui.selectable_label(sel, format!("{}{}", prefix, layer.name)).clicked() {
+                            let ic = if layer.is_folder { EmbeddedIcon::LayerFolder } else { EmbeddedIcon::LayerItem };
+                            atlas.draw_tinted_icon(ui, ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover()).0, ic, colors.text_dim);
+                            let short = if layer.name.chars().count() > 14 {
+                                format!("{}…", layer.name.chars().take(13).collect::<String>())
+                            } else {
+                                layer.name.clone()
+                            };
+                            if ui.selectable_label(sel, RichText::new(short).size(11.0)).clicked() {
                                 st.active_layer = i;
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.small_button("🗑").clicked() {
+                                ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
+                                if icon_button(ui, atlas, EmbeddedIcon::UiTrash, Vec2::splat(20.0), false, "Excluir camada", colors).clicked() {
                                     del_idx = Some(i);
                                 }
-                                if ui.small_button(if layer.locked { "🔒" } else { "🔓" }).clicked() {
+                                if icon_button(ui, atlas, EmbeddedIcon::LayerLock, Vec2::splat(20.0), layer.locked, "Bloquear camada", colors).clicked() {
                                     layer.locked = !layer.locked;
                                 }
                             });
                         });
                     });
-                ui.add_space(2.0);
+                ui.add_space(3.0);
             }
             if let Some(di) = del_idx {
                 if frame.layers.len() > 1 {
                     frame.layers.remove(di);
-                    if st.active_layer >= frame.layers.len() {
-                        st.active_layer = frame.layers.len() - 1;
-                    }
+                    if st.active_layer >= frame.layers.len() { st.active_layer = frame.layers.len() - 1; }
                 }
             }
         });
@@ -781,42 +1008,39 @@ fn render_timeline(
     ui: &mut egui::Ui,
     st: &mut EditorUiState,
     project: &mut AnimationProject,
+    atlas: &EmbeddedUiAtlas,
     colors: &WorkspaceColors,
     ws: WorkspaceUiTheme,
     actions: &mut Vec<EditorAction>,
 ) {
     ui.horizontal(|ui| {
-        if ui.small_button("⏮").clicked() { st.active_frame = 0; }
-        let (play_rect, play_resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
-        ui.painter().rect_filled(play_rect, Rounding::same(5.0), colors.accent);
-        draw_play_icon(ui.painter(), play_rect.shrink(5.0), colors.accent_fg, st.is_playing);
-        if play_resp.clicked() { st.is_playing = !st.is_playing; }
-        if ui.small_button("⏭").clicked() { st.active_frame = project.frames.len().saturating_sub(1); }
-
+        ui.spacing_mut().item_spacing = Vec2::new(5.0, 0.0);
+        if ui.small_button("|<").on_hover_text("Primeiro quadro").clicked() { st.active_frame = 0; }
+        let play_ic = if st.is_playing { EmbeddedIcon::TlPause } else { EmbeddedIcon::TlPlay };
+        if icon_button(ui, atlas, play_ic, Vec2::splat(28.0), st.is_playing, "Play / Pause (Espaço)", colors).clicked() {
+            st.is_playing = !st.is_playing;
+        }
+        if ui.small_button(">|").on_hover_text("Último quadro").clicked() { st.active_frame = project.frames.len().saturating_sub(1); }
+        ui.checkbox(&mut st.loop_playback, RichText::new("Loop").size(10.5));
         ui.separator();
-        ui.label(RichText::new("FPS:").size(11.0).color(colors.text_dim));
-        if ui.add(egui::TextEdit::singleline(&mut st.fps_edit_buf).desired_width(36.0)).lost_focus() {
-            if let Ok(fps) = st.fps_edit_buf.trim().parse::<u32>() {
-                project.fps = fps.clamp(1, 120);
-            }
+        ui.label(RichText::new("FPS:").size(10.5).color(colors.text_dim));
+        if ui.add(egui::TextEdit::singleline(&mut st.fps_edit_buf).desired_width(38.0)).lost_focus() {
+            if let Ok(fps) = st.fps_edit_buf.trim().parse::<u32>() { project.fps = fps.clamp(1, 120); }
             st.fps_edit_buf = project.fps.to_string();
         }
         ui.separator();
-        if ui.small_button("+ Quadro (F6)").clicked() {
+        if ui.add(Button::new(RichText::new("+ Quadro (F6)").size(11.0).color(colors.accent_fg)).fill(colors.accent)).clicked() {
             let pos = st.active_frame + 1;
             project.frames.insert(pos, AnimationFrame::new(pos));
             st.active_frame = pos;
             actions.push(EditorAction::AddFrameBroadcast { insert_at: pos });
         }
         if ws == WorkspaceUiTheme::FlaxNeo && ui.small_button("F5 +Hold").clicked() {
-            if let Some(f) = project.frames.get_mut(st.active_frame) {
-                f.hold_count = (f.hold_count + 1).min(60);
-            }
+            if let Some(f) = project.frames.get_mut(st.active_frame) { f.hold_count = (f.hold_count + 1).min(60); }
         }
-        if ui.small_button("Duplicar").clicked() {
+        if icon_button(ui, atlas, EmbeddedIcon::UiDuplicate, Vec2::splat(24.0), false, "Duplicar Quadro", colors).clicked() {
             let mut copy = project.frames[st.active_frame].clone();
             copy.id = uuid::Uuid::new_v4().to_string();
-            copy.label = format!("{}", project.frames.len() + 1);
             let pos = st.active_frame + 1;
             project.frames.insert(pos, copy);
             st.active_frame = pos;
@@ -827,27 +1051,40 @@ fn render_timeline(
                 actions.push(EditorAction::ClearFrameBroadcast { frame_index: st.active_frame });
             }
         }
-        if project.frames.len() > 1 && ui.small_button("Excluir").clicked() {
+        if project.frames.len() > 1 && icon_button(ui, atlas, EmbeddedIcon::UiTrash, Vec2::splat(24.0), false, "Excluir Quadro", colors).clicked() {
             project.frames.remove(st.active_frame);
             if st.active_frame >= project.frames.len() { st.active_frame = project.frames.len() - 1; }
         }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(RichText::new(format!("Quadro {} / {}", st.active_frame + 1, project.frames.len())).size(10.5).color(colors.text_dim));
+        });
     });
-    ui.add_space(4.0);
-    egui::ScrollArea::horizontal().show(ui, |ui| {
+
+    ui.add_space(6.0);
+    egui::ScrollArea::horizontal().id_salt("timeline_strip").show(ui, |ui| {
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 0.0);
             for (i, frame) in project.frames.iter().enumerate() {
                 let sel = i == st.active_frame;
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(56.0, 44.0), Sense::click());
-                ui.painter().rect_filled(rect, Rounding::same(5.0), if sel { colors.timeline_sel } else { colors.panel_alt });
-                ui.painter().rect_stroke(rect, Rounding::same(5.0), Stroke::new(if sel { 2.0 } else { 1.0 }, if sel { colors.playhead } else { colors.border }));
-                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, format!("{}", i + 1), egui::FontId::proportional(13.0), colors.text);
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(78.0, 56.0), Sense::click());
+                // White mini frame preview thumbnail
+                ui.painter().rect_filled(rect, Rounding::same(6.0), Color32::WHITE);
+                let sx = rect.width() / project.width.max(1) as f32;
+                let sy = rect.height() / project.height.max(1) as f32;
+                draw_frame_strokes(&ui.painter_at(rect), frame, rect, sx, sy, None);
+                ui.painter().rect_stroke(
+                    rect,
+                    Rounding::same(6.0),
+                    Stroke::new(if sel { 2.4 } else { 1.0 }, if sel { colors.playhead } else { colors.border }),
+                );
+                // Frame number badge
+                let nb = Rect::from_min_size(rect.left_top() + Vec2::splat(3.0), Vec2::new(18.0, 15.0));
+                ui.painter().rect_filled(nb, Rounding::same(3.0), if sel { colors.playhead } else { Color32::from_black_alpha(180) });
+                ui.painter().text(nb.center(), Align2::CENTER_CENTER, format!("{}", i + 1), egui::FontId::proportional(9.5), Color32::WHITE);
                 if frame.hold_count > 1 {
-                    ui.painter().text(rect.right_bottom() - Vec2::new(4.0, 2.0), egui::Align2::RIGHT_BOTTOM, format!("{}x", frame.hold_count), egui::FontId::proportional(9.5), colors.text_dim);
+                    ui.painter().text(rect.right_bottom() - Vec2::new(4.0, 2.0), Align2::RIGHT_BOTTOM, format!("{}x", frame.hold_count), egui::FontId::proportional(9.5), Color32::BLACK);
                 }
-                if resp.clicked() {
-                    st.active_frame = i;
-                }
-                ui.add_space(4.0);
+                if resp.clicked() { st.active_frame = i; }
             }
         });
     });
@@ -862,54 +1099,53 @@ fn draw_frame_strokes(
     tint: Option<Color32>,
 ) {
     for layer in &frame.layers {
-        if !layer.visible || layer.is_folder {
-            continue;
-        }
+        if !layer.visible || layer.is_folder { continue; }
         for ds in &layer.strokes {
-            draw_single_stroke(painter, ds, paper_rect, sx, sy, tint);
+            draw_variable_width_stroke(painter, ds, paper_rect, sx, sy, tint);
         }
     }
 }
 
-fn draw_single_stroke(
-    painter: &egui::Painter,
-    ds: &DrawingStroke,
-    paper_rect: Rect,
-    sx: f32,
-    sy: f32,
-    tint: Option<Color32>,
-) {
-    if ds.points.is_empty() {
-        return;
-    }
-    let col = tint.unwrap_or_else(|| {
-        let base = argb_to_color32(ds.color_argb);
-        Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), ((base.a() as f32) * ds.opacity.clamp(0.05, 1.0)) as u8)
-    });
-    let width = (ds.brush_size * sx).max(1.0);
-    let to_pos = |p: &StrokePoint| Pos2::new(paper_rect.left() + p.x * sx, paper_rect.top() + p.y * sy);
-    match ds.tool {
-        ToolType::Line if ds.points.len() >= 2 => {
-            painter.line_segment([to_pos(&ds.points[0]), to_pos(&ds.points[ds.points.len() - 1])], Stroke::new(width, col));
-        }
-        ToolType::Rectangle if ds.points.len() >= 2 => {
-            let r = Rect::from_two_pos(to_pos(&ds.points[0]), to_pos(&ds.points[ds.points.len() - 1]));
-            painter.rect_stroke(r, Rounding::ZERO, Stroke::new(width, col));
-        }
-        ToolType::Circle if ds.points.len() >= 2 => {
-            let a = to_pos(&ds.points[0]);
-            let b = to_pos(&ds.points[ds.points.len() - 1]);
-            painter.circle_stroke(a, a.distance(b), Stroke::new(width, col));
-        }
-        _ => {
-            if ds.points.len() == 1 {
-                painter.circle_filled(to_pos(&ds.points[0]), width * 0.5, col);
-            } else {
-                let pts: Vec<Pos2> = ds.points.iter().map(to_pos).collect();
-                painter.add(egui::Shape::line(pts, Stroke::new(width, col)));
+pub fn export_active_frame_png(project: &AnimationProject, frame_index: usize) -> Result<String, String> {
+    let frame = project.frames.get(frame_index).ok_or("Quadro inválido")?;
+    let path = rfd::FileDialog::new()
+        .add_filter("PNG Image", &["png"])
+        .set_file_name(format!("{}_f{:03}.png", project.name.replace(' ', "_"), frame_index + 1))
+        .save_file()
+        .ok_or("Exportação cancelada")?;
+
+    let w = project.width.clamp(320, 4096);
+    let h = project.height.clamp(320, 4096);
+    let mut img = image::RgbaImage::from_pixel(w, h, image::Rgba([255, 255, 255, 255]));
+    for layer in frame.layers.iter().filter(|l| l.visible && !l.is_folder) {
+        for s in &layer.strokes {
+            let r = ((s.color_argb >> 16) & 0xFF) as u8;
+            let g = ((s.color_argb >> 8) & 0xFF) as u8;
+            let b = (s.color_argb & 0xFF) as u8;
+            for pair in s.points.windows(2) {
+                let steps = (pair[1].x - pair[0].x).hypot(pair[1].y - pair[0].y).max(1.0) as i32;
+                for k in 0..=steps {
+                    let t = k as f32 / steps as f32;
+                    let px = (pair[0].x + (pair[1].x - pair[0].x) * t) as i32;
+                    let py = (pair[0].y + (pair[1].y - pair[0].y) * t) as i32;
+                    let rad = ((s.brush_size * ((pair[0].pressure + pair[1].pressure) * 0.5)) * 0.45).round().max(1.0) as i32;
+                    for dy in -rad..=rad {
+                        for dx in -rad..=rad {
+                            if dx * dx + dy * dy <= rad * rad {
+                                let ix = px + dx;
+                                let iy = py + dy;
+                                if ix >= 0 && ix < w as i32 && iy >= 0 && iy < h as i32 {
+                                    img.put_pixel(ix as u32, iy as u32, image::Rgba([r, g, b, 255]));
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
+    img.save(&path).map_err(|e| format!("Erro PNG: {}", e))?;
+    Ok(path.to_string_lossy().to_string())
 }
 
 fn perform_undo(st: &mut EditorUiState, project: &mut AnimationProject, actions: &mut Vec<EditorAction>) {
@@ -942,9 +1178,7 @@ fn point_in_poly(x: f32, y: f32, poly: &[[f32; 2]]) -> bool {
         let (xi, yi) = (poly[i][0], poly[i][1]);
         let (xj, yj) = (poly[j][0], poly[j][1]);
         let intersect = ((yi > y) != (yj > y)) && (x < (xj - xi) * (y - yi) / ((yj - yi).abs().max(1e-6)) + xi);
-        if intersect {
-            inside = !inside;
-        }
+        if intersect { inside = !inside; }
         j = i;
     }
     inside
