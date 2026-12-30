@@ -4456,27 +4456,12 @@ object NativeRustBridge {
     )
 
     private fun normProfileKey(profileRaw: String): String = when (profileRaw.trim().uppercase()) {
-        "TONY_MODE", "TONY" -> "TONY_MODE"
         "CLIP_MODE", "CLIP" -> "CLIP_MODE"
         "CLIP_NEO", "CLIP_NEX", "NEO" -> "CLIP_NEO"
-        "FLAX_NEO", "FLAX" -> "FLAX_NEO"
         else -> "KODANIMA_MOD"
     }
 
     fun getToolCatalog(profileId: String): List<CanonicalToolEntry> = when (normProfileKey(profileId)) {
-        "TONY_MODE" -> listOf(
-            CanonicalToolEntry("select", "Select", "SELECTION_ARROW", "select"),
-            CanonicalToolEntry("transform", "Transform", "SELECTION_ARROW", "rig"),
-            CanonicalToolEntry("contour", "Contour Editor", "BEZIER_PEN", "vector"),
-            CanonicalToolEntry("text", "Text", "TEXT", "text"),
-            CanonicalToolEntry("brush", "Brush", "BRUSH", "draw"),
-            CanonicalToolEntry("pencil", "Pencil", "PENCIL", "draw"),
-            CanonicalToolEntry("paint", "Paint", "BUCKET", "fill"),
-            CanonicalToolEntry("eraser", "Eraser", "ERASER", "erase"),
-            CanonicalToolEntry("cutter", "Cutter", "LASSO", "select"),
-            CanonicalToolEntry("dropper", "Dropper", "EYEDROPPER", "color"),
-            CanonicalToolEntry("deform", "Deform", "RIG_BONES", "rig")
-        )
         "CLIP_MODE" -> listOf(
             CanonicalToolEntry("operation", "Operation", "SELECTION_ARROW", "select"),
             CanonicalToolEntry("lasso", "Selection Area", "LASSO", "select"),
@@ -4499,22 +4484,6 @@ object NativeRustBridge {
             CanonicalToolEntry("bucket", "Balde", "BUCKET", "fill"),
             CanonicalToolEntry("text", "Texto", "TEXT", "text")
         )
-        "FLAX_NEO" -> listOf(
-            CanonicalToolEntry("selection", "Selection (V)", "SELECTION_ARROW", "select"),
-            CanonicalToolEntry("subselection", "Subselection (A)", "BEZIER_PEN", "vector"),
-            CanonicalToolEntry("lasso", "Lasso (L)", "LASSO", "select"),
-            CanonicalToolEntry("free_transform", "Free Transform (Q)", "SELECTION_ARROW", "transform"),
-            CanonicalToolEntry("pen", "Pen (P)", "PEN", "vector"),
-            CanonicalToolEntry("brush", "Brush (B)", "BRUSH", "draw"),
-            CanonicalToolEntry("rectangle", "Rectangle (R)", "RECTANGLE", "shape"),
-            CanonicalToolEntry("oval", "Oval (O)", "CIRCLE", "shape"),
-            CanonicalToolEntry("paint_bucket", "Paint Bucket (K)", "BUCKET", "fill"),
-            CanonicalToolEntry("eyedropper", "Eyedropper (I)", "EYEDROPPER", "color"),
-            CanonicalToolEntry("eraser", "Eraser (E)", "ERASER", "erase"),
-            CanonicalToolEntry("text", "Text (T)", "TEXT", "text"),
-            CanonicalToolEntry("bone", "Bone (M)", "RIG_BONES", "rig"),
-            CanonicalToolEntry("line", "Line (N)", "LINE", "shape")
-        )
         else -> listOf(
             CanonicalToolEntry("pen", "Caneta", "PEN", "draw"),
             CanonicalToolEntry("brush", "Pincel", "BRUSH", "draw"),
@@ -4530,10 +4499,8 @@ object NativeRustBridge {
     }
 
     private fun defaultToolIdForProfile(profileId: String): String = when (normProfileKey(profileId)) {
-        "TONY_MODE" -> "brush"
         "CLIP_MODE" -> "pen"
         "CLIP_NEO" -> "brush"
-        "FLAX_NEO" -> "selection"
         else -> "pen"
     }
 
@@ -4801,10 +4768,8 @@ object NativeRustBridge {
 
     private fun buildFactoryDockJson(profileRaw: String): String {
         val norm = when (profileRaw.trim().uppercase()) {
-            "TONY_MODE", "TONY" -> "TONY_MODE"
             "CLIP_MODE", "CLIP" -> "CLIP_MODE"
             "CLIP_NEO", "CLIP_NEX", "NEO" -> "CLIP_NEO"
-            "FLAX_NEO", "FLAX" -> "FLAX_NEO"
             else -> "KODANIMA_MOD"
         }
         fun panelObj(id: String, title: String, region: String, sizeDp: Double, minDp: Double, maxDp: Double, group: String, order: Int, collapsed: Boolean = false) =
@@ -4818,15 +4783,6 @@ object NativeRustBridge {
         val arr = org.json.JSONArray()
         val leftDp: Double; val rightDp: Double; val topDp: Double; val bottomDp: Double
         when (norm) {
-            "TONY_MODE" -> {
-                arr.put(panelObj("tony_tools", "Tools", "LEFT", 34.0, 28.0, 48.0, "rail", 0))
-                arr.put(panelObj("tony_node_view", "Node View", "RIGHT", 196.0, 120.0, 340.0, "right_top", 0))
-                arr.put(panelObj("tony_colour", "Colour", "RIGHT", 196.0, 120.0, 340.0, "right_bottom", 0))
-                arr.put(panelObj("tony_tool_props", "Tool Properties", "RIGHT", 196.0, 120.0, 340.0, "right_bottom", 1))
-                arr.put(panelObj("tony_pegs", "Pegs / Deform", "RIGHT", 196.0, 120.0, 340.0, "right_bottom", 2))
-                arr.put(panelObj("tony_timeline", "Timeline / Xsheet", "BOTTOM", 134.0, 88.0, 280.0, "bottom", 0))
-                leftDp = 34.0; rightDp = 196.0; topDp = 0.0; bottomDp = 134.0
-            }
             "CLIP_MODE" -> {
                 arr.put(panelObj("clip_tool_rail", "Tool", "LEFT", 28.0, 24.0, 44.0, "rail", 0))
                 arr.put(panelObj("clip_sub_tool", "Sub Tool", "LEFT", 152.0, 96.0, 280.0, "left_stack", 0))
@@ -4843,13 +4799,6 @@ object NativeRustBridge {
                 arr.put(panelObj("neo_layers_drawer", "Layers", "COLLAPSED_EDGE", 188.0, 140.0, 280.0, "drawer", 0, collapsed = true))
                 arr.put(panelObj("neo_frames_viewer", "Frames Viewer", "BOTTOM", 68.0, 56.0, 130.0, "bottom", 0))
                 leftDp = 48.0; rightDp = 188.0; topDp = 0.0; bottomDp = 68.0
-            }
-            "FLAX_NEO" -> {
-                arr.put(panelObj("flax_timeline", "Timeline", "BOTTOM", 126.0, 86.0, 260.0, "timeline", 0))
-                arr.put(panelObj("flax_properties", "Properties", "RIGHT", 186.0, 124.0, 320.0, "right_inspector", 0))
-                arr.put(panelObj("flax_library", "Library", "RIGHT", 186.0, 124.0, 320.0, "right_inspector", 1))
-                arr.put(panelObj("flax_tools", "Tools", "RIGHT", 52.0, 42.0, 72.0, "far_right_tools", 0))
-                leftDp = 0.0; rightDp = 186.0; topDp = 118.0; bottomDp = 126.0
             }
             else -> {
                 arr.put(panelObj("koda_tools", "Tools", "LEFT", 48.0, 40.0, 72.0, "left", 0))
@@ -4926,9 +4875,7 @@ object NativeRustBridge {
         var rightDp = (if (rawRight.isFinite()) rawRight else 160f).coerceIn(minOf(96f, sideCap), sideCap)
 
         val railReserve = when (norm) {
-            "TONY_MODE" -> 34f
             "CLIP_MODE" -> 30f
-            "FLAX_NEO" -> 54f
             else -> 0f
         }
         val maxCombined = (vw - minCanvasW - railReserve).coerceAtLeast(96f)
@@ -5095,19 +5042,6 @@ object NativeRustBridge {
     )
 
     fun getKeymapCatalog(profileId: String): List<KeymapBinding> = when (normProfileKey(profileId)) {
-        "TONY_MODE" -> listOf(
-            KeymapBinding("ALT+T", "cutter", "tool", "Cutter"),
-            KeymapBinding("ALT+Q", "contour", "tool", "Contour Editor"),
-            KeymapBinding("ALT+I", "paint", "tool", "Paint"),
-            KeymapBinding("ALT+R", "paint_mode_repaint", "command", "Repaint Mode"),
-            KeymapBinding("ALT+U", "paint_mode_unpaint", "command", "Unpaint Mode"),
-            KeymapBinding("L", "toggle_art_layer", "view", "Line/Colour Art"),
-            KeymapBinding("SHIFT+M", "reset_view", "view", "Reset View"),
-            KeymapBinding("B", "brush", "tool", "Brush"),
-            KeymapBinding("E", "eraser", "tool", "Eraser"),
-            KeymapBinding("I", "dropper", "tool", "Dropper"),
-            KeymapBinding("SPACE", "play_pause", "timeline", "Play/Pause")
-        )
         "CLIP_MODE" -> listOf(
             KeymapBinding("K", "operation", "tool", "Operation"),
             KeymapBinding("M", "lasso", "tool", "Selection Area"),
@@ -5132,27 +5066,6 @@ object NativeRustBridge {
             KeymapBinding("SPACE", "play_pause", "timeline", "Play/Pause"),
             KeymapBinding("CTRL+Z", "undo", "command", "Desfazer"),
             KeymapBinding("CTRL+Y", "redo", "command", "Refazer")
-        )
-        "FLAX_NEO" -> listOf(
-            KeymapBinding("V", "selection", "tool", "Selection (V)"),
-            KeymapBinding("A", "subselection", "tool", "Subselection (A)"),
-            KeymapBinding("L", "lasso", "tool", "Lasso (L)"),
-            KeymapBinding("Q", "free_transform", "tool", "Free Transform (Q)"),
-            KeymapBinding("P", "pen", "tool", "Pen (P)"),
-            KeymapBinding("B", "brush", "tool", "Brush (B)"),
-            KeymapBinding("R", "rectangle", "tool", "Rectangle (R)"),
-            KeymapBinding("O", "oval", "tool", "Oval (O)"),
-            KeymapBinding("K", "paint_bucket", "tool", "Paint Bucket (K)"),
-            KeymapBinding("I", "eyedropper", "tool", "Eyedropper (I)"),
-            KeymapBinding("E", "eraser", "tool", "Eraser (E)"),
-            KeymapBinding("T", "text", "tool", "Text (T)"),
-            KeymapBinding("M", "bone", "tool", "Bone (M)"),
-            KeymapBinding("N", "line", "tool", "Line (N)"),
-            KeymapBinding("F5", "extend_frame", "timeline", "Insert Frame (F5)"),
-            KeymapBinding("F6", "insert_keyframe", "timeline", "Insert Keyframe (F6)"),
-            KeymapBinding("F7", "insert_blank_keyframe", "timeline", "Insert Blank Keyframe (F7)"),
-            KeymapBinding("CTRL+L", "toggle_library", "view", "Library (Ctrl+L)"),
-            KeymapBinding("ENTER", "play_pause", "timeline", "Play/Pause")
         )
         else -> listOf(
             KeymapBinding("P", "pen", "tool", "Caneta"),
@@ -5516,22 +5429,7 @@ object NativeRustBridge {
                 return nativeClipExpressionColorArgb(srcArgb, exprModeId)
             } catch (_: Throwable) {}
         }
-        val a = (srcArgb ushr 24) and 0xFF
-        val r = ((srcArgb ushr 16) and 0xFF) / 255f
-        val g = ((srcArgb ushr 8) and 0xFF) / 255f
-        val b = (srcArgb and 0xFF) / 255f
-        val lum = (0.2126f * r + 0.7152f * g + 0.0722f * b).coerceIn(0f, 1f)
-        return when (exprModeId) {
-            1 -> {
-                val v = kotlin.math.round(lum * 255f).toInt().coerceIn(0, 255)
-                (a shl 24) or (v shl 16) or (v shl 8) or v
-            }
-            2 -> {
-                val v = if (lum >= 0.50f) 255 else 0
-                (a shl 24) or (v shl 16) or (v shl 8) or v
-            }
-            else -> srcArgb
-        }
+        return com.kodanima.shared.animation.SharedRigAndFilterEngine.applyExpressionColorArgb(srcArgb, exprModeId)
     }
 
     fun flaxEvalEaseCurvePoints(tweenMode: Int, easeNeg1To1: Float, steps: Int = 20): FloatArray {

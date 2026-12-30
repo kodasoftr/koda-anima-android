@@ -64,8 +64,8 @@ import com.example.model.ToolType
 import com.example.model.WorkspaceUiTheme
 
 /**
- * Picker dialog allowing instant switching across all 5 full UI redistribution themes:
- * Kodanima Mod, Tony Mode (Harmony), Clip Mode (CSP EX), Clip Nex (FlipaClip), Flax Neo (Adobe Animate).
+ * Picker dialog allowing instant switching across the 3 full UI redistribution themes:
+ * Kodanima Mod, Clip Mode (CSP EX), Clip Neo (FlipaClip).
  */
 @Composable
 fun WorkspaceThemeSwitcherDialog(

@@ -16,9 +16,7 @@
   ],
   "workspaces": [
     { "id": "KODANIMA_MOD", "name": "Kodanima Mod", "bg": 4279110933, "panel": 4279702818, "panel_alt": 4280360496, "accent": 4288380159, "text": 4294111482, "border": 4281544266 },
-    { "id": "TONY_MODE", "name": "Tony Mode", "bg": 4281019179, "panel": 4281874488, "panel_alt": 4282663996, "accent": 4283409407, "text": 4293585642, "border": 4283848278 },
     { "id": "CLIP_MODE", "name": "Clip Mode EX", "bg": 4280559145, "panel": 4281480506, "panel_alt": 4282204488, "accent": 4282362357, "text": 4293323246, "border": 4283389022 },
-    { "id": "CLIP_NEX", "name": "Clip Neo", "bg": 4279900958, "panel": 4280624683, "panel_alt": 4281348664, "accent": 4294916956, "text": 4294309626, "border": 4282204233 },
-    { "id": "FLAX_NEO", "name": "Flax Neo", "bg": 4280163870, "panel": 4280953386, "panel_alt": 4281677109, "accent": 4279530470, "text": 4293717228, "border": 4282927176 }
+    { "id": "CLIP_NEX", "name": "Clip Neo", "bg": 4279900958, "panel": 4280624683, "panel_alt": 4281348664, "accent": 4294916956, "text": 4294309626, "border": 4282204233 }
   ]
 }

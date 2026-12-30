@@ -77,10 +77,13 @@ fun DesktopHomeScreen(
     peerCount: Int,
     onOpenAnim: (Int) -> Unit,
     onOpenManga: (Int) -> Unit,
+    onOpen3D: (Int) -> Unit = {},
     onCreateAnim: (String, Int, Int, Int) -> Unit,
     onCreateManga: (String) -> Unit,
+    onCreate3D: (String) -> Unit = {},
     onDeleteAnim: (Int) -> Unit,
     onDeleteManga: (Int) -> Unit,
+    onDelete3D: (Int) -> Unit = {},
     onImportProject: () -> Unit,
     onNavigate: (AppScreen) -> Unit
 ) {
@@ -151,6 +154,14 @@ fun DesktopHomeScreen(
                         contentColor = if (mangaSel) palette.accentFg else palette.text
                     )
                 ) { Text("Manga Studio (${workspace.mangaProjects.size})") }
+                val s3dSel = tab == 2
+                Button(
+                    onClick = { tab = 2 },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (s3dSel) palette.accent else palette.panelAlt,
+                        contentColor = if (s3dSel) palette.accentFg else palette.text
+                    )
+                ) { Text("Studio 3D (${workspace.scene3dProjects.size})") }
                 Spacer(Modifier.weight(1f))
                 OutlinedTextField(
                     value = search,
@@ -194,7 +205,7 @@ fun DesktopHomeScreen(
                             repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
-                } else {
+                } else if (tab == 1) {
                     val items = workspace.mangaProjects.mapIndexed { idx, p -> idx to p }.filter { q.isEmpty() || it.second.name.lowercase().contains(q) }
                     for (row in items.chunked(3)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
@@ -206,7 +217,7 @@ fun DesktopHomeScreen(
                                     modifier = Modifier.weight(1f).clickable { onOpenManga(idx) }
                                 ) {
                                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Box(Modifier.fillMaxWidth().height(124.dp).clip(RoundedCornerShape(8.dp)).background(Color.White))
+                                        Box(Modifier.fillMaxWidth().height(124.dp).clip(RoundedCornerShape(8.dp)).background(Color(mp.paperArgb)))
                                         Text(mp.name, fontWeight = FontWeight.Bold, color = palette.text, fontSize = 14.sp)
                                         Text("${mp.width}×${mp.height} • ${mp.dpi} DPI • ${mp.pages.size} págs", fontSize = 11.sp, color = palette.textDim)
                                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -215,6 +226,36 @@ fun DesktopHomeScreen(
                                             }
                                             Spacer(Modifier.weight(1f))
                                             Icon(Icons.Default.Delete, "Excluir", tint = palette.danger, modifier = Modifier.size(20.dp).clickable { onDeleteManga(idx) })
+                                        }
+                                    }
+                                }
+                            }
+                            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                } else {
+                    val items = workspace.scene3dProjects.mapIndexed { idx, p -> idx to p }.filter { q.isEmpty() || it.second.name.lowercase().contains(q) }
+                    for (row in items.chunked(3)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                            row.forEach { (idx, sp) ->
+                                Surface(
+                                    color = palette.panel,
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, palette.border),
+                                    modifier = Modifier.weight(1f).clickable { onOpen3D(idx) }
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Box(Modifier.fillMaxWidth().height(124.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF10131C)), contentAlignment = Alignment.Center) {
+                                            Text("3D", fontSize = 36.sp, fontWeight = FontWeight.ExtraBold, color = palette.secondary)
+                                        }
+                                        Text(sp.name, fontWeight = FontWeight.Bold, color = palette.text, fontSize = 14.sp)
+                                        Text("${sp.objects.size} objetos 3D • Malhas OBJ / UV", fontSize = 11.sp, color = palette.textDim)
+                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                            Button(onClick = { onOpen3D(idx) }, colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentFg)) {
+                                                Text("Abrir 3D", fontSize = 11.5.sp)
+                                            }
+                                            Spacer(Modifier.weight(1f))
+                                            Icon(Icons.Default.Delete, "Excluir", tint = palette.danger, modifier = Modifier.size(20.dp).clickable { onDelete3D(idx) })
                                         }
                                     }
                                 }
@@ -243,14 +284,14 @@ fun DesktopHomeScreen(
     }
 
     if (showNewModal) {
-        var name by remember { mutableStateOf(if (tab == 0) "Animação ${workspace.animProjects.size + 1}" else "Mangá ${workspace.mangaProjects.size + 1}") }
+        var name by remember { mutableStateOf(when (tab) { 0 -> "Animação ${workspace.animProjects.size + 1}"; 1 -> "Mangá ${workspace.mangaProjects.size + 1}"; else -> "Cena 3D ${workspace.scene3dProjects.size + 1}" }) }
         var fpsText by remember { mutableStateOf("12") }
         var resIdx by remember { mutableIntStateOf(0) }
         val resList = listOf(Triple("HD 1280×720", 1280, 720), Triple("FHD 1920×1080", 1920, 1080), Triple("1080×1080", 1080, 1080))
         Dialog(onDismissRequest = { showNewModal = false }) {
             Surface(color = palette.panel, shape = RoundedCornerShape(16.dp), border = androidx.compose.foundation.BorderStroke(1.2.dp, palette.accent)) {
                 Column(modifier = Modifier.padding(18.dp).width(340.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(if (tab == 0) "Novo Projeto 2D" else "Novo Mangá (.khq)", fontWeight = FontWeight.Bold, color = palette.text, fontSize = 15.sp)
+                    Text(when (tab) { 0 -> "Novo Projeto 2D"; 1 -> "Novo Mangá (.khq)"; else -> "Nova Cena Studio 3D" }, fontWeight = FontWeight.Bold, color = palette.text, fontSize = 15.sp)
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nome") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     if (tab == 0) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -269,152 +310,19 @@ fun DesktopHomeScreen(
                         Button(
                             onClick = {
                                 val clean = name.trim().ifEmpty { "Sem título" }
-                                if (tab == 0) {
-                                    val (_, w, h) = resList[resIdx]
-                                    val fps = fpsText.trim().toIntOrNull()?.coerceIn(1, 120) ?: 12
-                                    onCreateAnim(clean, w, h, fps)
-                                } else onCreateManga(clean)
+                                when (tab) {
+                                    0 -> {
+                                        val (_, w, h) = resList[resIdx]
+                                        val fps = fpsText.trim().toIntOrNull()?.coerceIn(1, 120) ?: 12
+                                        onCreateAnim(clean, w, h, fps)
+                                    }
+                                    1 -> onCreateManga(clean)
+                                    else -> onCreate3D(clean)
+                                }
                                 showNewModal = false
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentFg)
                         ) { Text("Criar") }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun DesktopMangaScreen(
-    project: MangaProject,
-    palette: ResolvedPalette,
-    onSave: () -> Unit,
-    onBack: () -> Unit
-) {
-    var pageIdx by remember { mutableIntStateOf(0) }
-    var tool by remember { mutableStateOf(ToolType.PEN) }
-    var brushSize by remember { mutableStateOf(0.004f) }
-    var status by remember { mutableStateOf("") }
-    var activeStroke by remember { mutableStateOf<DrawingStroke?>(null) }
-    var tick by remember { mutableIntStateOf(0) }
-    val undoStack = remember { mutableStateListOf<List<DrawingStroke>>() }
-
-    val page = project.pages.getOrElse(pageIdx) { project.pages.first() }
-
-    Column(modifier = Modifier.fillMaxSize().background(palette.bg)) {
-        Surface(color = palette.panel, border = androidx.compose.foundation.BorderStroke(1.dp, palette.border), modifier = Modifier.fillMaxWidth().height(42.dp)) {
-            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Home", tint = palette.text, modifier = Modifier.size(20.dp).clickable { onSave(); onBack() })
-                Text("MANGA STUDIO — ${project.name} (${project.width}×${project.height})", fontWeight = FontWeight.Bold, fontSize = 12.5.sp, color = palette.text)
-                Spacer(Modifier.weight(1f))
-                Button(
-                    onClick = {
-                        val file = DesktopStorage.chooseSaveFile("Exportar Página PNG", "${project.name}_p${pageIdx + 1}.png", "png")
-                        if (file != null) {
-                            val img = GeometryOps.renderMangaPageToBufferedImage(project, page)
-                            ImageIO.write(img, "PNG", file)
-                            status = "PNG salvo: ${file.name}"
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentFg)
-                ) {
-                    Icon(Icons.Default.Download, null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Exportar PNG", fontSize = 11.5.sp)
-                }
-            }
-        }
-        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            Surface(color = palette.panel, border = androidx.compose.foundation.BorderStroke(1.dp, palette.border), modifier = Modifier.width(204.dp).fillMaxHeight()) {
-                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Ferramentas de Mangá", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = palette.accent)
-                    listOf(ToolType.PEN, ToolType.ERASER, ToolType.LASSO).forEach { t ->
-                        val sel = tool == t
-                        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(if (sel) palette.accent else palette.panelAlt).clickable { tool = t }.padding(8.dp)) {
-                            Text(t.labelPt, fontSize = 11.5.sp, color = if (sel) palette.accentFg else palette.text)
-                        }
-                    }
-                    Text("Espessura", fontSize = 11.sp, color = palette.textDim)
-                    Slider(value = brushSize, onValueChange = { brushSize = it }, valueRange = 0.002f..0.025f)
-                    OutlinedButton(onClick = {
-                        undoStack.removeLastOrNull()?.let { prev -> page.strokes.clear(); page.strokes.addAll(prev); tick++ }
-                    }, modifier = Modifier.fillMaxWidth()) { Text("Desfazer") }
-                    OutlinedButton(onClick = {
-                        page.panels.add(KomaPanel(x = 0.1f, y = 0.1f, w = 0.35f, h = 0.25f)); tick++
-                    }, modifier = Modifier.fillMaxWidth()) { Text("+ Quadro Koma") }
-                    OutlinedButton(onClick = {
-                        page.balloons.add(SpeechBalloon(x = 0.35f, y = 0.35f, w = 0.26f, h = 0.14f, text = "Olá!")); tick++
-                    }, modifier = Modifier.fillMaxWidth()) { Text("+ Balão de Fala") }
-                    if (status.isNotBlank()) Text(status, fontSize = 10.5.sp, color = Color(0xFF00E676))
-                }
-            }
-            Box(modifier = Modifier.weight(1f).fillMaxHeight().background(palette.bg), contentAlignment = Alignment.Center) {
-                val _t = tick
-                var measured by remember { mutableStateOf(Size(600f, 840f)) }
-                Canvas(
-                    modifier = Modifier.fillMaxHeight(0.92f).width(540.dp).background(Color.White)
-                        .pointerInput(page.id) {
-                            detectDragGestures(
-                                onDragStart = { start ->
-                                    val nx = (start.x / max(1f, measured.width)).coerceIn(0f, 1f)
-                                    val ny = (start.y / max(1f, measured.height)).coerceIn(0f, 1f)
-                                    activeStroke = DrawingStroke(tool = tool.name, colorArgb = if (tool == ToolType.ERASER) 0xFFFF5E7E.toInt() else 0xFF000000.toInt(), brushSize = brushSize, points = mutableListOf(StrokePoint(nx, ny, 1f)))
-                                },
-                                onDrag = { ch, _ ->
-                                    ch.consume()
-                                    val cur = activeStroke ?: return@detectDragGestures
-                                    val nx = (ch.position.x / max(1f, measured.width)).coerceIn(0f, 1f)
-                                    val ny = (ch.position.y / max(1f, measured.height)).coerceIn(0f, 1f)
-                                    activeStroke = cur.copy(points = (cur.points + StrokePoint(nx, ny, 1f)).toMutableList())
-                                },
-                                onDragEnd = {
-                                    val ds = activeStroke ?: return@detectDragGestures
-                                    activeStroke = null
-                                    undoStack.add(page.strokes.map { it.deepCopy() })
-                                    if (ds.tool == ToolType.ERASER.name) {
-                                        val next = mutableListOf<DrawingStroke>()
-                                        page.strokes.forEach { s -> next.addAll(GeometryOps.splitStrokeByEraser(s, ds.points, max(0.015f, brushSize * 2f))) }
-                                        page.strokes.clear(); page.strokes.addAll(next)
-                                    } else if (ds.tool == ToolType.LASSO.name) {
-                                        val next = mutableListOf<DrawingStroke>()
-                                        page.strokes.forEach { s -> next.addAll(GeometryOps.splitStrokeByLasso(s, ds.points, false)) }
-                                        page.strokes.clear(); page.strokes.addAll(next)
-                                    } else {
-                                        page.strokes.add(ds)
-                                    }
-                                    tick++
-                                }
-                            )
-                        }
-                ) {
-                    measured = size
-                    for (k in page.panels) {
-                        if (k.screentoneEnabled) {
-                            val step = 14f
-                            var yy = k.y * size.height + step * 0.5f
-                            while (yy < (k.y + k.h) * size.height) {
-                                var xx = k.x * size.width + step * 0.5f
-                                while (xx < (k.x + k.w) * size.width) {
-                                    drawCircle(Color(0x55202028), 2f, Offset(xx, yy))
-                                    xx += step
-                                }
-                                yy += step
-                            }
-                        }
-                        drawRect(Color.Black, Offset(k.x * size.width, k.y * size.height), Size(k.w * size.width, k.h * size.height), style = Stroke(2.2f))
-                    }
-                    (page.strokes + listOfNotNull(activeStroke)).forEach { ds ->
-                        if (ds.points.size >= 2) {
-                            val p = Path()
-                            p.moveTo(ds.points[0].x * size.width, ds.points[0].y * size.height)
-                            for (i in 1 until ds.points.size) p.lineTo(ds.points[i].x * size.width, ds.points[i].y * size.height)
-                            drawPath(p, Color(ds.colorArgb), style = Stroke(max(1.5f, ds.brushSize * size.width), cap = StrokeCap.Round))
-                        }
-                    }
-                    for (b in page.balloons) {
-                        drawOval(Color.White, Offset(b.x * size.width, b.y * size.height), Size(b.w * size.width, b.h * size.height))
-                        drawOval(Color.Black, Offset(b.x * size.width, b.y * size.height), Size(b.w * size.width, b.h * size.height), style = Stroke(2f))
                     }
                 }
             }
@@ -431,6 +339,7 @@ fun DesktopSettingsScreen(
     onBack: () -> Unit
 ) {
     var probe by remember { mutableStateOf(VideoExporterDesktop.probeFfmpeg()) }
+    var threeWheelOpen by remember { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxSize().background(palette.bg)) {
         Surface(color = palette.panel, border = androidx.compose.foundation.BorderStroke(1.dp, palette.border), modifier = Modifier.fillMaxWidth().height(46.dp)) {
             Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -465,7 +374,10 @@ fun DesktopSettingsScreen(
 
             Surface(color = palette.panel, shape = RoundedCornerShape(14.dp), border = androidx.compose.foundation.BorderStroke(1.dp, palette.border)) {
                 Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("12 Temas de Cores (Koda Anima)", fontWeight = FontWeight.Bold, color = palette.accent)
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text("12 Temas de Cores (Koda Anima)", fontWeight = FontWeight.Bold, color = palette.accent, modifier = Modifier.weight(1f))
+                        OutlinedButton(onClick = { threeWheelOpen = true }) { Text("Editor 3 Rodas", fontSize = 11.sp) }
+                    }
                     for (row in KodanimaThemePreset.entries.chunked(4)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             row.forEach { kt ->
@@ -478,6 +390,21 @@ fun DesktopSettingsScreen(
                                 ) {
                                     Text(kt.namePt, color = Color(kt.textHex), fontSize = 11.sp, fontWeight = FontWeight.Medium)
                                 }
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = palette.border)
+                    Text("Idioma (Cross-Platform)", fontWeight = FontWeight.Bold, color = palette.text, fontSize = 12.5.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        com.kodanima.shared.canvas.SharedAppLanguage.entries.forEach { lang ->
+                            val sel = prefs.languageCode == lang.code
+                            Box(
+                                Modifier.clip(RoundedCornerShape(8.dp))
+                                    .background(if (sel) palette.accent else palette.panelAlt)
+                                    .clickable { prefs.languageCode = lang.code; onPrefsUpdated() }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(lang.label, color = if (sel) palette.accentFg else palette.text, fontSize = 11.sp)
                             }
                         }
                     }
@@ -501,6 +428,26 @@ fun DesktopSettingsScreen(
                 }
             }
         }
+    }
+    if (threeWheelOpen) {
+        ThreeWheelThemeDialog(
+            palette = palette,
+            onApply = { bg, pnl, acc ->
+                prefs.customBgHex = bg
+                prefs.customPanelHex = pnl
+                prefs.customAccentHex = acc
+                onPrefsUpdated()
+                threeWheelOpen = false
+            },
+            onResetPreset = {
+                prefs.customBgHex = null
+                prefs.customPanelHex = null
+                prefs.customAccentHex = null
+                onPrefsUpdated()
+                threeWheelOpen = false
+            },
+            onDismiss = { threeWheelOpen = false }
+        )
     }
 }
 

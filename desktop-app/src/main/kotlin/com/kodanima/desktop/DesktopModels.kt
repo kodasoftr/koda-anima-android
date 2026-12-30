@@ -1,22 +1,43 @@
 package com.kodanima.desktop
 
 import androidx.compose.ui.graphics.Color
+import com.kodanima.shared.animation.SharedBone2D
+import com.kodanima.shared.animation.SharedBrushStudioParams
+import com.kodanima.shared.animation.SharedCamera2DKeyframe
+import com.kodanima.shared.animation.SharedLipSyncCue
+import com.kodanima.shared.animation.SharedPaperTextureKind
+import com.kodanima.shared.animation.SharedSymbolDef
+import com.kodanima.shared.canvas.SharedAppLanguage
+import com.kodanima.shared.canvas.SharedBrushPreset
+import com.kodanima.shared.canvas.SharedLayerBlendMode
+import com.kodanima.shared.canvas.SharedThemeCatalog
+import com.kodanima.shared.manga.SharedMangaBalloonStyle
+import com.kodanima.shared.manga.SharedMangaFontKind
+import com.kodanima.shared.manga.SharedMangaTonePattern
+import com.kodanima.shared.studio3d.Shared3DPrimitiveKind
+import com.kodanima.shared.studio3d.SharedMaterialNodeGraph
 import java.util.UUID
 
 enum class AppScreen {
     HOME,
     EDITOR,
     MANGA_EDITOR,
+    STUDIO_3D,
     SETTINGS,
     NETWORK_STUDIO
 }
 
 enum class WorkspaceMode(val id: String, val labelPt: String, val subtitlePt: String) {
     KODANIMA_MOD("KODANIMA_MOD", "Kodanima Mod", "Minimalista fiel ao mobile (barras flutuantes)"),
-    TONY_MODE("TONY_MODE", "Tony Mode", "Estilo Toon Boom Harmony (XSheet, Pegs, Nós)"),
     CLIP_MODE("CLIP_MODE", "Clip Mode EX", "Estilo Clip Studio Paint EX (Sub Tool, Navigator, Cels)"),
-    CLIP_NEO("CLIP_NEO", "Clip Neo", "Clip Studio limpo e compacto"),
-    FLAX_NEO("FLAX_NEO", "Flax Neo", "Estilo Animate / Flash (Stage, F5/F6/F7)")
+    CLIP_NEO("CLIP_NEO", "Clip Neo", "Clip Studio limpo e compacto");
+
+    companion object {
+        fun fromId(raw: String?): WorkspaceMode {
+            val key = raw?.trim()?.uppercase()
+            return entries.firstOrNull { it.name == key || it.id == key } ?: KODANIMA_MOD
+        }
+    }
 }
 
 enum class TimelineLayoutMode(val id: Int, val labelPt: String, val descPt: String) {
@@ -50,18 +71,18 @@ enum class KodanimaThemePreset(
     val secondaryHex: Long,
     val isLight: Boolean = false
 ) {
-    ROXO_BLACK(0, "Roxo Black (Padrão)", 0xFF0A0614, 0xFF171127, 0xFF987EDC, 0xFFEDE7F8, 0xFF00E5FF, false),
-    PINK_VINHO(1, "Pink Vinho", 0xFF26121F, 0xFF341C2B, 0xFFE26CA8, 0xFFF8E8F1, 0xFFFFB74D, false),
-    BRANCO_CINZA(2, "Branco Gelo Azulado", 0xFFECEFF6, 0xFFFFFFFF, 0xFF3E63B3, 0xFF1B2230, 0xFFE65100, true),
-    LARANJA_AMADEIRADO(3, "Laranja Amadeirado", 0xFF231912, 0xFF33251B, 0xFFE8964F, 0xFFF9ECDC, 0xFFFFD54F, false),
-    CIANO_CYBER(4, "Ciano Cyber Neon", 0xFF0A1017, 0xFF121C28, 0xFF00E5FF, 0xFFE4F6FF, 0xFFFF4081, false),
-    ESMERALDA_STUDIO(5, "Esmeralda Brasil", 0xFF0C1A13, 0xFF14271E, 0xFF00E676, 0xFFE4F7EC, 0xFFFFD600, false),
-    AZUL_MEIA_NOITE(6, "Azul Meia-Noite", 0xFF0A1124, 0xFF131D3A, 0xFF5C9DFF, 0xFFE5EEFF, 0xFF64FFDA, false),
-    PAPEL_AQUARELA(7, "Papel Aquarela", 0xFFF5EFE4, 0xFFFFFDF8, 0xFFB85D3B, 0xFF2A211B, 0xFF2E7D6F, true),
-    CARMIM_SAKURA(8, "Carmim Sakura", 0xFF200D14, 0xFF2E141E, 0xFFFF5E7E, 0xFFFDECEF, 0xFFFFB74D, false),
-    GRAFITE_PRO(9, "Grafite Estúdio Pro", 0xFF15171C, 0xFF20232A, 0xFF4DA6FF, 0xFFE8EBF0, 0xFFA6E22E, false),
-    PRETO_OLED(10, "Preto OLED", 0xFF000000, 0xFF0D0D12, 0xFF4FA3FF, 0xFFF4F6FA, 0xFF00E5FF, false),
-    CINZA_CLARO_PC(11, "Cinza Claro PC", 0xFFD6D8DC, 0xFFE6E8EC, 0xFF1473E6, 0xFF1A1D21, 0xFFE65100, true);
+    ROXO_BLACK(0, SharedThemeCatalog.PRESETS[0].namePt, SharedThemeCatalog.PRESETS[0].bgArgb, SharedThemeCatalog.PRESETS[0].panelArgb, SharedThemeCatalog.PRESETS[0].accentArgb, SharedThemeCatalog.PRESETS[0].textArgb, SharedThemeCatalog.PRESETS[0].secondaryAccentArgb, SharedThemeCatalog.PRESETS[0].isLight),
+    PINK_VINHO(1, SharedThemeCatalog.PRESETS[1].namePt, SharedThemeCatalog.PRESETS[1].bgArgb, SharedThemeCatalog.PRESETS[1].panelArgb, SharedThemeCatalog.PRESETS[1].accentArgb, SharedThemeCatalog.PRESETS[1].textArgb, SharedThemeCatalog.PRESETS[1].secondaryAccentArgb, SharedThemeCatalog.PRESETS[1].isLight),
+    BRANCO_CINZA(2, SharedThemeCatalog.PRESETS[2].namePt, SharedThemeCatalog.PRESETS[2].bgArgb, SharedThemeCatalog.PRESETS[2].panelArgb, SharedThemeCatalog.PRESETS[2].accentArgb, SharedThemeCatalog.PRESETS[2].textArgb, SharedThemeCatalog.PRESETS[2].secondaryAccentArgb, SharedThemeCatalog.PRESETS[2].isLight),
+    LARANJA_AMADEIRADO(3, SharedThemeCatalog.PRESETS[3].namePt, SharedThemeCatalog.PRESETS[3].bgArgb, SharedThemeCatalog.PRESETS[3].panelArgb, SharedThemeCatalog.PRESETS[3].accentArgb, SharedThemeCatalog.PRESETS[3].textArgb, SharedThemeCatalog.PRESETS[3].secondaryAccentArgb, SharedThemeCatalog.PRESETS[3].isLight),
+    CIANO_CYBER(4, SharedThemeCatalog.PRESETS[4].namePt, SharedThemeCatalog.PRESETS[4].bgArgb, SharedThemeCatalog.PRESETS[4].panelArgb, SharedThemeCatalog.PRESETS[4].accentArgb, SharedThemeCatalog.PRESETS[4].textArgb, SharedThemeCatalog.PRESETS[4].secondaryAccentArgb, SharedThemeCatalog.PRESETS[4].isLight),
+    ESMERALDA_STUDIO(5, SharedThemeCatalog.PRESETS[5].namePt, SharedThemeCatalog.PRESETS[5].bgArgb, SharedThemeCatalog.PRESETS[5].panelArgb, SharedThemeCatalog.PRESETS[5].accentArgb, SharedThemeCatalog.PRESETS[5].textArgb, SharedThemeCatalog.PRESETS[5].secondaryAccentArgb, SharedThemeCatalog.PRESETS[5].isLight),
+    AZUL_MEIA_NOITE(6, SharedThemeCatalog.PRESETS[6].namePt, SharedThemeCatalog.PRESETS[6].bgArgb, SharedThemeCatalog.PRESETS[6].panelArgb, SharedThemeCatalog.PRESETS[6].accentArgb, SharedThemeCatalog.PRESETS[6].textArgb, SharedThemeCatalog.PRESETS[6].secondaryAccentArgb, SharedThemeCatalog.PRESETS[6].isLight),
+    PAPEL_AQUARELA(7, SharedThemeCatalog.PRESETS[7].namePt, SharedThemeCatalog.PRESETS[7].bgArgb, SharedThemeCatalog.PRESETS[7].panelArgb, SharedThemeCatalog.PRESETS[7].accentArgb, SharedThemeCatalog.PRESETS[7].textArgb, SharedThemeCatalog.PRESETS[7].secondaryAccentArgb, SharedThemeCatalog.PRESETS[7].isLight),
+    CARMIM_SAKURA(8, SharedThemeCatalog.PRESETS[8].namePt, SharedThemeCatalog.PRESETS[8].bgArgb, SharedThemeCatalog.PRESETS[8].panelArgb, SharedThemeCatalog.PRESETS[8].accentArgb, SharedThemeCatalog.PRESETS[8].textArgb, SharedThemeCatalog.PRESETS[8].secondaryAccentArgb, SharedThemeCatalog.PRESETS[8].isLight),
+    GRAFITE_PRO(9, SharedThemeCatalog.PRESETS[9].namePt, SharedThemeCatalog.PRESETS[9].bgArgb, SharedThemeCatalog.PRESETS[9].panelArgb, SharedThemeCatalog.PRESETS[9].accentArgb, SharedThemeCatalog.PRESETS[9].textArgb, SharedThemeCatalog.PRESETS[9].secondaryAccentArgb, SharedThemeCatalog.PRESETS[9].isLight),
+    PRETO_OLED(10, SharedThemeCatalog.PRESETS[10].namePt, SharedThemeCatalog.PRESETS[10].bgArgb, SharedThemeCatalog.PRESETS[10].panelArgb, SharedThemeCatalog.PRESETS[10].accentArgb, SharedThemeCatalog.PRESETS[10].textArgb, SharedThemeCatalog.PRESETS[10].secondaryAccentArgb, SharedThemeCatalog.PRESETS[10].isLight),
+    CINZA_CLARO_PC(11, SharedThemeCatalog.PRESETS[11].namePt, SharedThemeCatalog.PRESETS[11].bgArgb, SharedThemeCatalog.PRESETS[11].panelArgb, SharedThemeCatalog.PRESETS[11].accentArgb, SharedThemeCatalog.PRESETS[11].textArgb, SharedThemeCatalog.PRESETS[11].secondaryAccentArgb, SharedThemeCatalog.PRESETS[11].isLight);
 
     companion object {
         fun fromId(id: Int): KodanimaThemePreset = entries.firstOrNull { it.id == id } ?: ROXO_BLACK
@@ -83,45 +104,23 @@ data class ResolvedPalette(
 )
 
 fun resolvePalette(themeId: Int, customBg: Long? = null, customPanel: Long? = null, customAccent: Long? = null): ResolvedPalette {
-    val preset = KodanimaThemePreset.fromId(themeId)
-    val bgHex = customBg ?: preset.bgHex
-    val panelHex = customPanel ?: preset.panelHex
-    val accentHex = customAccent ?: preset.accentHex
-    val bg = Color(bgHex)
-    val panel = Color(panelHex)
-    val accent = Color(accentHex)
-    val luma = bg.red * 0.299f + bg.green * 0.587f + bg.blue * 0.114f
-    val isLight = luma > 0.55f
-    val panelAlt = if (isLight) Color(0x14000000).compositeOverSimple(panel) else Color(0x1AFFFFFF).compositeOverSimple(panel)
-    val border = if (isLight) Color(0x26000000) else Color(0x28FFFFFF)
-    val accentLuma = accent.red * 0.299f + accent.green * 0.587f + accent.blue * 0.114f
-    val accentFg = if (accentLuma > 0.58f) Color(0xFF0A0A10) else Color.White
-    val text = if (isLight) Color(0xFF191C24) else Color(preset.textHex)
-    val textDim = if (isLight) Color(0xFF565E70) else text.copy(alpha = 0.62f)
+    val t = SharedThemeCatalog.resolveTokens(themeId, customBg, customPanel, customAccent)
     return ResolvedPalette(
-        bg = bg,
-        panel = panel,
-        panelAlt = panelAlt,
-        border = border,
-        accent = accent,
-        accentFg = accentFg,
-        secondary = Color(preset.secondaryHex),
-        text = text,
-        textDim = textDim,
-        danger = Color(0xFFFF4F6D),
-        isLight = isLight
+        bg = Color(t.bgArgb),
+        panel = Color(t.panelArgb),
+        panelAlt = Color(t.panelAltArgb),
+        border = Color(t.borderArgb),
+        accent = Color(t.accentArgb),
+        accentFg = Color(t.accentFgArgb),
+        secondary = Color(t.secondaryArgb),
+        text = Color(t.textArgb),
+        textDim = Color(t.textDimArgb),
+        danger = Color(t.dangerArgb),
+        isLight = t.isLight
     )
 }
 
-private fun Color.compositeOverSimple(dst: Color): Color {
-    val inv = 1f - alpha
-    return Color(
-        red = red * alpha + dst.red * inv,
-        green = green * alpha + dst.green * inv,
-        blue = blue * alpha + dst.blue * inv,
-        alpha = 1f
-    )
-}
+fun availableLayerBlendModes(): List<SharedLayerBlendMode> = SharedLayerBlendMode.entries
 
 data class StrokePoint(
     var x: Float = 0f,
@@ -211,7 +210,12 @@ data class AnimationProject(
         AnimationFrame(label = "1", layers = mutableListOf(Layer(name = "Camada 1")))
     ),
     var audioTrack: AudioTrackInfo = AudioTrackInfo(),
-    var referenceTrack: ReferenceTrackInfo = ReferenceTrackInfo()
+    var referenceTrack: ReferenceTrackInfo = ReferenceTrackInfo(),
+    val bones: MutableList<SharedBone2D> = mutableListOf(),
+    val cameraKeyframes: MutableList<SharedCamera2DKeyframe> = mutableListOf(),
+    val lipSyncCues: MutableList<SharedLipSyncCue> = mutableListOf(),
+    var paperTextureKind: String = SharedPaperTextureKind.NONE.id,
+    var paperTextureOpacity: Float = 0.22f
 )
 
 data class KomaPanel(
@@ -221,7 +225,8 @@ data class KomaPanel(
     var w: Float = 0.9f,
     var h: Float = 0.42f,
     var screentoneEnabled: Boolean = false,
-    var screentoneDensity: Float = 0.25f
+    var screentoneDensity: Float = 0.25f,
+    var tonePattern: String = SharedMangaTonePattern.DOTS.id
 )
 
 data class SpeechBalloon(
@@ -230,7 +235,11 @@ data class SpeechBalloon(
     var y: Float = 0.2f,
     var w: Float = 0.26f,
     var h: Float = 0.14f,
-    var text: String = "Kodanima!"
+    var text: String = "Kodanima!",
+    var style: String = SharedMangaBalloonStyle.OVAL.id,
+    var tailDir: Int = 1, // -1=left, 0=none, 1=right
+    var fontFamily: String = SharedMangaFontKind.SANS.id,
+    var fontSizeScale: Float = 1f
 )
 
 data class MangaPage(
@@ -238,11 +247,17 @@ data class MangaPage(
     var title: String = "Página 1",
     val panels: MutableList<KomaPanel> = mutableListOf(
         KomaPanel(x = 0.05f, y = 0.05f, w = 0.90f, h = 0.42f),
-        KomaPanel(x = 0.05f, y = 0.50f, w = 0.43f, h = 0.44f, screentoneEnabled = true),
+        KomaPanel(x = 0.05f, y = 0.50f, w = 0.43f, h = 0.44f, screentoneEnabled = true, tonePattern = SharedMangaTonePattern.DOTS.id),
         KomaPanel(x = 0.52f, y = 0.50f, w = 0.43f, h = 0.44f)
     ),
     val balloons: MutableList<SpeechBalloon> = mutableListOf(SpeechBalloon()),
-    val strokes: MutableList<DrawingStroke> = mutableListOf()
+    val layers: MutableList<Layer> = mutableListOf(
+        Layer(name = "Rascunho", opacity = 0.6f),
+        Layer(name = "Arte-Final", opacity = 1f)
+    ),
+    val strokes: MutableList<DrawingStroke> = mutableListOf(),
+    var focusLinesEnabled: Boolean = false,
+    var focusLinesCount: Int = 56
 )
 
 data class MangaProject(
@@ -251,7 +266,39 @@ data class MangaProject(
     var width: Int = 1240,
     var height: Int = 1754,
     var dpi: Int = 300,
+    var paperArgb: Int = 0xFFFFFFFF.toInt(),
+    var paperTextureKind: String = SharedPaperTextureKind.NONE.id,
     val pages: MutableList<MangaPage> = mutableListOf(MangaPage())
+)
+
+data class Saved3DObjectState(
+    val id: String = UUID.randomUUID().toString(),
+    var name: String = "Cubo 1",
+    var primitiveKind: String = Shared3DPrimitiveKind.CUBE.id,
+    var customObjText: String? = null,
+    var posX: Float = 0f,
+    var posY: Float = 0.8f,
+    var posZ: Float = 0f,
+    var rotXDeg: Float = 0f,
+    var rotYDeg: Float = 0f,
+    var rotZDeg: Float = 0f,
+    var scaleX: Float = 1f,
+    var scaleY: Float = 1f,
+    var scaleZ: Float = 1f,
+    var colorArgb: Int = 0xFF987EDC.toInt(),
+    var metallic: Float = 0.2f,
+    var roughness: Float = 0.42f,
+    var visible: Boolean = true,
+    var shaderGraph: SharedMaterialNodeGraph = SharedMaterialNodeGraph()
+)
+
+data class Studio3DProject(
+    val id: String = UUID.randomUUID().toString(),
+    var name: String = "Cena 3D 1",
+    val objects: MutableList<Saved3DObjectState> = mutableListOf(
+        Saved3DObjectState(name = "Cubo Central", primitiveKind = Shared3DPrimitiveKind.CUBE.id, posY = 0.8f, colorArgb = 0xFF987EDC.toInt()),
+        Saved3DObjectState(name = "Esfera Lateral", primitiveKind = Shared3DPrimitiveKind.SPHERE.id, posX = 2.4f, posY = 1.0f, colorArgb = 0xFF00E5FF.toInt())
+    )
 )
 
 data class BrushPreset(
@@ -263,15 +310,17 @@ data class BrushPreset(
     val stabilization: Int
 ) {
     companion object {
-        fun defaults(): List<BrushPreset> = listOf(
-            BrushPreset(name = "Basic-5", category = "Pen", defaultSize = 7f, hardness = 0.95f, stabilization = 18),
-            BrushPreset(name = "Basic-2", category = "Pen", defaultSize = 3f, hardness = 0.95f, stabilization = 12),
-            BrushPreset(name = "G-Pen", category = "Pen", defaultSize = 6f, hardness = 0.92f, stabilization = 22),
-            BrushPreset(name = "Mapping Pen", category = "Pen", defaultSize = 4f, hardness = 0.90f, stabilization = 20),
-            BrushPreset(name = "Ink Rough", category = "Pen", defaultSize = 9f, hardness = 0.78f, stabilization = 10),
-            BrushPreset(name = "Aquarela", category = "Brush", defaultSize = 18f, hardness = 0.35f, stabilization = 16),
-            BrushPreset(name = "Marcador", category = "Marker", defaultSize = 16f, hardness = 0.85f, stabilization = 8),
-            BrushPreset(name = "Borracha Macia", category = "Eraser", defaultSize = 24f, hardness = 0.45f, stabilization = 6)
+        fun defaults(): List<BrushPreset> = SharedBrushPreset.BUILT_IN.map { p ->
+            BrushPreset(
+                id = p.id,
+                name = p.name,
+                category = p.category,
+                defaultSize = p.defaultSize,
+                hardness = if (p.hardEdge) 0.92f else 0.40f,
+                stabilization = (p.stabilizer * 100f).toInt().coerceIn(0, 95)
+            )
+        } + listOf(
+            BrushPreset(id = "eraser_soft", name = "Borracha Macia", category = "Eraser", defaultSize = 24f, hardness = 0.45f, stabilization = 10)
         )
     }
 }
@@ -283,8 +332,11 @@ data class DesktopPreferences(
     var timelineHeightDp: Float = 152f,
     var timelineFrameWidthDp: Float = 56f,
     var onionSkin: Boolean = false,
+    var onionSkinAlpha: Float = 0.35f,
     var mirrorX: Boolean = false,
     var showRulers: Boolean = false,
+    var stabilizer: Float = 0.25f,
+    var canvasRotationDeg: Float = 0f,
     var brushSize: Float = 7f,
     var eraserSize: Float = 24f,
     var artistName: String = "Artista Kodanima",
@@ -292,13 +344,17 @@ data class DesktopPreferences(
     var preferredVideoEncoder: String = VideoExportEncoder.AUTO.name,
     var customBgHex: Long? = null,
     var customPanelHex: Long? = null,
-    var customAccentHex: Long? = null
+    var customAccentHex: Long? = null,
+    var languageCode: String = SharedAppLanguage.PT_BR.code,
+    var brushParams: SharedBrushStudioParams = SharedBrushStudioParams()
 )
 
 data class SavedDesktopWorkspace(
     val prefs: DesktopPreferences = DesktopPreferences(),
     val animProjects: MutableList<AnimationProject> = mutableListOf(AnimationProject()),
-    val mangaProjects: MutableList<MangaProject> = mutableListOf(MangaProject())
+    val mangaProjects: MutableList<MangaProject> = mutableListOf(MangaProject()),
+    val scene3dProjects: MutableList<Studio3DProject> = mutableListOf(Studio3DProject()),
+    val symbols: MutableList<SharedSymbolDef> = mutableListOf()
 )
 
 sealed class UndoEntry {

@@ -78,9 +78,13 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kodanima.shared.animation.SharedProAnimationEngine
+import com.kodanima.shared.animation.SharedRigAndFilterEngine
+import com.kodanima.shared.animation.SharedSymbolDef
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
@@ -101,13 +105,14 @@ private fun toolIcon(tool: ToolType): ImageVector = when (tool) {
 }
 
 /**
- * 1:1 Android Mobile `Kodanima Mod` Editor (matching screenshots `image_5e52cb6c.png` & `image_79dfdd41.png`)
- * plus authentic `Tony Mode`, `Clip Mode EX`, `Clip Neo`, and `Flax Neo` workspace modes!
+ * 1:1 Android Mobile `Kodanima Mod` Editor plus authentic `Clip Mode EX` and `Clip Neo` workspaces,
+ * powered by the shared pure-Kotlin canvas math in `shared-kmp`.
  */
 @Composable
 fun DesktopEditorScreen(
     project: AnimationProject,
     prefs: DesktopPreferences,
+    symbols: MutableList<SharedSymbolDef> = mutableListOf(),
     palette: ResolvedPalette,
     coop: DesktopCoopNetwork,
     onSave: () -> Unit,
@@ -118,7 +123,7 @@ fun DesktopEditorScreen(
     val brushes = remember { BrushPreset.defaults() }
 
     var workspaceMode by remember {
-        mutableStateOf(WorkspaceMode.entries.firstOrNull { it.name == prefs.workspaceMode } ?: WorkspaceMode.KODANIMA_MOD)
+        mutableStateOf(WorkspaceMode.fromId(prefs.workspaceMode))
     }
     var timelineLayout by remember {
         mutableStateOf(TimelineLayoutMode.entries.firstOrNull { it.name == prefs.timelineLayout } ?: TimelineLayoutMode.HERITAGE_PROFISSIONAL)
@@ -131,7 +136,9 @@ fun DesktopEditorScreen(
     var brushSize by remember { mutableFloatStateOf(prefs.brushSize) }
     var eraserSize by remember { mutableFloatStateOf(prefs.eraserSize) }
     var opacity by remember { mutableFloatStateOf(1f) }
+    var stabilizer by remember { mutableFloatStateOf(prefs.stabilizer) }
     var onionSkin by remember { mutableStateOf(prefs.onionSkin) }
+    var onionSkinAlpha by remember { mutableFloatStateOf(prefs.onionSkinAlpha) }
     var mirrorX by remember { mutableStateOf(prefs.mirrorX) }
     var showRulers by remember { mutableStateOf(prefs.showRulers) }
     var eraseOutsideLasso by remember { mutableStateOf(false) }
@@ -141,6 +148,7 @@ fun DesktopEditorScreen(
     var loopPlayback by remember { mutableStateOf(true) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
+    var rotationDeg by remember { mutableFloatStateOf(prefs.canvasRotationDeg) }
     var spaceHeld by remember { mutableStateOf(false) }
     var zenMode by remember { mutableStateOf(false) }
     var canvasTick by remember { mutableIntStateOf(0) }
@@ -152,6 +160,18 @@ fun DesktopEditorScreen(
     var quickPaletteOpen by remember { mutableStateOf(false) }
     var modeMenuOpen by remember { mutableStateOf(false) }
     var exportDialogOpen by remember { mutableStateOf(false) }
+    var filterDialogOpen by remember { mutableStateOf(false) }
+    var rigDialogOpen by remember { mutableStateOf(false) }
+    var projectPropsOpen by remember { mutableStateOf(false) }
+    var brushStudioOpen by remember { mutableStateOf(false) }
+    var paperTextureOpen by remember { mutableStateOf(false) }
+    var commandPaletteOpen by remember { mutableStateOf(false) }
+    var shortcutsOpen by remember { mutableStateOf(false) }
+    var lipSyncCameraOpen by remember { mutableStateOf(false) }
+    var symbolsOpen by remember { mutableStateOf(false) }
+    var threeWheelOpen by remember { mutableStateOf(false) }
+    var expressionMode by remember { mutableIntStateOf(0) }
+    var showBonesOverlay by remember { mutableStateOf(false) }
     var pendingTextPos by remember { mutableStateOf<Offset?>(null) }
     var toast by remember { mutableStateOf("") }
 
@@ -187,6 +207,12 @@ fun DesktopEditorScreen(
                     activeFrame = 0
                 } else {
                     isPlaying = false
+                }
+                if (project.cameraKeyframes.isNotEmpty()) {
+                    val pose = SharedProAnimationEngine.evaluateCameraAtFrame(project.cameraKeyframes, activeFrame)
+                    zoom = pose.zoom
+                    pan = Offset(pose.panX, pose.panY)
+                    rotationDeg = pose.rotationDeg
                 }
             }
         }
@@ -288,9 +314,8 @@ fun DesktopEditorScreen(
     }
 
     val isKodanimaMod = workspaceMode == WorkspaceMode.KODANIMA_MOD
-    val isFlax = workspaceMode == WorkspaceMode.FLAX_NEO
     val isClip = workspaceMode == WorkspaceMode.CLIP_MODE
-    val isTony = workspaceMode == WorkspaceMode.TONY_MODE
+    val isClipNeo = workspaceMode == WorkspaceMode.CLIP_NEO
 
     Box(
         modifier = Modifier
@@ -306,8 +331,10 @@ fun DesktopEditorScreen(
                     evt.isCtrlPressed && evt.key == Key.Z -> { applyUndo(); true }
                     evt.isCtrlPressed && evt.key == Key.Y -> { applyRedo(); true }
                     evt.isCtrlPressed && evt.key == Key.S -> { onSave(); notify("Projeto salvo!"); true }
+                    evt.isCtrlPressed && evt.key == Key.K -> { commandPaletteOpen = true; true }
                     evt.key == Key.Tab -> { zenMode = !zenMode; true }
                     evt.key == Key.Q -> { quickPaletteOpen = !quickPaletteOpen; true }
+                    evt.key == Key.B -> { brushStudioOpen = true; true }
                     evt.key == Key.P -> { activeTool = ToolType.PEN; true }
                     evt.key == Key.C -> { activeTool = ToolType.BEZIER_PEN; true }
                     evt.key == Key.E -> { activeTool = ToolType.ERASER; true }
@@ -317,11 +344,11 @@ fun DesktopEditorScreen(
                     evt.key == Key.L -> { activeTool = ToolType.LASSO; true }
                     evt.key == Key.I -> { activeTool = ToolType.EYEDROPPER; true }
                     evt.key == Key.T -> { activeTool = ToolType.TEXT; true }
-                    evt.key == Key.K -> { activeTool = ToolType.RIG_BONES; true }
+                    evt.key == Key.K -> { activeTool = ToolType.RIG_BONES; showBonesOverlay = true; rigDialogOpen = true; true }
                     evt.key == Key.U -> { activeTool = ToolType.LINE; true }
                     evt.key == Key.R -> { activeTool = ToolType.RECTANGLE; true }
                     evt.key == Key.O -> { activeTool = ToolType.CIRCLE; true }
-                    evt.key == Key.Zero -> { zoom = 1f; pan = Offset.Zero; true }
+                    evt.key == Key.Zero -> { zoom = 1f; pan = Offset.Zero; rotationDeg = 0f; prefs.canvasRotationDeg = 0f; true }
                     evt.key == Key.F5 -> { project.frames.getOrNull(activeFrame)?.let { it.holdCount = (it.holdCount + 1).coerceAtMost(60); canvasTick++ }; true }
                     evt.key == Key.F6 -> { addFrame(duplicate = true); true }
                     evt.key == Key.F7 -> { addFrame(duplicate = false); true }
@@ -340,7 +367,7 @@ fun DesktopEditorScreen(
                 }
             }
     ) {
-        // 1) MAIN LAYOUT: Full-bleed open canvas for Kodanima Mod; docked panels for Clip / Tony / Flax!
+        // 1) MAIN LAYOUT: Full-bleed open canvas for Kodanima Mod; docked panels for Clip Mode EX / Clip Neo
         Column(modifier = Modifier.fillMaxSize()) {
             // Non-KodanimaMod workspaces get a clean single slim header bar
             if (!isKodanimaMod && !zenMode) {
@@ -369,6 +396,35 @@ fun DesktopEditorScreen(
                             }
                         }
                         Spacer(Modifier.weight(1f))
+                        val exprLabel = when (expressionMode) { 1 -> "Cinza"; 2 -> "Mono"; else -> "Cor" }
+                        Text(
+                            exprLabel,
+                            fontSize = 10.5.sp,
+                            color = if (expressionMode == 0) palette.text else palette.accent,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(palette.panelAlt).clickable {
+                                expressionMode = (expressionMode + 1) % 3
+                                notify("Expressão: ${when (expressionMode) { 1 -> "Cinza Rec.709"; 2 -> "Mono 1-bit"; else -> "Colorido" }}")
+                            }.padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                        Text(
+                            "Filtros",
+                            fontSize = 10.5.sp,
+                            color = palette.text,
+                            modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(palette.panelAlt).clickable { filterDialogOpen = true }.padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                        Text(
+                            "Rig 2D",
+                            fontSize = 10.5.sp,
+                            color = if (showBonesOverlay) palette.accent else palette.text,
+                            modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(palette.panelAlt).clickable { showBonesOverlay = true; rigDialogOpen = true }.padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                        Text(
+                            "Projeto",
+                            fontSize = 10.5.sp,
+                            color = palette.text,
+                            modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(palette.panelAlt).clickable { projectPropsOpen = true }.padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
                         Icon(Icons.AutoMirrored.Filled.Undo, "Desfazer", tint = palette.text, modifier = Modifier.size(18.dp).clickable { applyUndo() })
                         Icon(Icons.AutoMirrored.Filled.Redo, "Refazer", tint = palette.text, modifier = Modifier.size(18.dp).clickable { applyRedo() })
                         Icon(Icons.Default.Save, "Salvar", tint = palette.text, modifier = Modifier.size(18.dp).clickable { onSave(); notify("Projeto salvo!") })
@@ -431,13 +487,18 @@ fun DesktopEditorScreen(
                         brushSize = brushSize,
                         eraserSize = eraserSize,
                         opacity = opacity,
+                        stabilizer = stabilizer,
                         onionSkin = onionSkin,
+                        onionSkinAlpha = onionSkinAlpha,
                         mirrorX = mirrorX,
                         showRulers = showRulers,
                         eraseOutsideLasso = eraseOutsideLasso,
                         spaceHeld = spaceHeld,
                         zoom = zoom,
                         pan = pan,
+                        rotationDeg = rotationDeg,
+                        expressionMode = expressionMode,
+                        showBones = showBonesOverlay || activeTool == ToolType.RIG_BONES,
                         palette = palette,
                         onZoomPanChange = { z, p -> zoom = z; pan = p },
                         onPickColor = { activeColorArgb = it },
@@ -573,7 +634,13 @@ fun DesktopEditorScreen(
                                             .clip(RoundedCornerShape(8.dp))
                                             .background(if (sel) palette.accent.copy(alpha = 0.34f) else Color.Transparent)
                                             .border(if (sel) 1.dp else 0.dp, if (sel) palette.accent else Color.Transparent, RoundedCornerShape(8.dp))
-                                            .clickable { activeTool = t },
+                                            .clickable {
+                                                activeTool = t
+                                                if (t == ToolType.RIG_BONES) {
+                                                    showBonesOverlay = true
+                                                    rigDialogOpen = true
+                                                }
+                                            },
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(toolIcon(t), "${t.labelPt} (${t.shortcut})", tint = if (sel) palette.accent else palette.text, modifier = Modifier.size(16.dp))
@@ -622,12 +689,62 @@ fun DesktopEditorScreen(
                                             extraMenuOpen = false
                                         }.padding(6.dp)
                                     )
-                                    Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(onionSkin, { onionSkin = it }); Text("Onion Skin", fontSize = 11.sp, color = palette.text) }
-                                    Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(mirrorX, { mirrorX = it }); Text("Espelho Horizontal", fontSize = 11.sp, color = palette.text) }
-                                    Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(showRulers, { showRulers = it }); Text("Guias / Terços", fontSize = 11.sp, color = palette.text) }
+                                    Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(onionSkin, { onionSkin = it; prefs.onionSkin = it; onPrefsChanged() }); Text("Onion Skin", fontSize = 11.sp, color = palette.text) }
+                                    if (onionSkin) {
+                                        Text("Opacidade Onion: ${(onionSkinAlpha * 100).roundToInt()}%", fontSize = 10.sp, color = palette.textDim)
+                                        Slider(value = onionSkinAlpha, onValueChange = { onionSkinAlpha = it; prefs.onionSkinAlpha = it }, valueRange = 0.1f..0.75f)
+                                    }
+                                    Text("Estabilizador: ${(stabilizer * 100).roundToInt()}%", fontSize = 10.sp, color = palette.textDim)
+                                    Slider(value = stabilizer, onValueChange = { stabilizer = it; prefs.stabilizer = it }, valueRange = 0f..0.9f)
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text("Giro: ${rotationDeg.roundToInt()}°", fontSize = 10.sp, color = palette.textDim, modifier = Modifier.weight(1f))
+                                        Text("-15°", fontSize = 10.sp, color = palette.accent, modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(palette.panelAlt).clickable { rotationDeg -= 15f; prefs.canvasRotationDeg = rotationDeg }.padding(horizontal = 5.dp, vertical = 2.dp))
+                                        Text("0°", fontSize = 10.sp, color = palette.accent, modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(palette.panelAlt).clickable { rotationDeg = 0f; prefs.canvasRotationDeg = 0f }.padding(horizontal = 5.dp, vertical = 2.dp))
+                                        Text("+15°", fontSize = 10.sp, color = palette.accent, modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(palette.panelAlt).clickable { rotationDeg += 15f; prefs.canvasRotationDeg = rotationDeg }.padding(horizontal = 5.dp, vertical = 2.dp))
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text("Papel:", fontSize = 10.sp, color = palette.textDim)
+                                        listOf(0xFFFFFFFF.toInt(), 0xFFF5EFE4.toInt(), 0xFFE6E8EC.toInt(), 0xFF1F222A.toInt()).forEach { bgCol ->
+                                            Box(
+                                                Modifier
+                                                    .size(18.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color(bgCol))
+                                                    .border(if (project.backgroundArgb == bgCol) 2.dp else 1.dp, if (project.backgroundArgb == bgCol) palette.accent else palette.border, CircleShape)
+                                                    .clickable {
+                                                        val before = project.backgroundArgb
+                                                        project.backgroundArgb = bgCol
+                                                        undoStack.add(UndoEntry.SetBackground(before, bgCol))
+                                                        canvasTick++
+                                                    }
+                                            )
+                                        }
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(mirrorX, { mirrorX = it; prefs.mirrorX = it; onPrefsChanged() }); Text("Espelho Horizontal", fontSize = 11.sp, color = palette.text) }
+                                    Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(showRulers, { showRulers = it; prefs.showRulers = it; onPrefsChanged() }); Text("Guias / Terços", fontSize = 11.sp, color = palette.text) }
                                     Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(eraseOutsideLasso, { eraseOutsideLasso = it }); Text("Laço apaga FORA", fontSize = 11.sp, color = palette.text) }
                                     HorizontalDivider(color = palette.border)
+                                    Text("Filtros de Cor (Camada)", fontSize = 11.sp, color = palette.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { filterDialogOpen = true; extraMenuOpen = false }.padding(6.dp))
+                                    Text(
+                                        "Expressão: ${when (expressionMode) { 1 -> "Cinza Rec.709"; 2 -> "Mono 1-bit"; else -> "Colorido" }}",
+                                        fontSize = 11.sp,
+                                        color = palette.accent,
+                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable {
+                                            expressionMode = (expressionMode + 1) % 3
+                                        }.padding(6.dp)
+                                    )
+                                    Text("Brush Studio (B)", fontSize = 11.sp, color = palette.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { brushStudioOpen = true; extraMenuOpen = false }.padding(6.dp))
+                                    Text("Textura de Papel / Grades", fontSize = 11.sp, color = palette.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { paperTextureOpen = true; extraMenuOpen = false }.padding(6.dp))
+                                    Text("Rig 2D (Bones FK)", fontSize = 11.sp, color = palette.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { showBonesOverlay = true; rigDialogOpen = true; extraMenuOpen = false }.padding(6.dp))
+                                    Text("Lip-Sync (WAV) & Câmera 2D", fontSize = 11.sp, color = palette.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { lipSyncCameraOpen = true; extraMenuOpen = false }.padding(6.dp))
+                                    Text("Símbolos / Cut-Out", fontSize = 11.sp, color = palette.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { symbolsOpen = true; extraMenuOpen = false }.padding(6.dp))
+                                    Text("Paleta de Comandos (Ctrl+K)", fontSize = 11.sp, color = palette.accent, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { commandPaletteOpen = true; extraMenuOpen = false }.padding(6.dp))
+                                    Text("Propriedades do Projeto", fontSize = 11.sp, color = palette.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { projectPropsOpen = true; extraMenuOpen = false }.padding(6.dp))
+                                    Text("Atalhos de Teclado", fontSize = 11.sp, color = palette.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { shortcutsOpen = true; extraMenuOpen = false }.padding(6.dp))
+                                    HorizontalDivider(color = palette.border)
                                     Text("Exportar Vídeo / GIF / PNG (F12)", fontSize = 11.sp, color = palette.secondary, fontWeight = FontWeight.SemiBold, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { exportDialogOpen = true; extraMenuOpen = false }.padding(6.dp))
+                                    Text("Abrir Manga Studio Pro", fontSize = 11.sp, color = palette.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { onSave(); onNavigate(AppScreen.MANGA_EDITOR) }.padding(6.dp))
+                                    Text("Abrir Studio 3D", fontSize = 11.sp, color = palette.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { onSave(); onNavigate(AppScreen.STUDIO_3D) }.padding(6.dp))
                                     Text("Rede LAN / Coop Android", fontSize = 11.sp, color = palette.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { onNavigate(AppScreen.NETWORK_STUDIO) }.padding(6.dp))
                                     Text("Configurações (12 Temas / Vídeo)", fontSize = 11.sp, color = palette.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { onNavigate(AppScreen.SETTINGS) }.padding(6.dp))
                                 }
@@ -647,6 +764,7 @@ fun DesktopEditorScreen(
                                     onToggleVis = { i -> f.layers.getOrNull(i)?.let { it.visible = !it.visible; canvasTick++ } },
                                     onToggleLock = { i -> f.layers.getOrNull(i)?.let { it.locked = !it.locked; canvasTick++ } },
                                     onOpacityChange = { i, op -> f.layers.getOrNull(i)?.let { it.opacity = op; canvasTick++ } },
+                                    onBlendModeChange = { i, bm -> f.layers.getOrNull(i)?.let { it.blendMode = bm; canvasTick++ } },
                                     onClose = { layersOpen = false },
                                     modifier = Modifier.align(Alignment.TopEnd).padding(top = 56.dp, end = 12.dp)
                                 )
@@ -684,15 +802,11 @@ fun DesktopEditorScreen(
                     }
                 }
 
-                // Right Layers Dock for Clip / Tony / Flax
-                if (!isKodanimaMod && !zenMode && (isClip || isTony || isFlax)) {
+                // Right Layers Dock for Clip Mode EX / Clip Neo
+                if (!isKodanimaMod && !zenMode && (isClip || isClipNeo)) {
                     project.frames.getOrNull(activeFrame)?.let { f ->
                         Surface(color = palette.panel, border = androidx.compose.foundation.BorderStroke(1.dp, palette.border), modifier = Modifier.width(244.dp).fillMaxHeight()) {
                             Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (isTony) {
-                                    Text("Node / Peg Inspector (Tony Mode)", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.accent)
-                                    Text("FPS: ${project.fps} • Quadro ${activeFrame + 1}/${project.frames.size}", fontSize = 10.sp, color = palette.textDim)
-                                }
                                 FloatingLayersPanel(
                                     frame = f,
                                     activeLayerIndex = activeLayer,
@@ -704,6 +818,7 @@ fun DesktopEditorScreen(
                                     onToggleVis = { i -> f.layers.getOrNull(i)?.let { it.visible = !it.visible; canvasTick++ } },
                                     onToggleLock = { i -> f.layers.getOrNull(i)?.let { it.locked = !it.locked; canvasTick++ } },
                                     onOpacityChange = { i, op -> f.layers.getOrNull(i)?.let { it.opacity = op; canvasTick++ } },
+                                    onBlendModeChange = { i, bm -> f.layers.getOrNull(i)?.let { it.blendMode = bm; canvasTick++ } },
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }
@@ -712,7 +827,7 @@ fun DesktopEditorScreen(
                 }
             }
 
-            // 2) TIMELINE SECTION: Authentic per workspace mode!
+            // 2) TIMELINE SECTION: Authentic per workspace mode
             if (!zenMode) {
                 when {
                     isClip -> ClipModeCelTimeline(
@@ -727,19 +842,6 @@ fun DesktopEditorScreen(
                         onAddFrame = { addFrame(false) },
                         onDuplicateFrame = { addFrame(true) },
                         onDeleteFrame = { deleteFrame() },
-                        onOpenExport = { exportDialogOpen = true }
-                    )
-                    isFlax -> FlaxNeoTimeline(
-                        project = project,
-                        activeFrame = activeFrame,
-                        activeLayer = activeLayer,
-                        isPlaying = isPlaying,
-                        palette = palette,
-                        onSelectFrame = { activeFrame = it },
-                        onTogglePlay = { isPlaying = !isPlaying },
-                        onExtendHoldF5 = { project.frames.getOrNull(activeFrame)?.let { it.holdCount = (it.holdCount + 1).coerceAtMost(60); canvasTick++ } },
-                        onInsertKeyframeF6 = { addFrame(true) },
-                        onInsertBlankF7 = { addFrame(false) },
                         onOpenExport = { exportDialogOpen = true }
                     )
                     timelineLayout == TimelineLayoutMode.HERITAGE_JUNIOR -> HeritageJuniorTimeline(
@@ -901,6 +1003,205 @@ fun DesktopEditorScreen(
             },
             onCancelExport = { exportCancel.set(true) },
             onDismiss = { exportDialogOpen = false }
+        )
+    }
+
+    if (filterDialogOpen) {
+        ColorFilterModal(
+            expressionMode = expressionMode,
+            palette = palette,
+            onExpressionModeChange = { expressionMode = it },
+            onApplyToActiveLayer = { params ->
+                val layer = project.frames.getOrNull(activeFrame)?.layers?.getOrNull(activeLayer)
+                if (layer == null || layer.isFolder || layer.locked) {
+                    notify("Selecione uma camada desbloqueada para aplicar filtro.")
+                } else {
+                    val before = layer.strokes.map { it.deepCopy() }
+                    val after = layer.strokes.map { s ->
+                        s.deepCopy().copy(colorArgb = SharedRigAndFilterEngine.applyColorFilter(s.colorArgb, params))
+                    }
+                    layer.strokes.clear()
+                    layer.strokes.addAll(after)
+                    undoStack.add(UndoEntry.ReplaceLayer(activeFrame, activeLayer, before, after.map { it.deepCopy() }))
+                    redoStack.clear()
+                    canvasTick++
+                    notify("Filtro aplicado à camada '${layer.name}'!")
+                }
+                filterDialogOpen = false
+            },
+            onDismiss = { filterDialogOpen = false }
+        )
+    }
+
+    if (rigDialogOpen) {
+        RigBonesDialog(
+            project = project,
+            showBones = showBonesOverlay,
+            palette = palette,
+            onToggleShowBones = { showBonesOverlay = it },
+            onBonesChanged = { canvasTick++ },
+            onDismiss = { rigDialogOpen = false }
+        )
+    }
+
+    if (projectPropsOpen) {
+        ProjectPropertiesDialog(
+            project = project,
+            palette = palette,
+            onApply = { newName, newW, newH, newFps ->
+                project.name = newName
+                project.width = newW
+                project.height = newH
+                project.fps = newFps
+                canvasTick++
+                onSave()
+                notify("Propriedades atualizadas: ${newW}×${newH} @ ${newFps} FPS")
+                projectPropsOpen = false
+            },
+            onDismiss = { projectPropsOpen = false }
+        )
+    }
+
+    if (brushStudioOpen) {
+        BrushStudioDialog(
+            initial = prefs.brushParams.copy(size = brushSize, opacity = opacity, stabilizer = stabilizer),
+            activeColorArgb = activeColorArgb,
+            palette = palette,
+            onApply = { bp ->
+                prefs.brushParams = bp
+                brushSize = bp.size
+                opacity = bp.opacity
+                stabilizer = bp.stabilizer
+                prefs.brushSize = bp.size
+                prefs.stabilizer = bp.stabilizer
+                onPrefsChanged()
+                brushStudioOpen = false
+                notify("Brush Studio atualizado!")
+            },
+            onDismiss = { brushStudioOpen = false }
+        )
+    }
+
+    if (paperTextureOpen) {
+        PaperTextureDialog(
+            currentKind = project.paperTextureKind,
+            currentOpacity = project.paperTextureOpacity,
+            palette = palette,
+            onApply = { kindId, op ->
+                project.paperTextureKind = kindId
+                project.paperTextureOpacity = op
+                canvasTick++
+                onSave()
+                paperTextureOpen = false
+                notify("Textura de papel aplicada!")
+            },
+            onDismiss = { paperTextureOpen = false }
+        )
+    }
+
+    if (commandPaletteOpen) {
+        CommandPaletteDialog(
+            palette = palette,
+            onExecute = { cmd ->
+                when (cmd.id) {
+                    "save" -> { onSave(); notify("Projeto salvo!") }
+                    "export_video" -> exportDialogOpen = true
+                    "project_props" -> projectPropsOpen = true
+                    "open_manga" -> { onSave(); onNavigate(AppScreen.MANGA_EDITOR) }
+                    "open_3d" -> { onSave(); onNavigate(AppScreen.STUDIO_3D) }
+                    "open_lan" -> onNavigate(AppScreen.NETWORK_STUDIO)
+                    "open_settings" -> onNavigate(AppScreen.SETTINGS)
+                    "brush_studio" -> brushStudioOpen = true
+                    "color_picker" -> colorPickerOpen = true
+                    "quick_palette" -> quickPaletteOpen = !quickPaletteOpen
+                    "paper_texture" -> paperTextureOpen = true
+                    "filters" -> filterDialogOpen = true
+                    "expr_cycle" -> expressionMode = (expressionMode + 1) % 3
+                    "rig_bones" -> { showBonesOverlay = true; rigDialogOpen = true }
+                    "lipsync_camera" -> lipSyncCameraOpen = true
+                    "symbols" -> symbolsOpen = true
+                    "layers" -> layersOpen = !layersOpen
+                    "toggle_onion" -> { onionSkin = !onionSkin; prefs.onionSkin = onionSkin; onPrefsChanged() }
+                    "toggle_mirror" -> { mirrorX = !mirrorX; prefs.mirrorX = mirrorX; onPrefsChanged() }
+                    "toggle_rulers" -> { showRulers = !showRulers; prefs.showRulers = showRulers; onPrefsChanged() }
+                    "three_wheel" -> threeWheelOpen = true
+                    "shortcuts" -> shortcutsOpen = true
+                    "zen_mode" -> zenMode = !zenMode
+                }
+            },
+            onDismiss = { commandPaletteOpen = false }
+        )
+    }
+
+    if (shortcutsOpen) {
+        KeyboardShortcutsDialog(palette = palette, onDismiss = { shortcutsOpen = false })
+    }
+
+    if (lipSyncCameraOpen) {
+        LipSyncAndCameraDialog(
+            project = project,
+            activeFrame = activeFrame,
+            currentZoom = zoom,
+            currentPanX = pan.x,
+            currentPanY = pan.y,
+            currentRotationDeg = rotationDeg,
+            palette = palette,
+            onJumpToFrame = { fi ->
+                activeFrame = fi
+                if (project.cameraKeyframes.isNotEmpty()) {
+                    val pose = SharedProAnimationEngine.evaluateCameraAtFrame(project.cameraKeyframes, fi)
+                    zoom = pose.zoom; pan = Offset(pose.panX, pose.panY); rotationDeg = pose.rotationDeg
+                }
+                canvasTick++
+            },
+            onChanged = { onSave(); canvasTick++ },
+            onDismiss = { lipSyncCameraOpen = false }
+        )
+    }
+
+    if (symbolsOpen) {
+        SymbolLibraryDialog(
+            symbols = symbols,
+            activeLayer = project.frames.getOrNull(activeFrame)?.layers?.getOrNull(activeLayer),
+            palette = palette,
+            onInsertSymbol = { sym ->
+                val layer = project.frames.getOrNull(activeFrame)?.layers?.getOrNull(activeLayer)
+                if (layer != null && !layer.locked && !layer.isFolder) {
+                    val added = sym.strokes.map { ss ->
+                        DrawingStroke(
+                            id = UUID.randomUUID().toString(),
+                            tool = ss.tool,
+                            colorArgb = ss.colorArgb,
+                            brushSize = ss.brushSize,
+                            opacity = ss.opacity,
+                            text = ss.text,
+                            points = ss.points.map { StrokePoint(it.x, it.y, it.pressure) }.toMutableList()
+                        )
+                    }
+                    layer.strokes.addAll(added)
+                    undoStack.add(UndoEntry.AddStrokes(activeFrame, activeLayer, added.map { it.deepCopy() }))
+                    redoStack.clear()
+                    canvasTick++
+                    notify("Símbolo '${sym.name}' inserido!")
+                }
+            },
+            onChanged = { onSave() },
+            onDismiss = { symbolsOpen = false }
+        )
+    }
+
+    if (threeWheelOpen) {
+        ThreeWheelThemeDialog(
+            palette = palette,
+            onApply = { bg, pnl, acc ->
+                prefs.customBgHex = bg; prefs.customPanelHex = pnl; prefs.customAccentHex = acc
+                onPrefsChanged(); threeWheelOpen = false
+            },
+            onResetPreset = {
+                prefs.customBgHex = null; prefs.customPanelHex = null; prefs.customAccentHex = null
+                onPrefsChanged(); threeWheelOpen = false
+            },
+            onDismiss = { threeWheelOpen = false }
         )
     }
 }

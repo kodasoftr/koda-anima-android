@@ -213,7 +213,7 @@ fun StudioThinSlider(
 }
 
 /**
- * Editable numeric FPS field shared across Flax Neo, Clip Mode EX, Tony Mode, and Clip Neo.
+ * Editable numeric FPS field shared across Clip Mode EX and Clip Neo.
  * Users can type any integer FPS in [1..120] and commit via Done/Enter, blur, or ✓ button.
  */
 @Composable

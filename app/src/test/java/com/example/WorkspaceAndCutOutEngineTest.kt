@@ -30,16 +30,18 @@ class WorkspaceAndCutOutEngineTest {
     )
 
     @Test
-    fun workspaceUiThemes_containsAllFiveModesAndRoundTripsById() {
+    fun workspaceUiThemes_containsActiveModesAndRoundTripsById() {
         val ids = WorkspaceUiTheme.entries.map { it.id }.toSet()
         assertEquals(
-            setOf("KODANIMA_MOD", "TONY_MODE", "CLIP_MODE", "CLIP_NEX", "FLAX_NEO"),
+            setOf("KODANIMA_MOD", "CLIP_MODE", "CLIP_NEX"),
             ids
         )
         WorkspaceUiTheme.entries.forEach { mode ->
             assertEquals(mode, WorkspaceUiTheme.fromId(mode.id))
         }
         assertEquals(WorkspaceUiTheme.KODANIMA_MOD, WorkspaceUiTheme.fromId("unknown_mode"))
+        assertEquals(WorkspaceUiTheme.KODANIMA_MOD, WorkspaceUiTheme.fromId("TONY_MODE"))
+        assertEquals(WorkspaceUiTheme.KODANIMA_MOD, WorkspaceUiTheme.fromId("FLAX_NEO"))
     }
 
     @Test

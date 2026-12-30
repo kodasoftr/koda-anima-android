@@ -31,10 +31,9 @@ data class HardwareAccelerationProfile(
 enum class SharedStudioMode(val id: String, val displayName: String) {
     MOBILE("MOBILE", "Kodanima Mobile"),
     PC("PC", "Kodanima PC"),
-    TONY_MODE("TONY_MODE", "Tony Mode"),
+    KODANIMA_MOD("KODANIMA_MOD", "Kodanima Mod"),
     CLIP_MODE("CLIP_MODE", "Clip Mode EX"),
-    CLIP_NEO("CLIP_NEO", "Clip Neo"),
-    FLAX_NEO("FLAX_NEO", "Flax Neo")
+    CLIP_NEO("CLIP_NEO", "Clip Neo")
 }
 
 object FpsValidator {

@@ -7,6 +7,8 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import com.example.model.LipSyncCue
 import com.example.model.LipSyncViseme
+import com.kodanima.shared.animation.SharedLipSyncViseme
+import com.kodanima.shared.animation.SharedProAnimationEngine
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -152,71 +154,34 @@ object VoiceAndLipSyncEngine {
         sampleRateHz: Int,
         fps: Int,
         silenceThreshold: Float = 0.035f
-    ): List<LipSyncCue> {
-        if (samples.isEmpty() || sampleRateHz <= 0 || fps <= 0) return emptyList()
-        val samplesPerFrame = (sampleRateHz / fps.coerceIn(1, 120)).coerceAtLeast(1)
-        val frameCount = ((samples.size + samplesPerFrame - 1) / samplesPerFrame).coerceAtLeast(1)
-        val cues = ArrayList<LipSyncCue>(frameCount)
-        var prevViseme: LipSyncViseme? = null
-
-        for (f in 0 until frameCount) {
-            val start = f * samplesPerFrame
-            val end = minOf(samples.size, start + samplesPerFrame)
-            val len = (end - start).coerceAtLeast(1)
-            var sumSq = 0.0
-            var zcr = 0
-            var prevSign = samples[start] >= 0
-            for (i in start until end) {
-                val s = samples[i]
-                sumSq += s.toDouble() * s.toDouble()
-                val curSign = s >= 0
-                if (curSign != prevSign) zcr++
-                prevSign = curSign
-            }
-            val rms = (sqrt(sumSq / len) / Short.MAX_VALUE).toFloat()
-            val zcrRatio = zcr.toFloat() / len.toFloat()
-            val viseme = classifyViseme(rms, zcrRatio, silenceThreshold)
-            if (viseme != prevViseme || f == 0) {
-                cues.add(
-                    LipSyncCue(
-                        frameIndex = f,
-                        viseme = viseme,
-                        intensity = (rms * 4.0f).coerceIn(0.15f, 1.0f)
-                    )
-                )
-                prevViseme = viseme
-            }
-        }
-        return cues
-    }
-
-    private fun classifyViseme(rms: Float, zcrRatio: Float, silenceThreshold: Float): LipSyncViseme {
-        if (rms < silenceThreshold) return LipSyncViseme.SILENT
-        return when {
-            zcrRatio > 0.28f -> LipSyncViseme.F
-            zcrRatio > 0.20f && rms < 0.16f -> LipSyncViseme.I
-            rms > 0.24f && zcrRatio < 0.12f -> LipSyncViseme.A
-            rms > 0.16f && zcrRatio < 0.15f -> LipSyncViseme.O
-            rms > 0.12f && zcrRatio in 0.15f..0.22f -> LipSyncViseme.E
-            rms > 0.08f && zcrRatio < 0.09f -> LipSyncViseme.U
-            rms <= 0.08f -> LipSyncViseme.M
-            else -> LipSyncViseme.L
-        }
+    ): List<LipSyncCue> = SharedProAnimationEngine.analyzePcmToVisemes(
+        samples = samples,
+        sampleRateHz = sampleRateHz,
+        fps = fps,
+        silenceThreshold = silenceThreshold
+    ).map { cue ->
+        LipSyncCue(
+            frameIndex = cue.frameIndex,
+            viseme = when (cue.viseme) {
+                SharedLipSyncViseme.SILENT -> LipSyncViseme.SILENT
+                SharedLipSyncViseme.M -> LipSyncViseme.M
+                SharedLipSyncViseme.A -> LipSyncViseme.A
+                SharedLipSyncViseme.E -> LipSyncViseme.E
+                SharedLipSyncViseme.I -> LipSyncViseme.I
+                SharedLipSyncViseme.O -> LipSyncViseme.O
+                SharedLipSyncViseme.U -> LipSyncViseme.U
+                SharedLipSyncViseme.F -> LipSyncViseme.F
+                SharedLipSyncViseme.L -> LipSyncViseme.L
+            },
+            intensity = cue.intensity
+        )
     }
 
     fun analyzeWavFileToLipSyncCues(wavFile: File, fps: Int): List<LipSyncCue> {
         if (!wavFile.exists() || wavFile.length() <= 44L) return emptyList()
         return runCatching {
-            val bytes = wavFile.readBytes()
-            val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-            val sr = if (bytes.size >= 28) bb.getInt(24).coerceIn(8_000, 96_000) else SAMPLE_RATE
-            val pcmStart = 44
-            val sampleCount = (bytes.size - pcmStart) / 2
-            if (sampleCount <= 0) return emptyList()
-            val shorts = ShortArray(sampleCount)
-            bb.position(pcmStart)
-            bb.asShortBuffer().get(shorts)
-            analyzePcmSamplesToLipSyncCues(shorts, sr, fps)
+            val wav = SharedProAnimationEngine.parseWavPcm16(wavFile.readBytes()) ?: return emptyList()
+            analyzePcmSamplesToLipSyncCues(wav.samples, wav.sampleRateHz, fps)
         }.getOrDefault(emptyList())
     }
 }

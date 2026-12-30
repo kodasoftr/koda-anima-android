@@ -1,12 +1,12 @@
 package com.example.ui.components
 
 import com.example.model.MultiFingerGesture
-import kotlin.math.abs
-import kotlin.math.hypot
+import com.kodanima.shared.canvas.SharedCanvasGeometry
+import com.kodanima.shared.canvas.SharedMultiFingerGesture
 
 /**
- * Calibrated multi-finger gesture classifier designed to prevent accidental 3-finger swipe triggers
- * during quick 3-finger taps (e.g. staggered lift-off or slight downward finger pad roll).
+ * Calibrated multi-finger gesture classifier backed by the shared cross-platform
+ * [SharedCanvasGeometry.classifyMultiFingerRelease] implementation used on Android, Windows, and Linux.
  */
 object MultiFingerGestureMath {
     const val TWO_FINGER_TAP_MAX_DISP_DP = 32f
@@ -28,43 +28,22 @@ object MultiFingerGestureMath {
         peakCentroidDxPx: Float,
         peakCentroidDyPx: Float,
         density: Float
-    ): MultiFingerGesture? {
-        val dScale = density.coerceAtLeast(1f)
-        val dispPx = hypot(peakCentroidDxPx, peakCentroidDyPx)
-        val absDx = abs(peakCentroidDxPx)
-        val absDy = abs(peakCentroidDyPx)
-
-        return when {
-            maxPointers == 2 &&
-                elapsedMs <= TWO_FINGER_TAP_MAX_MS &&
-                dispPx <= TWO_FINGER_TAP_MAX_DISP_DP * dScale ->
-                MultiFingerGesture.TWO_FINGER_TAP
-
-            maxPointers == 3 &&
-                elapsedMs <= THREE_FINGER_TAP_MAX_MS &&
-                dispPx <= THREE_FINGER_TAP_MAX_DISP_DP * dScale ->
-                MultiFingerGesture.THREE_FINGER_TAP
-
-            maxPointers == 3 &&
-                elapsedMs >= THREE_FINGER_SWIPE_MIN_ELAPSED_MS &&
-                dispPx >= THREE_FINGER_SWIPE_MIN_DISP_DP * dScale -> {
-                val verticalDominant = absDy >= absDx * THREE_FINGER_SWIPE_DOMINANCE_RATIO
-                val horizontalDominant = absDx >= absDy * THREE_FINGER_SWIPE_DOMINANCE_RATIO
-                when {
-                    verticalDominant && peakCentroidDyPx < 0f -> MultiFingerGesture.THREE_FINGER_SWIPE_UP
-                    verticalDominant && peakCentroidDyPx > 0f -> MultiFingerGesture.THREE_FINGER_SWIPE_DOWN
-                    horizontalDominant && peakCentroidDxPx < 0f -> MultiFingerGesture.THREE_FINGER_SWIPE_LEFT
-                    horizontalDominant && peakCentroidDxPx > 0f -> MultiFingerGesture.THREE_FINGER_SWIPE_RIGHT
-                    else -> null
-                }
-            }
-
-            maxPointers >= 4 &&
-                elapsedMs <= FOUR_FINGER_TAP_MAX_MS &&
-                dispPx <= FOUR_FINGER_TAP_MAX_DISP_DP * dScale ->
-                MultiFingerGesture.FOUR_FINGER_TAP
-
-            else -> null
-        }
+    ): MultiFingerGesture? = when (
+        SharedCanvasGeometry.classifyMultiFingerRelease(
+            maxPointers = maxPointers,
+            elapsedMs = elapsedMs,
+            peakCentroidDxPx = peakCentroidDxPx,
+            peakCentroidDyPx = peakCentroidDyPx,
+            density = density
+        )
+    ) {
+        SharedMultiFingerGesture.TWO_FINGER_TAP -> MultiFingerGesture.TWO_FINGER_TAP
+        SharedMultiFingerGesture.THREE_FINGER_TAP -> MultiFingerGesture.THREE_FINGER_TAP
+        SharedMultiFingerGesture.FOUR_FINGER_TAP -> MultiFingerGesture.FOUR_FINGER_TAP
+        SharedMultiFingerGesture.THREE_FINGER_SWIPE_UP -> MultiFingerGesture.THREE_FINGER_SWIPE_UP
+        SharedMultiFingerGesture.THREE_FINGER_SWIPE_DOWN -> MultiFingerGesture.THREE_FINGER_SWIPE_DOWN
+        SharedMultiFingerGesture.THREE_FINGER_SWIPE_LEFT -> MultiFingerGesture.THREE_FINGER_SWIPE_LEFT
+        SharedMultiFingerGesture.THREE_FINGER_SWIPE_RIGHT -> MultiFingerGesture.THREE_FINGER_SWIPE_RIGHT
+        null -> null
     }
 }

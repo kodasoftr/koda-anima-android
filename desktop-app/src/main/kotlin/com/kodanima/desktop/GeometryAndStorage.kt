@@ -1,6 +1,9 @@
 package com.kodanima.desktop
 
 import com.google.gson.GsonBuilder
+import com.kodanima.shared.canvas.SharedCanvasGeometry
+import com.kodanima.shared.canvas.SharedPoint2D
+import com.kodanima.shared.canvas.SharedToolKind
 import java.awt.BasicStroke
 import java.awt.Color as AwtColor
 import java.awt.Font
@@ -21,109 +24,72 @@ import kotlin.math.min
 
 object GeometryOps {
 
-    fun constrainShapePoint(start: StrokePoint, end: StrokePoint, tool: ToolType): StrokePoint {
-        val dx = end.x - start.x
-        val dy = end.y - start.y
-        return when (tool) {
-            ToolType.LINE -> {
-                val adx = abs(dx)
-                val ady = abs(dy)
-                when {
-                    ady < adx * 0.42f -> end.copy(y = start.y)
-                    adx < ady * 0.42f -> end.copy(x = start.x)
-                    else -> {
-                        val s = max(adx, ady)
-                        end.copy(
-                            x = start.x + if (dx >= 0f) s else -s,
-                            y = start.y + if (dy >= 0f) s else -s
-                        )
-                    }
-                }
-            }
-            ToolType.RECTANGLE, ToolType.CIRCLE -> {
-                val s = max(abs(dx), abs(dy))
-                end.copy(
-                    x = start.x + if (dx >= 0f) s else -s,
-                    y = start.y + if (dy >= 0f) s else -s
-                )
-            }
-            else -> end
-        }
-    }
+    private fun StrokePoint.toShared(): SharedPoint2D = SharedPoint2D(x, y, pressure)
+    private fun SharedPoint2D.toDesktop(): StrokePoint = StrokePoint(x, y, pressure)
+    private fun List<StrokePoint>.toShared(): List<SharedPoint2D> = map { it.toShared() }
 
-    fun pointInPolygon(px: Float, py: Float, poly: List<StrokePoint>): Boolean {
-        if (poly.size < 3) return false
-        var inside = false
-        var j = poly.lastIndex
-        for (i in poly.indices) {
-            val xi = poly[i].x
-            val yi = poly[i].y
-            val xj = poly[j].x
-            val yj = poly[j].y
-            val intersect = ((yi > py) != (yj > py)) &&
-                (px < (xj - xi) * (py - yi) / ((yj - yi).let { if (abs(it) < 1e-6f) 1e-6f else it }) + xi)
-            if (intersect) inside = !inside
-            j = i
-        }
-        return inside
-    }
+    fun constrainShapePoint(start: StrokePoint, end: StrokePoint, tool: ToolType): StrokePoint =
+        SharedCanvasGeometry.constrainShapePoint(
+            tool = SharedToolKind.fromId(tool.name),
+            start = start.toShared(),
+            end = end.toShared(),
+            shiftHeld = true
+        ).toDesktop()
 
-    private fun pointToSegmentDist(px: Float, py: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
-        val vx = bx - ax
-        val vy = by - ay
-        val lenSq = vx * vx + vy * vy
-        if (lenSq < 1e-6f) return hypot(px - ax, py - ay)
-        val t = (((px - ax) * vx + (py - ay) * vy) / lenSq).coerceIn(0f, 1f)
-        return hypot(px - (ax + vx * t), py - (ay + vy * t))
-    }
+    fun pointInPolygon(px: Float, py: Float, poly: List<StrokePoint>): Boolean =
+        SharedCanvasGeometry.isPointInPolygon(px, py, poly.toShared())
 
     fun splitStrokeByEraser(stroke: DrawingStroke, eraserPts: List<StrokePoint>, radius: Float): List<DrawingStroke> {
         if (stroke.points.isEmpty() || eraserPts.isEmpty()) return listOf(stroke)
-        val kept = mutableListOf<DrawingStroke>()
-        var current = mutableListOf<StrokePoint>()
-        for (pt in stroke.points) {
-            var hit = false
-            for (i in eraserPts.indices) {
-                val a = eraserPts[i]
-                val b = if (i + 1 < eraserPts.size) eraserPts[i + 1] else a
-                if (pointToSegmentDist(pt.x, pt.y, a.x, a.y, b.x, b.y) <= radius) {
-                    hit = true
-                    break
-                }
-            }
-            if (hit) {
-                if (current.size >= 2) kept.add(stroke.copy(id = java.util.UUID.randomUUID().toString(), points = current))
-                current = mutableListOf()
-            } else {
-                current.add(pt.copy())
-            }
+        if (stroke.tool == ToolType.TEXT.name) {
+            val p = stroke.points.first()
+            val erased = eraserPts.any { ep -> hypot(p.x - ep.x, p.y - ep.y) <= radius }
+            return if (erased) emptyList() else listOf(stroke)
         }
-        if (current.size >= 2) kept.add(stroke.copy(id = java.util.UUID.randomUUID().toString(), points = current))
-        return kept
+        var currentRuns: List<List<SharedPoint2D>> = listOf(stroke.points.toShared())
+        for (ep in eraserPts) {
+            val nextRuns = ArrayList<List<SharedPoint2D>>(currentRuns.size)
+            for (run in currentRuns) {
+                nextRuns.addAll(SharedCanvasGeometry.splitPolylineByEraser(run, ep.x, ep.y, radius))
+            }
+            currentRuns = nextRuns
+            if (currentRuns.isEmpty()) return emptyList()
+        }
+        return currentRuns.map { run ->
+            stroke.copy(
+                id = java.util.UUID.randomUUID().toString(),
+                points = run.map { it.toDesktop() }.toMutableList()
+            )
+        }
     }
 
     fun splitStrokeByLasso(stroke: DrawingStroke, poly: List<StrokePoint>, eraseOutside: Boolean): List<DrawingStroke> {
         if (stroke.points.isEmpty() || poly.size < 3) return listOf(stroke)
+        val sharedPoly = poly.toShared()
         if (stroke.tool == ToolType.TEXT.name) {
             val p = stroke.points.first()
-            val inside = pointInPolygon(p.x, p.y, poly)
+            val inside = SharedCanvasGeometry.isPointInPolygon(p.x, p.y, sharedPoly)
             val erase = if (eraseOutside) !inside else inside
             return if (erase) emptyList() else listOf(stroke)
         }
-        val kept = mutableListOf<DrawingStroke>()
-        var current = mutableListOf<StrokePoint>()
-        for (pt in stroke.points) {
-            val inside = pointInPolygon(pt.x, pt.y, poly)
-            val erase = if (eraseOutside) !inside else inside
-            if (erase) {
-                if (current.size >= 2) kept.add(stroke.copy(id = java.util.UUID.randomUUID().toString(), points = current))
-                current = mutableListOf()
-            } else {
-                current.add(pt.copy())
-            }
+        val sourcePts = when (stroke.tool) {
+            ToolType.LINE.name, ToolType.RECTANGLE.name, ToolType.CIRCLE.name ->
+                SharedCanvasGeometry.expandShapeOutlineToPolyline(SharedToolKind.fromId(stroke.tool), stroke.points.toShared())
+            else -> stroke.points.toShared()
         }
-        if (current.size >= 2) kept.add(stroke.copy(id = java.util.UUID.randomUUID().toString(), points = current))
-        return kept
+        val split = SharedCanvasGeometry.clipPolylineByPolygon(sourcePts, sharedPoly)
+        val keptRuns = if (eraseOutside) split.insideRuns else split.outsideRuns
+        val effectiveTool = when (stroke.tool) {
+            ToolType.LINE.name, ToolType.RECTANGLE.name, ToolType.CIRCLE.name -> ToolType.PEN.name
+            else -> stroke.tool
+        }
+        return keptRuns.map { run ->
+            stroke.copy(
+                id = java.util.UUID.randomUUID().toString(),
+                tool = effectiveTool,
+                points = run.map { it.toDesktop() }.toMutableList()
+            )
+        }
     }
 
     fun renderFrameToBufferedImage(project: AnimationProject, frame: AnimationFrame, outW: Int, outH: Int): BufferedImage {
@@ -156,7 +122,7 @@ object GeometryOps {
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
         g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
 
-        g.color = AwtColor.WHITE
+        g.color = AwtColor(project.paperArgb, true)
         g.fillRect(0, 0, w, h)
 
         for (k in page.panels) {
@@ -165,23 +131,76 @@ object GeometryOps {
             val rw = k.w * w
             val rh = k.h * h
             if (k.screentoneEnabled) {
-                g.color = AwtColor(30, 30, 36, 90)
+                val pat = com.kodanima.shared.manga.SharedMangaTonePattern.fromId(k.tonePattern)
                 val step = max(10f, 24f - k.screentoneDensity * 16f)
-                var yy = ry + step * 0.5f
-                while (yy < ry + rh) {
-                    var xx = rx + step * 0.5f
-                    while (xx < rx + rw) {
-                        g.fill(Ellipse2D.Float(xx - 2.2f, yy - 2.2f, 4.4f, 4.4f))
-                        xx += step
+                val oldClip = g.clip
+                g.clip(Rectangle2D.Float(rx, ry, rw, rh))
+                when (pat) {
+                    com.kodanima.shared.manga.SharedMangaTonePattern.HORIZONTAL_LINES -> {
+                        g.color = AwtColor(30, 30, 36, 95)
+                        g.stroke = BasicStroke(max(1f, w * 0.0012f))
+                        var yy = ry + step * 0.5f
+                        while (yy < ry + rh) { g.draw(Line2D.Float(rx, yy, rx + rw, yy)); yy += step * 0.7f }
                     }
-                    yy += step
+                    com.kodanima.shared.manga.SharedMangaTonePattern.DIAGONAL_LINES -> {
+                        g.color = AwtColor(30, 30, 36, 95)
+                        g.stroke = BasicStroke(max(1f, w * 0.0012f))
+                        var d = -rh
+                        while (d < rw + rh) { g.draw(Line2D.Float(rx + d, ry, rx + d - rh, ry + rh)); d += step * 0.85f }
+                    }
+                    com.kodanima.shared.manga.SharedMangaTonePattern.CROSSHATCH -> {
+                        g.color = AwtColor(30, 30, 36, 80)
+                        g.stroke = BasicStroke(max(1f, w * 0.001f))
+                        var d = -rh
+                        while (d < rw + rh) {
+                            g.draw(Line2D.Float(rx + d, ry, rx + d - rh, ry + rh))
+                            g.draw(Line2D.Float(rx + d - rh, ry, rx + d, ry + rh))
+                            d += step
+                        }
+                    }
+                    com.kodanima.shared.manga.SharedMangaTonePattern.SPEED_LINES -> {
+                        g.color = AwtColor(20, 20, 28, 175)
+                        g.stroke = BasicStroke(max(1.2f, w * 0.0018f))
+                        com.kodanima.shared.manga.SharedMangaEngine.computeSpeedLineSegments(k.x, k.y, k.w, k.h, k.screentoneDensity).forEach { seg ->
+                            g.draw(Line2D.Float(seg[0] * w, seg[1] * h, seg[2] * w, seg[3] * h))
+                        }
+                    }
+                    else -> {
+                        g.color = AwtColor(30, 30, 36, 95)
+                        var yy = ry + step * 0.5f
+                        while (yy < ry + rh) {
+                            var xx = rx + step * 0.5f
+                            while (xx < rx + rw) {
+                                g.fill(Ellipse2D.Float(xx - 2.2f, yy - 2.2f, 4.4f, 4.4f))
+                                xx += step
+                            }
+                            yy += step
+                        }
+                    }
                 }
+                g.clip = oldClip
             }
             g.color = AwtColor.BLACK
             g.stroke = BasicStroke(max(2f, w * 0.003f))
             g.draw(Rectangle2D.Float(rx, ry, rw, rh))
         }
 
+        // Optional radial focus lines (Shuchusen)
+        if (page.focusLinesEnabled) {
+            g.color = AwtColor(16, 16, 24, 155)
+            g.stroke = BasicStroke(max(1.2f, w * 0.0018f))
+            com.kodanima.shared.manga.SharedMangaExtras.computeRadialFocusLines(0.5f, 0.5f, page.focusLinesCount).forEach { seg ->
+                g.draw(Line2D.Float(seg[0] * w, seg[1] * h, seg[2] * w, seg[3] * h))
+            }
+        }
+
+        // Draw layered strokes (plus any legacy flat page.strokes)
+        for (layer in page.layers) {
+            if (!layer.visible || layer.opacity <= 0.01f) continue
+            for (ds in layer.strokes) {
+                drawStrokeAwt(g, ds, w.toFloat(), h.toFloat(), layer.opacity, normalizedCoords = true)
+            }
+        }
         for (ds in page.strokes) {
             drawStrokeAwt(g, ds, w.toFloat(), h.toFloat(), 1f, normalizedCoords = true)
         }
@@ -191,12 +210,41 @@ object GeometryOps {
             val by = b.y * h
             val bw = b.w * w
             val bh = b.h * h
-            g.color = AwtColor.WHITE
-            g.fill(Ellipse2D.Float(bx, by, bw, bh))
-            g.color = AwtColor.BLACK
-            g.stroke = BasicStroke(max(2f, w * 0.0025f))
-            g.draw(Ellipse2D.Float(bx, by, bw, bh))
-            g.font = Font("SansSerif", Font.BOLD, max(16, (w * 0.022f).toInt()))
+            val strokeW = max(2f, w * 0.0025f)
+            when (com.kodanima.shared.manga.SharedMangaBalloonStyle.fromId(b.style)) {
+                com.kodanima.shared.manga.SharedMangaBalloonStyle.RECT -> {
+                    g.color = AwtColor.WHITE; g.fill(Rectangle2D.Float(bx, by, bw, bh))
+                    g.color = AwtColor.BLACK; g.stroke = BasicStroke(strokeW); g.draw(Rectangle2D.Float(bx, by, bw, bh))
+                }
+                com.kodanima.shared.manga.SharedMangaBalloonStyle.BURST -> {
+                    val pts = com.kodanima.shared.manga.SharedMangaEngine.computeBurstBalloonPoints(bx + bw * 0.5f, by + bh * 0.5f, bw * 0.56f, bh * 0.56f)
+                    val poly = java.awt.Polygon(pts.map { it.first.toInt() }.toIntArray(), pts.map { it.second.toInt() }.toIntArray(), pts.size)
+                    g.color = AwtColor.WHITE; g.fillPolygon(poly)
+                    g.color = AwtColor.BLACK; g.stroke = BasicStroke(strokeW); g.drawPolygon(poly)
+                }
+                com.kodanima.shared.manga.SharedMangaBalloonStyle.DASHED -> {
+                    g.color = AwtColor.WHITE; g.fill(Ellipse2D.Float(bx, by, bw, bh))
+                    g.color = AwtColor.BLACK; g.stroke = BasicStroke(strokeW, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND, 10f, floatArrayOf(12f, 8f), 0f); g.draw(Ellipse2D.Float(bx, by, bw, bh))
+                }
+                com.kodanima.shared.manga.SharedMangaBalloonStyle.CLOUD -> {
+                    g.color = AwtColor.WHITE; g.fill(Ellipse2D.Float(bx, by, bw, bh))
+                    g.color = AwtColor.BLACK; g.stroke = BasicStroke(strokeW); g.draw(Ellipse2D.Float(bx, by, bw, bh))
+                    g.color = AwtColor.WHITE; g.fill(Ellipse2D.Float(bx + bw * 0.25f - 8f, by + bh + 4f, 16f, 16f))
+                    g.color = AwtColor.BLACK; g.draw(Ellipse2D.Float(bx + bw * 0.25f - 8f, by + bh + 4f, 16f, 16f))
+                }
+                else -> {
+                    g.color = AwtColor.WHITE; g.fill(Ellipse2D.Float(bx, by, bw, bh))
+                    g.color = AwtColor.BLACK; g.stroke = BasicStroke(strokeW); g.draw(Ellipse2D.Float(bx, by, bw, bh))
+                }
+            }
+            val tailPts = com.kodanima.shared.manga.SharedMangaExtras.computeBalloonTailPoints(bx, by, bw, bh, b.tailDir)
+            if (tailPts.size == 3) {
+                val tailPoly = java.awt.Polygon(tailPts.map { it.first.toInt() }.toIntArray(), tailPts.map { it.second.toInt() }.toIntArray(), 3)
+                g.color = AwtColor.WHITE; g.fillPolygon(tailPoly)
+                g.color = AwtColor.BLACK; g.stroke = BasicStroke(strokeW); g.drawPolygon(tailPoly)
+            }
+            val fontSize = max(14, (w * 0.022f * b.fontSizeScale.coerceIn(0.6f, 2f)).toInt())
+            g.font = Font(b.fontFamily.ifBlank { "SansSerif" }, Font.BOLD, fontSize)
             val fm = g.fontMetrics
             val tx = bx + (bw - fm.stringWidth(b.text)) * 0.5f
             val ty = by + (bh + fm.ascent - fm.descent) * 0.5f

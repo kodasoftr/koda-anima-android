@@ -32,13 +32,23 @@ compose.desktop {
             "-Dsun.java2d.dpiaware=true",
             "-Dskiko.vsync.enabled=true"
         )
+        buildTypes.release.proguard {
+            isEnabled.set(false)
+        }
         nativeDistributions {
-            targetFormats(
-                TargetFormat.Exe,
-                TargetFormat.Msi,
-                TargetFormat.Deb,
-                TargetFormat.AppImage
-            )
+            val installerFmt = providers.gradleProperty("desktopInstallerFormat").orNull?.lowercase()
+            when (installerFmt) {
+                "msi" -> targetFormats(TargetFormat.Msi)
+                "exe" -> targetFormats(TargetFormat.Exe)
+                "deb" -> targetFormats(TargetFormat.Deb)
+                "appimage" -> targetFormats(TargetFormat.AppImage)
+                else -> targetFormats(
+                    TargetFormat.Exe,
+                    TargetFormat.Msi,
+                    TargetFormat.Deb,
+                    TargetFormat.AppImage
+                )
+            }
             packageName = "Kodanima2D"
             packageVersion = "4.7.0"
             description = "Kodanima 2D Studio — Interface Kotlin Compose nativa para Windows e Linux"

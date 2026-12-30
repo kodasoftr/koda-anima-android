@@ -59,7 +59,7 @@ import com.example.model.RustThemeTokens
 import kotlin.math.roundToInt
 
 /**
- * Active panel drag state used by all 4 studio modes (`TonyMode`, `ClipMode`, `ClipNeo`, `FlaxNeo`)
+ * Active panel drag state used across the active studio modes (`KodanimaMod`, `ClipMode`, `ClipNeo`).
  * to render translucent magnetic `Snap Zones` previews computed in Rust.
  */
 data class ActiveDockDrag(

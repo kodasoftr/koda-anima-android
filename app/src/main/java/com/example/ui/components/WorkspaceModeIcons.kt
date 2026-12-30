@@ -33,10 +33,8 @@ import com.example.model.WorkspaceUiTheme
 /**
  * Distinct, crisp per-mode badge icons:
  * - **Kodanima Mod**: the real Koda Anima app icon (`ic_kodanima_k`).
- * - **Tony Mode**: node/cut-out studio icon (slate tile, linked peg nodes & camera frame).
  * - **Clip Mode**: illustration/cel studio icon (cool light tile, G-pen nib & ink curve).
  * - **Clip Neo**: minimalist flip-book studio icon (crimson tile, peeled frame stack & motion arc).
- * - **Flax Neo**: stage/symbol studio icon (deep burgundy/graphite tile, bold geometric "Fx" stage glyph).
  */
 @Composable
 fun WorkspaceModeIcon(
@@ -70,41 +68,6 @@ fun WorkspaceModeIcon(
                 }
             }
 
-            WorkspaceUiTheme.TONY_MODE -> {
-                // Dark blue-slate tile with stylized node rig / cut-out diamond & camera arc
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val w = this.size.width
-                    val h = this.size.height
-                    drawRect(
-                        brush = Brush.linearGradient(
-                            listOf(Color(0xFF1F2A38), Color(0xFF141B24)),
-                            start = Offset.Zero,
-                            end = Offset(w, h)
-                        )
-                    )
-                    // Outer accent frame
-                    drawRoundRect(
-                        color = Color(0xFF4FA3FF).copy(alpha = 0.75f),
-                        topLeft = Offset(w * 0.04f, h * 0.04f),
-                        size = Size(w * 0.92f, h * 0.92f),
-                        cornerRadius = CornerRadius(w * 0.22f, w * 0.22f),
-                        style = Stroke(width = w * 0.055f)
-                    )
-                    // Node connector lines (cut-out rig)
-                    val pTop = Offset(w * 0.50f, h * 0.26f)
-                    val pLeft = Offset(w * 0.28f, h * 0.66f)
-                    val pRight = Offset(w * 0.72f, h * 0.66f)
-                    drawLine(Color(0xFF63D2FF), pTop, pLeft, strokeWidth = w * 0.085f, cap = StrokeCap.Round)
-                    drawLine(Color(0xFF63D2FF), pTop, pRight, strokeWidth = w * 0.085f, cap = StrokeCap.Round)
-                    drawLine(Color(0xFF3976B8), pLeft, pRight, strokeWidth = w * 0.065f, cap = StrokeCap.Round)
-                    // Keyframe / Peg nodes
-                    drawCircle(Color(0xFFFFD166), radius = w * 0.11f, center = pTop)
-                    drawCircle(Color(0xFF4FA3FF), radius = w * 0.095f, center = pLeft)
-                    drawCircle(Color(0xFF4FA3FF), radius = w * 0.095f, center = pRight)
-                    // Inner highlight dot
-                    drawCircle(Color.White, radius = w * 0.04f, center = pTop)
-                }
-            }
 
             WorkspaceUiTheme.CLIP_MODE -> {
                 // Cool silver-white studio tile with angled G-pen nib & crisp ink stroke
@@ -212,37 +175,6 @@ fun WorkspaceModeIcon(
                 }
             }
 
-            WorkspaceUiTheme.FLAX_NEO -> {
-                // Deep crimson-espresso stage tile with bold geometric "Fx" monogram & keyframe dot
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val w = this.size.width
-                    val h = this.size.height
-                    drawRect(
-                        brush = Brush.linearGradient(
-                            listOf(Color(0xFF420D1A), Color(0xFF1F060D)),
-                            start = Offset.Zero,
-                            end = Offset(w, h)
-                        )
-                    )
-                    drawRoundRect(
-                        color = Color(0xFFFF5C8A),
-                        topLeft = Offset(w * 0.05f, h * 0.05f),
-                        size = Size(w * 0.90f, h * 0.90f),
-                        cornerRadius = CornerRadius(w * 0.22f, w * 0.22f),
-                        style = Stroke(width = w * 0.065f)
-                    )
-                    // Geometric "F"
-                    val fg = Color(0xFFFF8FAB)
-                    drawLine(fg, Offset(w * 0.27f, h * 0.28f), Offset(w * 0.27f, h * 0.72f), strokeWidth = w * 0.11f, cap = StrokeCap.Round)
-                    drawLine(fg, Offset(w * 0.27f, h * 0.28f), Offset(w * 0.51f, h * 0.28f), strokeWidth = w * 0.105f, cap = StrokeCap.Round)
-                    drawLine(fg, Offset(w * 0.27f, h * 0.49f), Offset(w * 0.46f, h * 0.49f), strokeWidth = w * 0.095f, cap = StrokeCap.Round)
-                    // Geometric "x"
-                    drawLine(Color(0xFF4FA3FF), Offset(w * 0.57f, h * 0.43f), Offset(w * 0.77f, h * 0.72f), strokeWidth = w * 0.095f, cap = StrokeCap.Round)
-                    drawLine(Color(0xFF4FA3FF), Offset(w * 0.77f, h * 0.43f), Offset(w * 0.57f, h * 0.72f), strokeWidth = w * 0.095f, cap = StrokeCap.Round)
-                    // Stage keyframe dot
-                    drawCircle(Color(0xFFFFD166), radius = w * 0.062f, center = Offset(w * 0.74f, h * 0.26f))
-                }
-            }
         }
     }
 }

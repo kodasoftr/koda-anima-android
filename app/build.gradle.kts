@@ -89,6 +89,16 @@ android {
     includeInApk = false
     includeInBundle = true
   }
+  sourceSets {
+    getByName("main") {
+      kotlin.srcDirs(
+        "../shared-kmp/src/commonMain/kotlin/com/kodanima/shared/canvas",
+        "../shared-kmp/src/commonMain/kotlin/com/kodanima/shared/studio3d",
+        "../shared-kmp/src/commonMain/kotlin/com/kodanima/shared/manga",
+        "../shared-kmp/src/commonMain/kotlin/com/kodanima/shared/animation"
+      )
+    }
+  }
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files

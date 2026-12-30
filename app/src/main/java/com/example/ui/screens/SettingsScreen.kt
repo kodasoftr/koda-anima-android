@@ -398,7 +398,7 @@ fun SettingsScreen(
                     }
                 }
 
-                // Graphic Interface Workspace Theme (Kodanima Mod / Tony Mode / Clip Mode / Clip Nex / Flax Neo)
+                // Graphic Interface Workspace Theme (Kodanima Mod / Clip Mode / Clip Neo)
                 SectionHeader(
                     title = "Tema de Interface Gráfica",
                     subtitle = "Redistribui todo o editor para o estilo do seu programa favorito (PC e Mobile)."

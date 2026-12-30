@@ -44,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -61,6 +62,12 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.kodanima.shared.animation.SharedBone2D
+import com.kodanima.shared.animation.SharedColorFilterParams
+import com.kodanima.shared.animation.SharedRigAndFilterEngine
+import com.kodanima.shared.canvas.SharedCanvasGeometry
+import com.kodanima.shared.canvas.SharedLayerBlendMode
+import java.util.UUID
 import kotlin.math.roundToInt
 
 private val QUICK_SWATCHES: List<Int> = listOf(
@@ -249,16 +256,13 @@ fun FloatingColorPickerModal(
     onColorChange: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val awt = java.awt.Color(currentColorArgb, true)
-    val initHsv = FloatArray(3)
-    java.awt.Color.RGBtoHSB(awt.red, awt.green, awt.blue, initHsv)
-    var hue by remember(currentColorArgb) { mutableFloatStateOf(initHsv[0] * 360f) }
+    val initHsv = remember(currentColorArgb) { SharedCanvasGeometry.argbToHsv(currentColorArgb) }
+    var hue by remember(currentColorArgb) { mutableFloatStateOf(initHsv[0]) }
     var sat by remember(currentColorArgb) { mutableFloatStateOf(initHsv[1]) }
     var valC by remember(currentColorArgb) { mutableFloatStateOf(initHsv[2]) }
 
     fun emit() {
-        val rgb = java.awt.Color.HSBtoRGB(hue / 360f, sat.coerceIn(0f, 1f), valC.coerceIn(0f, 1f))
-        onColorChange(rgb or 0xFF000000.toInt())
+        onColorChange(SharedCanvasGeometry.hsvToArgb(hue, sat, valC, 1f))
     }
 
     Dialog(onDismissRequest = onDismiss) {
@@ -369,6 +373,7 @@ fun FloatingLayersPanel(
     onToggleVis: (Int) -> Unit,
     onToggleLock: (Int) -> Unit,
     onOpacityChange: (Int, Float) -> Unit,
+    onBlendModeChange: (Int, String) -> Unit = { _, _ -> },
     onClose: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -390,6 +395,23 @@ fun FloatingLayersPanel(
             frame.layers.getOrNull(activeLayerIndex)?.let { active ->
                 Text("Opacidade: ${(active.opacity * 100).roundToInt()}%", fontSize = 10.sp, color = palette.textDim)
                 Slider(value = active.opacity, onValueChange = { onOpacityChange(activeLayerIndex, it) }, valueRange = 0f..1f)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    SharedLayerBlendMode.entries.forEach { bm ->
+                        val sel = active.blendMode.equals(bm.id, ignoreCase = true)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (sel) palette.accent else palette.panelAlt)
+                                .clickable { onBlendModeChange(activeLayerIndex, bm.id) }
+                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                        ) {
+                            Text(bm.labelPt, fontSize = 9.sp, color = if (sel) palette.accentFg else palette.text)
+                        }
+                    }
+                }
             }
             HorizontalDivider(color = palette.border)
             Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -439,6 +461,325 @@ fun TextInputOverlayDialog(
                         onClick = { if (text.isNotBlank()) onConfirm(text.trim()) else onDismiss() },
                         colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentFg)
                     ) { Text("Inserir") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ColorFilterModal(
+    expressionMode: Int,
+    palette: ResolvedPalette,
+    onExpressionModeChange: (Int) -> Unit,
+    onApplyToActiveLayer: (SharedColorFilterParams) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var localExpr by remember { mutableIntStateOf(expressionMode) }
+    var brightness by remember { mutableFloatStateOf(0f) }
+    var contrast by remember { mutableFloatStateOf(1f) }
+    var saturation by remember { mutableFloatStateOf(1f) }
+    var sepia by remember { mutableStateOf(false) }
+    var invert by remember { mutableStateOf(false) }
+    var posterizeLevels by remember { mutableIntStateOf(0) }
+
+    val params = SharedColorFilterParams(
+        expressionMode = localExpr,
+        brightness = brightness,
+        contrast = contrast,
+        saturation = saturation,
+        invert = invert,
+        sepia = sepia,
+        posterizeLevels = posterizeLevels
+    )
+    val previewSwatches = remember {
+        listOf(0xFFE53935.toInt(), 0xFF2979FF.toInt(), 0xFF00E676.toInt(), 0xFFFFB74D.toInt(), 0xFF987EDC.toInt(), 0xFF202028.toInt())
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            color = palette.panel,
+            shape = RoundedCornerShape(16.dp),
+            border = androidx.compose.foundation.BorderStroke(1.2.dp, palette.accent.copy(alpha = 0.7f)),
+            modifier = Modifier.width(400.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Filtros de Cor & Expressão", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = palette.text, modifier = Modifier.weight(1f))
+                    Icon(Icons.Default.Close, "Fechar", tint = palette.textDim, modifier = Modifier.size(18.dp).clickable(onClick = onDismiss))
+                }
+                Text("Modo de Expressão (Clip Mode — Preview em Tempo Real)", fontSize = 11.sp, color = palette.textDim)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(0 to "Colorido", 1 to "Cinza Rec.709", 2 to "Mono 1-bit").forEach { (id, lbl) ->
+                        val sel = localExpr == id
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (sel) palette.accent else palette.panelAlt)
+                                .border(1.dp, if (sel) palette.accent else palette.border, RoundedCornerShape(8.dp))
+                                .clickable {
+                                    localExpr = id
+                                    onExpressionModeChange(id)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(lbl, fontSize = 10.5.sp, color = if (sel) palette.accentFg else palette.text)
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Prévia:", fontSize = 10.5.sp, color = palette.textDim)
+                    previewSwatches.forEach { sw ->
+                        val filtered = SharedRigAndFilterEngine.applyColorFilter(sw, params)
+                        Box(
+                            Modifier
+                                .size(24.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(filtered))
+                                .border(1.dp, palette.border, RoundedCornerShape(6.dp))
+                        )
+                    }
+                }
+                HorizontalDivider(color = palette.border)
+                Text("Brilho: ${(brightness * 100).roundToInt()}%", fontSize = 11.sp, color = palette.text)
+                Slider(value = brightness, onValueChange = { brightness = it }, valueRange = -0.8f..0.8f)
+                Text("Contraste: ${(contrast * 100).roundToInt()}%", fontSize = 11.sp, color = palette.text)
+                Slider(value = contrast, onValueChange = { contrast = it }, valueRange = 0.25f..2.2f)
+                Text("Saturação: ${(saturation * 100).roundToInt()}%", fontSize = 11.sp, color = palette.text)
+                Slider(value = saturation, onValueChange = { saturation = it }, valueRange = 0f..2f)
+                Text("Posterize: ${if (posterizeLevels == 0) "Desligado" else "$posterizeLevels níveis"}", fontSize = 11.sp, color = palette.text)
+                Slider(value = posterizeLevels.toFloat(), onValueChange = { v ->
+                    val r = v.roundToInt()
+                    posterizeLevels = if (r <= 1) 0 else r.coerceIn(2, 8)
+                }, valueRange = 0f..8f)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = sepia, onCheckedChange = { sepia = it })
+                        Text("Sépia", fontSize = 11.sp, color = palette.text)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = invert, onCheckedChange = { invert = it })
+                        Text("Inverter", fontSize = 11.sp, color = palette.text)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = {
+                        brightness = 0f; contrast = 1f; saturation = 1f; sepia = false; invert = false; posterizeLevels = 0
+                    }) { Text("Resetar", fontSize = 11.sp) }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(onClick = onDismiss) { Text("Fechar", fontSize = 11.sp) }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = { onApplyToActiveLayer(params) },
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentFg)
+                    ) { Text("Aplicar na Camada", fontSize = 11.sp) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun RigBonesDialog(
+    project: AnimationProject,
+    showBones: Boolean,
+    palette: ResolvedPalette,
+    onToggleShowBones: (Boolean) -> Unit,
+    onBonesChanged: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var tick by remember { mutableIntStateOf(0) }
+    var selectedId by remember { mutableStateOf(project.bones.firstOrNull()?.id) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            color = palette.panel,
+            shape = RoundedCornerShape(16.dp),
+            border = androidx.compose.foundation.BorderStroke(1.2.dp, palette.accent.copy(alpha = 0.7f)),
+            modifier = Modifier.width(420.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Rig 2D — Esqueleto FK", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = palette.text, modifier = Modifier.weight(1f))
+                    Icon(Icons.Default.Close, "Fechar", tint = palette.textDim, modifier = Modifier.size(18.dp).clickable(onClick = onDismiss))
+                }
+                val _t = tick
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = showBones, onCheckedChange = { onToggleShowBones(it); onBonesChanged() })
+                    Text("Mostrar overlay dos bones no canvas", fontSize = 11.5.sp, color = palette.text)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = {
+                        val b = SharedBone2D(
+                            id = UUID.randomUUID().toString(),
+                            name = "Bone Raiz ${project.bones.size + 1}",
+                            parentId = null,
+                            localX = project.width * 0.5f,
+                            localY = project.height * 0.45f,
+                            length = 95f,
+                            localAngleDeg = -90f
+                        )
+                        project.bones.add(b)
+                        selectedId = b.id
+                        tick++; onBonesChanged()
+                    }) {
+                        Icon(Icons.Default.Add, null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Raiz", fontSize = 11.sp)
+                    }
+                    OutlinedButton(
+                        enabled = project.bones.isNotEmpty(),
+                        onClick = {
+                            val parent = project.bones.firstOrNull { it.id == selectedId } ?: project.bones.lastOrNull() ?: return@OutlinedButton
+                            val b = SharedBone2D(
+                                id = UUID.randomUUID().toString(),
+                                name = "Osso Filho ${project.bones.size + 1}",
+                                parentId = parent.id,
+                                localX = 0f,
+                                localY = 0f,
+                                length = 75f,
+                                localAngleDeg = 25f
+                            )
+                            project.bones.add(b)
+                            selectedId = b.id
+                            tick++; onBonesChanged()
+                        }
+                    ) {
+                        Icon(Icons.Default.Add, null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Filho FK", fontSize = 11.sp)
+                    }
+                }
+                HorizontalDivider(color = palette.border)
+                if (project.bones.isEmpty()) {
+                    Text("Nenhum osso criado. Adicione um Bone Raiz para iniciar o esqueleto FK.", fontSize = 11.sp, color = palette.textDim)
+                } else {
+                    project.bones.forEachIndexed { idx, bone ->
+                        val sel = bone.id == selectedId
+                        Surface(
+                            color = if (sel) palette.accent.copy(alpha = 0.22f) else palette.panelAlt,
+                            shape = RoundedCornerShape(8.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, if (sel) palette.accent else palette.border),
+                            modifier = Modifier.fillMaxWidth().clickable { selectedId = bone.id }
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        "${bone.name}${if (bone.parentId != null) " (filho)" else " (raiz)"} • ${bone.localAngleDeg.roundToInt()}°",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.text,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Icon(Icons.Default.Delete, "Excluir", tint = palette.danger, modifier = Modifier.size(16.dp).clickable {
+                                        val removedId = bone.id
+                                        project.bones.removeAll { it.id == removedId || it.parentId == removedId }
+                                        if (selectedId == removedId) selectedId = project.bones.firstOrNull()?.id
+                                        tick++; onBonesChanged()
+                                    })
+                                }
+                                if (sel) {
+                                    Text("Ângulo local: ${bone.localAngleDeg.roundToInt()}°", fontSize = 10.sp, color = palette.textDim)
+                                    Slider(
+                                        value = bone.localAngleDeg,
+                                        onValueChange = { ang ->
+                                            project.bones[idx] = bone.copy(localAngleDeg = ang)
+                                            tick++; onBonesChanged()
+                                        },
+                                        valueRange = -180f..180f
+                                    )
+                                    Text("Comprimento: ${bone.length.roundToInt()} px", fontSize = 10.sp, color = palette.textDim)
+                                    Slider(
+                                        value = bone.length,
+                                        onValueChange = { len ->
+                                            project.bones[idx] = bone.copy(length = len)
+                                            tick++; onBonesChanged()
+                                        },
+                                        valueRange = 20f..260f
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = onDismiss,
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentFg)
+                    ) { Text("Concluir", fontSize = 11.sp) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ProjectPropertiesDialog(
+    project: AnimationProject,
+    palette: ResolvedPalette,
+    onApply: (name: String, width: Int, height: Int, fps: Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var name by remember { mutableStateOf(project.name) }
+    var width by remember { mutableIntStateOf(project.width) }
+    var height by remember { mutableIntStateOf(project.height) }
+    var fpsText by remember { mutableStateOf(project.fps.toString()) }
+    val presets = listOf(
+        Triple("HD 1280×720", 1280, 720),
+        Triple("FHD 1920×1080", 1920, 1080),
+        Triple("Vertical 1080×1920", 1080, 1920),
+        Triple("Quadrado 1080×1080", 1080, 1080),
+        Triple("4K 3840×2160", 3840, 2160)
+    )
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            color = palette.panel,
+            shape = RoundedCornerShape(16.dp),
+            border = androidx.compose.foundation.BorderStroke(1.2.dp, palette.accent.copy(alpha = 0.7f)),
+            modifier = Modifier.width(380.dp)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Propriedades do Projeto", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = palette.text, modifier = Modifier.weight(1f))
+                    Icon(Icons.Default.Close, "Fechar", tint = palette.textDim, modifier = Modifier.size(18.dp).clickable(onClick = onDismiss))
+                }
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nome") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Text("Resolução do Canvas", fontSize = 11.sp, color = palette.textDim)
+                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    presets.forEach { (lbl, w, h) ->
+                        val sel = width == w && height == h
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (sel) palette.accent else palette.panelAlt)
+                                .border(1.dp, if (sel) palette.accent else palette.border, RoundedCornerShape(8.dp))
+                                .clickable { width = w; height = h }
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                        ) {
+                            Text(lbl, fontSize = 10.sp, color = if (sel) palette.accentFg else palette.text)
+                        }
+                    }
+                }
+                Text("Atual: ${width}×${height}", fontSize = 11.sp, color = palette.textDim)
+                OutlinedTextField(value = fpsText, onValueChange = { fpsText = it }, label = { Text("FPS (1 a 120)") }, singleLine = true, modifier = Modifier.width(130.dp))
+                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = onDismiss) { Text("Cancelar") }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            val clean = name.trim().ifEmpty { project.name }
+                            val fps = fpsText.trim().toIntOrNull()?.coerceIn(1, 120) ?: project.fps
+                            onApply(clean, width, height, fps)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentFg)
+                    ) { Text("Salvar") }
                 }
             }
         }

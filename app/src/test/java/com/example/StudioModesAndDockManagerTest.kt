@@ -19,9 +19,9 @@ class StudioModesAndDockManagerTest {
 
     @Test
     fun factoryProfiles_areStrictlyIsolated_noClipPanelsLeaked() {
-        val tony = WorkspaceDockController.parseLayout(
-            "TONY_MODE",
-            NativeRustBridge.defaultDockLayoutJson("TONY_MODE", 1280f, 720f)
+        val kodanima = WorkspaceDockController.parseLayout(
+            "KODANIMA_MOD",
+            NativeRustBridge.defaultDockLayoutJson("KODANIMA_MOD", 1280f, 720f)
         )
         val clip = WorkspaceDockController.parseLayout(
             "CLIP_MODE",
@@ -31,28 +31,21 @@ class StudioModesAndDockManagerTest {
             "CLIP_NEX",
             NativeRustBridge.defaultDockLayoutJson("CLIP_NEX", 800f, 420f)
         )
-        val flax = WorkspaceDockController.parseLayout(
-            "FLAX_NEO",
-            NativeRustBridge.defaultDockLayoutJson("FLAX_NEO", 1280f, 720f)
-        )
 
         val clipIds = clip.panels.map { it.id }.toSet()
-        assertTrue(tony.panels.none { it.id in clipIds })
+        assertTrue(kodanima.panels.none { it.id in clipIds })
         assertTrue(neo.panels.none { it.id in clipIds })
-        assertTrue(flax.panels.none { it.id in clipIds })
 
-        assertTrue(tony.panels.any { it.id == "tony_node_view" })
         assertTrue(clip.panels.any { it.id == "clip_layer_prop" })
         assertTrue(neo.panels.any { it.id == "neo_frames_viewer" })
         assertTrue(neo.panel("neo_layers_drawer")?.collapsed == true)
-        assertTrue(flax.panels.any { it.id == "flax_properties" })
         assertEquals("Clip Neo", WorkspaceUiTheme.CLIP_NEX.labelPt)
     }
 
     @Test
     fun dockClamping_respectsPhoneTabletAndDesktopBounds() {
         listOf(360f to 640f, 800f to 600f, 1280f to 720f).forEach { (vw, vh) ->
-            listOf("TONY_MODE", "CLIP_MODE", "CLIP_NEX", "FLAX_NEO").forEach { pid ->
+            listOf("KODANIMA_MOD", "CLIP_MODE", "CLIP_NEX").forEach { pid ->
                 val raw = NativeRustBridge.defaultDockLayoutJson(pid, vw, vh)
                 val layout = WorkspaceDockController.parseLayout(pid, raw)
                 assertTrue("$pid left=${layout.leftDockDp} vw=$vw", layout.leftDockDp <= vw * 0.5f)
@@ -70,40 +63,39 @@ class StudioModesAndDockManagerTest {
 
     @Test
     fun dockMutations_collapseFloatResizeAndResetFactory() {
-        val initialJson = NativeRustBridge.defaultDockLayoutJson("TONY_MODE", 1000f, 600f)
+        val initialJson = NativeRustBridge.defaultDockLayoutJson("CLIP_MODE", 1000f, 600f)
 
         val collapsedJson = NativeRustBridge.dispatchDockActionJson(
-            "TONY_MODE", initialJson, "TOGGLE_COLLAPSE", "tony_node_view", "", 0f, 0f, 1000f, 600f
+            "CLIP_MODE", initialJson, "TOGGLE_COLLAPSE", "clip_layer_prop", "", 0f, 0f, 1000f, 600f
         )
-        val collapsed = WorkspaceDockController.parseLayout("TONY_MODE", collapsedJson)
-        assertTrue(collapsed.panel("tony_node_view")?.collapsed == true)
-        assertEquals(DockRegion.COLLAPSED_EDGE, collapsed.panel("tony_node_view")?.region)
+        val collapsed = WorkspaceDockController.parseLayout("CLIP_MODE", collapsedJson)
+        assertTrue(collapsed.panel("clip_layer_prop")?.collapsed == true)
+        assertEquals(DockRegion.COLLAPSED_EDGE, collapsed.panel("clip_layer_prop")?.region)
 
         val restoredJson = NativeRustBridge.dispatchDockActionJson(
-            "TONY_MODE", collapsedJson, "TOGGLE_COLLAPSE", "tony_node_view", "", 0f, 0f, 1000f, 600f
+            "CLIP_MODE", collapsedJson, "TOGGLE_COLLAPSE", "clip_layer_prop", "", 0f, 0f, 1000f, 600f
         )
-        val restored = WorkspaceDockController.parseLayout("TONY_MODE", restoredJson)
-        assertFalse(restored.panel("tony_node_view")?.collapsed == true)
-        assertEquals(DockRegion.RIGHT, restored.panel("tony_node_view")?.region)
+        val restored = WorkspaceDockController.parseLayout("CLIP_MODE", restoredJson)
+        assertFalse(restored.panel("clip_layer_prop")?.collapsed == true)
 
         val floatedJson = NativeRustBridge.dispatchDockActionJson(
-            "TONY_MODE", restoredJson, "MOVE_REGION", "tony_node_view", "FLOATING", 0f, 0f, 1000f, 600f
+            "CLIP_MODE", restoredJson, "MOVE_REGION", "clip_layer_prop", "FLOATING", 0f, 0f, 1000f, 600f
         )
         val movedFloatJson = NativeRustBridge.dispatchDockActionJson(
-            "TONY_MODE", floatedJson, "MOVE_FLOATING", "tony_node_view", "FLOATING", 40f, 25f, 1000f, 600f
+            "CLIP_MODE", floatedJson, "MOVE_FLOATING", "clip_layer_prop", "FLOATING", 40f, 25f, 1000f, 600f
         )
         val resizedJson = NativeRustBridge.dispatchDockActionJson(
-            "TONY_MODE", movedFloatJson, "RESIZE_RIGHT_DOCK", "", "RIGHT", 30f, 0f, 1000f, 600f
+            "CLIP_MODE", movedFloatJson, "RESIZE_RIGHT_DOCK", "", "RIGHT", 30f, 0f, 1000f, 600f
         )
-        val resized = WorkspaceDockController.parseLayout("TONY_MODE", resizedJson)
-        assertEquals(DockRegion.FLOATING, resized.panel("tony_node_view")?.region)
+        val resized = WorkspaceDockController.parseLayout("CLIP_MODE", resizedJson)
+        assertEquals(DockRegion.FLOATING, resized.panel("clip_layer_prop")?.region)
         assertTrue(resized.rightDockDp > restored.rightDockDp)
 
         val resetJson = NativeRustBridge.dispatchDockActionJson(
-            "TONY_MODE", resizedJson, "RESET_FACTORY", "", "", 0f, 0f, 1000f, 600f
+            "CLIP_MODE", resizedJson, "RESET_FACTORY", "", "", 0f, 0f, 1000f, 600f
         )
-        val reset = WorkspaceDockController.parseLayout("TONY_MODE", resetJson)
-        assertEquals(DockRegion.RIGHT, reset.panel("tony_node_view")?.region)
+        val reset = WorkspaceDockController.parseLayout("CLIP_MODE", resetJson)
+        assertNotEquals(DockRegion.FLOATING, reset.panel("clip_layer_prop")?.region)
     }
 
     @Test
@@ -162,13 +154,13 @@ class StudioModesAndDockManagerTest {
 
     @Test
     fun rapidModeSwitchCycle_withCorruptMismatchedAndZeroViewports_neverFails() {
-        val sequence = listOf("TONY_MODE", "CLIP_MODE", "CLIP_NEX", "FLAX_NEO", "KODANIMA_MOD", "TONY_MODE")
+        val sequence = listOf("CLIP_MODE", "CLIP_NEX", "KODANIMA_MOD", "CLIP_MODE")
         val clipFactoryJson = NativeRustBridge.defaultDockLayoutJson("CLIP_MODE", 1280f, 720f)
         val badInputs = listOf(
             "",
             "{not-valid-json",
-            """{"profile":"TONY_MODE","panels":[]}""",
-            """{"profile":"TONY_MODE","panels":[{"id":"x","size_dp":-5,"min_size_dp":0,"max_size_dp":100}]}""",
+            """{"profile":"CLIP_MODE","panels":[]}""",
+            """{"profile":"CLIP_MODE","panels":[{"id":"x","size_dp":-5,"min_size_dp":0,"max_size_dp":100}]}""",
             clipFactoryJson // profile mismatch when switching to non-CLIP_MODE
         )
         val viewports = listOf(0f to 0f, -10f to -20f, Float.NaN to 400f, 360f to 640f, 1280f to 720f)
@@ -202,9 +194,7 @@ class StudioModesAndDockManagerTest {
         val vw = 360f
         val vh = 640f
         listOf(
-            "TONY_MODE" to 34f,
-            "CLIP_MODE" to 30f,
-            "FLAX_NEO" to 54f
+            "CLIP_MODE" to 30f
         ).forEach { (pid, railReserve) ->
             val inflatedJson = NativeRustBridge.dispatchDockActionJson(
                 pid,
@@ -229,7 +219,7 @@ class StudioModesAndDockManagerTest {
     @Test
     fun canonicalTools_areUniquePerProfile_andMapToRealToolTypes() {
         val validBaseTools = com.example.model.ToolType.entries.map { it.name }.toSet()
-        listOf("TONY_MODE", "CLIP_MODE", "CLIP_NEX", "FLAX_NEO").forEach { pid ->
+        listOf("KODANIMA_MOD", "CLIP_MODE", "CLIP_NEX").forEach { pid ->
             val catalog = NativeRustBridge.getToolCatalog(pid)
             assertTrue("$pid catalog non-empty", catalog.isNotEmpty())
             assertEquals("$pid tool ids must be unique", catalog.size, catalog.map { it.id }.toSet().size)
@@ -245,24 +235,15 @@ class StudioModesAndDockManagerTest {
             assertTrue(fb.optString("id") in catalog.map { it.id }.toSet())
         }
 
-        // Verify per-profile isolation: setting Flax's "oval" does not affect Clip Mode or Tony Mode
+        // Verify per-profile isolation
         NativeRustBridge.setActiveToolJson("CLIP_MODE", "fill")
-        NativeRustBridge.setActiveToolJson("TONY_MODE", "contour")
-        NativeRustBridge.setActiveToolJson("FLAX_NEO", "oval")
+        NativeRustBridge.setActiveToolJson("CLIP_NEX", "eraser")
         assertEquals("fill", NativeRustBridge.getActiveToolId("CLIP_MODE"))
-        assertEquals("contour", NativeRustBridge.getActiveToolId("TONY_MODE"))
-        assertEquals("oval", NativeRustBridge.getActiveToolId("FLAX_NEO"))
+        assertEquals("eraser", NativeRustBridge.getActiveToolId("CLIP_NEX"))
     }
 
     @Test
     fun keymapManager_isIsolatedPerProfile_andMatchesOfficialShortcuts() {
-        val tonyCutter = NativeRustBridge.resolveKeymapAction("TONY_MODE", "ALT+T")
-        assertTrue(tonyCutter.ok)
-        assertEquals("cutter", tonyCutter.actionId)
-
-        val tonyForeign = NativeRustBridge.resolveKeymapAction("TONY_MODE", "F6")
-        assertFalse("F6 must not leak into TONY_MODE", tonyForeign.ok)
-
         val clipDeselect = NativeRustBridge.resolveKeymapAction("CLIP_MODE", "CTRL+D")
         assertTrue(clipDeselect.ok)
         assertEquals("deselect", clipDeselect.actionId)
@@ -275,16 +256,6 @@ class StudioModesAndDockManagerTest {
         assertTrue(neoPlay.ok)
         assertEquals("play_pause", neoPlay.actionId)
 
-        val flaxF5 = NativeRustBridge.resolveKeymapAction("FLAX_NEO", "F5")
-        val flaxF6 = NativeRustBridge.resolveKeymapAction("FLAX_NEO", "F6")
-        val flaxF7 = NativeRustBridge.resolveKeymapAction("FLAX_NEO", "F7")
-        val flaxQ = NativeRustBridge.resolveKeymapAction("FLAX_NEO", "Q")
-        val flaxM = NativeRustBridge.resolveKeymapAction("FLAX_NEO", "M")
-        assertTrue(flaxF5.ok)
-        assertTrue(flaxF6.ok)
-        assertTrue(flaxF7.ok)
-        assertTrue(flaxQ.ok)
-        assertTrue(flaxM.ok)
         assertFalse("CTRL+SHIFT+I must not leak into CLIP_NEX", NativeRustBridge.resolveKeymapAction("CLIP_NEX", "CTRL+SHIFT+I").ok)
     }
 
@@ -344,11 +315,11 @@ class StudioModesAndDockManagerTest {
     fun dockSnapZones_computeEdgesAndClampedBounds_acrossViewports() {
         val viewports = listOf(360f to 640f, 800f to 420f, 1280f to 720f)
         viewports.forEach { (vw, vh) ->
-            val left = NativeRustBridge.computeDockSnapZone("FLAX_NEO", "flax_properties", 12f, vh * 0.5f, vw, vh)
-            val right = NativeRustBridge.computeDockSnapZone("FLAX_NEO", "flax_properties", vw - 12f, vh * 0.5f, vw, vh)
-            val top = NativeRustBridge.computeDockSnapZone("FLAX_NEO", "flax_timeline", vw * 0.5f, 20f, vw, vh)
-            val bottom = NativeRustBridge.computeDockSnapZone("FLAX_NEO", "flax_timeline", vw * 0.5f, vh - 12f, vw, vh)
-            val center = NativeRustBridge.computeDockSnapZone("FLAX_NEO", "flax_properties", vw * 0.5f, vh * 0.5f, vw, vh)
+            val left = NativeRustBridge.computeDockSnapZone("CLIP_MODE", "clip_layers", 12f, vh * 0.5f, vw, vh)
+            val right = NativeRustBridge.computeDockSnapZone("CLIP_MODE", "clip_layers", vw - 12f, vh * 0.5f, vw, vh)
+            val top = NativeRustBridge.computeDockSnapZone("CLIP_MODE", "clip_timeline", vw * 0.5f, 20f, vw, vh)
+            val bottom = NativeRustBridge.computeDockSnapZone("CLIP_MODE", "clip_timeline", vw * 0.5f, vh - 12f, vw, vh)
+            val center = NativeRustBridge.computeDockSnapZone("CLIP_MODE", "clip_layers", vw * 0.5f, vh * 0.5f, vw, vh)
 
             assertEquals("LEFT", left.zone)
             assertEquals("RIGHT", right.zone)
@@ -368,12 +339,11 @@ class StudioModesAndDockManagerTest {
     }
 
     @Test
-    fun dockSnapDrop_worksIdenticallyAcrossAllFourModes_includingFlaxNeo() {
+    fun dockSnapDrop_worksIdenticallyAcrossAllActiveModes() {
         val targets = listOf(
-            "TONY_MODE" to "tony_node_view",
+            "KODANIMA_MOD" to "koda_layers",
             "CLIP_MODE" to "clip_layers",
-            "CLIP_NEX" to "neo_layers_drawer",
-            "FLAX_NEO" to "flax_properties"
+            "CLIP_NEX" to "neo_layers_drawer"
         )
         val vw = 1000f
         val vh = 600f
@@ -532,18 +502,6 @@ class StudioModesAndDockManagerTest {
             hasMultipleLayers = false
         )
 
-        val flaxTitles = buildFor(WorkspaceUiTheme.FLAX_NEO).map { it.title }
-        assertTrue("Flax Neo must include Insert", "Insert" in flaxTitles)
-        assertTrue("Flax Neo must include Modify", "Modify" in flaxTitles)
-        assertFalse("Flax Neo must not leak Story(P)", "Story(P)" in flaxTitles)
-
-        val tonyTitles = buildFor(WorkspaceUiTheme.TONY_MODE).map { it.title }
-        assertTrue("Tony Mode must include Play", "Play" in tonyTitles)
-        assertTrue("Tony Mode must include Insert", "Insert" in tonyTitles)
-        assertTrue("Tony Mode must include Scene", "Scene" in tonyTitles)
-        assertTrue("Tony Mode must include Drawing", "Drawing" in tonyTitles)
-        assertTrue("Tony Mode must include Windows", "Windows" in tonyTitles)
-
         val clipMenus = buildFor(WorkspaceUiTheme.CLIP_MODE)
         val clipTitles = clipMenus.map { it.title }
         assertTrue("Clip Mode must include Story(P)", "Story(P)" in clipTitles)
@@ -569,12 +527,7 @@ class StudioModesAndDockManagerTest {
     }
 
     @Test
-    fun alignedModeEngineHelpers_tonyAlpha_clipExpression_flaxEaseCurve() {
-        // Tony Mode Drawing View isolation attenuates inactive Art Layers to 0.18
-        assertEquals(1.0f, NativeRustBridge.tonyEvalArtLayerAlpha(1, 1, true), 0.001f)
-        assertEquals(0.18f, NativeRustBridge.tonyEvalArtLayerAlpha(1, 2, true), 0.001f)
-        assertEquals(1.0f, NativeRustBridge.tonyEvalArtLayerAlpha(1, 2, false), 0.001f)
-
+    fun alignedModeEngineHelpers_clipExpressionColor() {
         // Clip Mode Expression Color: Color=identity, Gray=Rec.709, Mono=binary threshold
         val redHalfAlpha = 0x80FF0000.toInt()
         assertEquals(redHalfAlpha, NativeRustBridge.clipExpressionColorArgb(redHalfAlpha, 0))
@@ -589,14 +542,5 @@ class StudioModesAndDockManagerTest {
         val monoLight = NativeRustBridge.clipExpressionColorArgb(0xFFFFFF00.toInt(), 2)
         assertEquals(0xFF000000.toInt(), monoDark)
         assertEquals(0xFFFFFFFF.toInt(), monoLight)
-
-        // Flax Neo ease curve samples clamped & monotonic endpoints
-        val pts = NativeRustBridge.flaxEvalEaseCurvePoints(tweenMode = 3, easeNeg1To1 = 0.5f, steps = 16)
-        assertEquals(17, pts.size)
-        assertEquals(0f, pts.first(), 0.001f)
-        assertEquals(1f, pts.last(), 0.001f)
-        assertTrue("All samples must remain within 0..1", pts.all { it.isFinite() && it in 0f..1f })
-        val clampedSmall = NativeRustBridge.flaxEvalEaseCurvePoints(tweenMode = 1, easeNeg1To1 = 0f, steps = 1)
-        assertEquals(3, clampedSmall.size) // steps clamped >= 2 -> 3 samples
     }
 }

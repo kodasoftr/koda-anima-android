@@ -32,18 +32,6 @@ enum class WorkspaceUiTheme(
         textArgb = 0xFFF2F0FA,
         borderArgb = 0xFF332E4A
     ),
-    TONY_MODE(
-        id = "TONY_MODE",
-        labelPt = "Tony Mode",
-        referencePt = "Estúdio Cut-Out & Nós",
-        descriptionPt = "Estúdio cut-out profissional: Node View, Xsheet, Pegs/Deformers, Substituições e Master Controller.",
-        bgArgb = 0xFF2B2B2B,
-        panelArgb = 0xFF383838,
-        panelAltArgb = 0xFF444444,
-        accentArgb = 0xFF4FA3FF,
-        textArgb = 0xFFEAEAEA,
-        borderArgb = 0xFF565656
-    ),
     CLIP_MODE(
         id = "CLIP_MODE",
         labelPt = "Clip Mode",
@@ -67,18 +55,6 @@ enum class WorkspaceUiTheme(
         accentArgb = 0xFFFF3B5C,
         textArgb = 0xFFF5F6FA,
         borderArgb = 0xFF3D4049
-    ),
-    FLAX_NEO(
-        id = "FLAX_NEO",
-        labelPt = "Flax Neo",
-        referencePt = "Estúdio de Símbolos & Quadros",
-        descriptionPt = "Palco centralizado, linha do tempo F5/F6/F7 com interpolação e painel Properties/Library/Swatches.",
-        bgArgb = 0xFF1E1E1E,
-        panelArgb = 0xFF2A2A2A,
-        panelAltArgb = 0xFF353535,
-        accentArgb = 0xFF1473E6,
-        textArgb = 0xFFECECEC,
-        borderArgb = 0xFF484848
     );
 
     companion object {

@@ -4,6 +4,8 @@ import com.example.model.DrawingStroke
 import com.example.model.SelectionRegion
 import com.example.model.StrokePoint
 import com.example.model.ToolType
+import com.kodanima.shared.canvas.SharedCanvasGeometry
+import com.kodanima.shared.canvas.SharedPoint2D
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.cos
@@ -25,59 +27,17 @@ data class SelectionSplitResult(
  */
 object SelectionGeometryHelper {
 
-    fun isPointInPolygon(x: Float, y: Float, poly: List<StrokePoint>): Boolean {
-        if (poly.size < 3) return false
-        var inside = false
-        var j = poly.size - 1
-        for (i in poly.indices) {
-            val pi = poly[i]
-            val pj = poly[j]
-            if ((pi.y > y) != (pj.y > y)) {
-                val denom = (pj.y - pi.y)
-                val xCross = (pj.x - pi.x) * (y - pi.y) / (if (abs(denom) < 1e-5f) 1e-5f else denom) + pi.x
-                if (x < xCross) {
-                    inside = !inside
-                }
-            }
-            j = i
-        }
-        return inside
-    }
+    private fun List<StrokePoint>.toShared(): List<SharedPoint2D> =
+        map { SharedPoint2D(it.x, it.y, it.pressure) }
 
-    fun computePolygonRowIntersections(y: Float, poly: List<StrokePoint>): List<Float> {
-        if (poly.size < 3) return emptyList()
-        val xs = ArrayList<Float>(8)
-        var j = poly.size - 1
-        for (i in poly.indices) {
-            val pi = poly[i]
-            val pj = poly[j]
-            if ((pi.y > y) != (pj.y > y)) {
-                val denom = pj.y - pi.y
-                if (abs(denom) > 1e-6f) {
-                    val xCross = (pj.x - pi.x) * (y - pi.y) / denom + pi.x
-                    xs.add(xCross)
-                }
-            }
-            j = i
-        }
-        xs.sort()
-        return xs
-    }
+    fun isPointInPolygon(x: Float, y: Float, poly: List<StrokePoint>): Boolean =
+        SharedCanvasGeometry.isPointInPolygon(x, y, poly.toShared())
 
-    private fun computeBounds(points: List<StrokePoint>): FloatArray {
-        if (points.isEmpty()) return floatArrayOf(Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE)
-        var minX = Float.MAX_VALUE
-        var minY = Float.MAX_VALUE
-        var maxX = -Float.MAX_VALUE
-        var maxY = -Float.MAX_VALUE
-        for (p in points) {
-            if (p.x < minX) minX = p.x
-            if (p.x > maxX) maxX = p.x
-            if (p.y < minY) minY = p.y
-            if (p.y > maxY) maxY = p.y
-        }
-        return floatArrayOf(minX, minY, maxX, maxY)
-    }
+    fun computePolygonRowIntersections(y: Float, poly: List<StrokePoint>): List<Float> =
+        SharedCanvasGeometry.computePolygonRowIntersections(y, poly.toShared())
+
+    private fun computeBounds(points: List<StrokePoint>): FloatArray =
+        SharedCanvasGeometry.computeStrokeBounds(points.toShared())
 
     fun withRecomputedBounds(stroke: DrawingStroke): DrawingStroke {
         val b = computeBounds(stroke.points)
@@ -174,121 +134,11 @@ object SelectionGeometryHelper {
         points: List<StrokePoint>,
         poly: List<StrokePoint>
     ): Pair<List<List<StrokePoint>>, List<List<StrokePoint>>> {
-        if (points.isEmpty() || poly.size < 3) return Pair(emptyList(), emptyList())
-        if (points.size == 1) {
-            val p = points[0]
-            return if (isPointInPolygon(p.x, p.y, poly)) {
-                Pair(listOf(points), emptyList())
-            } else {
-                Pair(emptyList(), listOf(points))
-            }
-        }
-
-        val insideRuns = ArrayList<List<StrokePoint>>()
-        val outsideRuns = ArrayList<List<StrokePoint>>()
-        var curIn = ArrayList<StrokePoint>()
-        var curOut = ArrayList<StrokePoint>()
-
-        fun flushIn() {
-            if (curIn.size >= 2) {
-                insideRuns.add(curIn)
-            }
-            curIn = ArrayList()
-        }
-
-        fun flushOut() {
-            if (curOut.size >= 2) {
-                outsideRuns.add(curOut)
-            }
-            curOut = ArrayList()
-        }
-
-        fun appendToRun(run: ArrayList<StrokePoint>, a: StrokePoint, b: StrokePoint) {
-            if (run.isEmpty()) {
-                run.add(a)
-                run.add(b)
-            } else {
-                val last = run.last()
-                if (abs(last.x - a.x) > 0.05f || abs(last.y - a.y) > 0.05f) {
-                    // Break discontinuous sub-run
-                    if (run === curIn) {
-                        flushIn()
-                        curIn.add(a)
-                        curIn.add(b)
-                    } else {
-                        flushOut()
-                        curOut.add(a)
-                        curOut.add(b)
-                    }
-                } else {
-                    run.add(b)
-                }
-            }
-        }
-
-        val tBuffer = ArrayList<Float>(16)
-        for (i in 0 until points.lastIndex) {
-            val p0 = points[i]
-            val p1 = points[i + 1]
-            val dx = p1.x - p0.x
-            val dy = p1.y - p0.y
-
-            tBuffer.clear()
-            tBuffer.add(0f)
-            tBuffer.add(1f)
-
-            var pjIdx = poly.lastIndex
-            for (piIdx in poly.indices) {
-                val a = poly[piIdx]
-                val b = poly[pjIdx]
-                val ex = b.x - a.x
-                val ey = b.y - a.y
-                val denom = dx * ey - dy * ex
-                if (abs(denom) > 1e-6f) {
-                    val rx = a.x - p0.x
-                    val ry = a.y - p0.y
-                    val t = (rx * ey - ry * ex) / denom
-                    val u = (rx * dy - ry * dx) / denom
-                    if (t > 1e-4f && t < 1f - 1e-4f && u >= -1e-4f && u <= 1f + 1e-4f) {
-                        tBuffer.add(t)
-                    }
-                }
-                pjIdx = piIdx
-            }
-
-            tBuffer.sort()
-            var prevT = tBuffer[0]
-            for (k in 1 until tBuffer.size) {
-                val nextT = tBuffer[k]
-                if (nextT - prevT < 1e-4f) continue
-                val midT = (prevT + nextT) * 0.5f
-                val mx = p0.x + dx * midT
-                val my = p0.y + dy * midT
-
-                val sa = StrokePoint(
-                    x = p0.x + dx * prevT,
-                    y = p0.y + dy * prevT,
-                    pressure = p0.pressure + (p1.pressure - p0.pressure) * prevT
-                )
-                val sb = StrokePoint(
-                    x = p0.x + dx * nextT,
-                    y = p0.y + dy * nextT,
-                    pressure = p0.pressure + (p1.pressure - p0.pressure) * nextT
-                )
-
-                if (isPointInPolygon(mx, my, poly)) {
-                    flushOut()
-                    appendToRun(curIn, sa, sb)
-                } else {
-                    flushIn()
-                    appendToRun(curOut, sa, sb)
-                }
-                prevT = nextT
-            }
-        }
-        flushIn()
-        flushOut()
-        return Pair(insideRuns, outsideRuns)
+        val result = SharedCanvasGeometry.clipPolylineByPolygon(points.toShared(), poly.toShared())
+        return Pair(
+            result.insideRuns.map { run -> run.map { StrokePoint(it.x, it.y, it.pressure) } },
+            result.outsideRuns.map { run -> run.map { StrokePoint(it.x, it.y, it.pressure) } }
+        )
     }
 
     private fun expandShapeOutlineToPolyline(stroke: DrawingStroke): List<StrokePoint> {

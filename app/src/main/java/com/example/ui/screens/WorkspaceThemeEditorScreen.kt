@@ -62,8 +62,6 @@ import com.example.model.DeformToolSettings
 import com.example.model.DockLayoutState
 import com.example.model.DockPanelState
 import com.example.model.DockRegion
-import com.example.model.FlaxFilterKind
-import com.example.model.FlaxNeoState
 import com.example.model.HarmonyNode
 import com.example.model.HarmonyNodeType
 import com.example.model.HarmonyWorkspaceState
@@ -75,7 +73,6 @@ import com.example.model.ReusableAssetItem
 import com.example.model.StrokePoint
 import com.example.model.Symmetry2DMode
 import com.example.model.ToolType
-import com.example.model.TonyModeState
 import com.example.model.WorkspaceUiTheme
 import com.example.ui.components.CanvasView
 import com.example.ui.components.ClipModeWorkspace
@@ -94,7 +91,6 @@ import com.example.ui.components.DockCollapsedStrip
 import com.example.ui.components.DockSnapPreviewOverlay
 import com.example.ui.components.ExportDialog
 import com.example.ui.components.ExtraToolsFloatingMenu
-import com.example.ui.components.FlaxNeoWorkspace
 import com.example.ui.components.HarmonyAuthenticTimeline
 import com.example.ui.components.HarmonyNodeViewPanel
 import com.example.ui.components.HarmonyPegsAndDeformersPanel
@@ -111,7 +107,6 @@ import com.example.ui.components.CreateSymbolDialog
 import com.example.ui.components.SymbolLibrarySheet
 import com.example.ui.components.ThreeWheelCustomTheme
 import com.example.ui.components.ThreeWheelThemePickerDialog
-import com.example.ui.components.TonyModeWorkspace
 import com.example.ui.components.WorkspaceThemeSwitcherDialog
 import com.example.ui.components.buildDesktopMenusForTheme
 import com.example.viewmodel.EditorDialog
@@ -125,11 +120,8 @@ import java.util.UUID
 /**
  * Isolated workspace host powered by Rust `DockManager` and semantic theme tokens.
  * Each mode mounts ONLY its own dedicated workspace layout — zero recycling of Clip Mode's
- * docks or Command Bar into Tony Mode, Clip Neo, or Flax Neo:
- *  - `TONY_MODE`  → `TonyModeWorkspace` (Camera/Drawing + Art Layers + Node View/Colour + Timeline/Xsheet)
  *  - `CLIP_MODE`  → `ClipModeWorkspace` (Command Bar + Tool/Sub Tool/Tool Property/Color + Navigator/Layer Property/Layer + Timeline)
  *  - `CLIP_NEX`   → `ClipNeoWorkspace` (minimal top bar + floating pill dock + collapsible Layers drawer + Frames Viewer)
- *  - `FLAX_NEO`   → `FlaxNeoWorkspace` (Scene breadcrumb + Pasteboard/Stage + Timeline/Output + Properties/Library + 2-col Tools)
  *
  * Strictly clips `CanvasView` inside its layout bounds (`.clipToBounds()` + `.zIndex(0f)`).
  */
@@ -169,10 +161,8 @@ fun WorkspaceThemeEditorScreen(
 
     var studioParams by remember { mutableStateOf(DesktopStudioParams()) }
     var harmonyState by remember(uiState.project.id) { mutableStateOf(HarmonyWorkspaceState()) }
-    var tonyState by remember(uiState.project.id) { mutableStateOf(TonyModeState()) }
     var clipState by remember(uiState.project.id) { mutableStateOf(ClipModeState()) }
     var neoState by remember(uiState.project.id) { mutableStateOf(ClipNeoState()) }
-    var flaxState by remember(uiState.project.id) { mutableStateOf(FlaxNeoState()) }
 
     var proBundle by remember(uiState.project.id) { mutableStateOf(ProAnimationBundle()) }
     var proAssets by remember { mutableStateOf(emptyList<ReusableAssetItem>()) }
@@ -276,9 +266,6 @@ fun WorkspaceThemeEditorScreen(
         val resolvedBaseName = parsed?.optString("base_tool")?.takeIf { it.isNotBlank() } ?: fallbackBase.name
         val resolvedBase = ToolType.entries.firstOrNull { it.name.equals(resolvedBaseName, ignoreCase = true) } ?: fallbackBase
         activeToolId = resolvedId
-        if (workspaceTheme == WorkspaceUiTheme.TONY_MODE) {
-            tonyState = tonyState.copy(activeToolId = resolvedId)
-        }
         viewModel.selectTool(resolvedBase)
     }
 
@@ -289,9 +276,6 @@ fun WorkspaceThemeEditorScreen(
             val synced = NativeRustBridge.resolveCanonicalTool(workspaceTheme.id, uiState.selectedTool.name)
             NativeRustBridge.setActiveToolJson(workspaceTheme.id, synced.id)
             activeToolId = synced.id
-            if (workspaceTheme == WorkspaceUiTheme.TONY_MODE) {
-                tonyState = tonyState.copy(activeToolId = synced.id)
-            }
         }
     }
 
@@ -346,22 +330,6 @@ fun WorkspaceThemeEditorScreen(
         updateHarmony(harmonyState.copy(tweenType = next))
     }
 
-    // Tony Mode linked colour palette propagation across ALL frames in project
-    val editLinkedSwatch: (String, Long) -> Unit = { swatchId, newArgb ->
-        val targetSwatch = tonyState.linkedPalette.firstOrNull { it.id == swatchId }
-        if (targetSwatch != null) {
-            val oldArgb = targetSwatch.argb
-            val updatedPalette = tonyState.linkedPalette.map { sw ->
-                if (sw.id == swatchId) sw.copy(argb = newArgb) else sw
-            }
-            tonyState = tonyState.copy(linkedPalette = updatedPalette)
-            val changedCount = viewModel.recolorLinkedSwatchAcrossProject(oldArgb, newArgb)
-            if (changedCount > 0) {
-                Toast.makeText(context, "$changedCount traço(s) atualizado(s) no projeto (Linked Palette)", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
     val activeProViseme = remember(proBundle.lipSyncCues, uiState.currentFrameIndex) {
         proBundle.lipSyncCues
             .filter { it.frameIndex <= uiState.currentFrameIndex }
@@ -381,7 +349,7 @@ fun WorkspaceThemeEditorScreen(
     val latestProBundle by rememberUpdatedState(proBundle)
     val latestActiveProViseme by rememberUpdatedState(activeProViseme)
 
-    // Single movable CanvasView instance preserved across TonyMode / ClipMode / ClipNeo / FlaxNeo switches
+    // Single movable CanvasView instance preserved across KodanimaMod / ClipMode / ClipNeo switches
     // (prevents disposal & recycled-bitmap races when switching workspace modes!)
     val liveCanvasStage = remember {
         movableContentOf<Modifier> { mod ->
@@ -732,8 +700,6 @@ fun WorkspaceThemeEditorScreen(
             if (workspaceTheme != WorkspaceUiTheme.CLIP_NEX && workspaceTheme != WorkspaceUiTheme.KODANIMA_MOD) {
                 val badge = when (workspaceTheme) {
                     WorkspaceUiTheme.CLIP_MODE -> "CLIP MODE"
-                    WorkspaceUiTheme.TONY_MODE -> "TONY MODE"
-                    WorkspaceUiTheme.FLAX_NEO -> "FLAX NEO"
                     else -> "KODA ANIMA"
                 }
                 Column(modifier = Modifier.fillMaxWidth().zIndex(3f).statusBarsPadding()) {
@@ -804,57 +770,6 @@ fun WorkspaceThemeEditorScreen(
 
             // Route STRICTLY to each mode's own dedicated workspace layout
             when (workspaceTheme) {
-                WorkspaceUiTheme.TONY_MODE -> TonyModeWorkspace(
-                    project = uiState.project,
-                    currentFrameIndex = uiState.currentFrameIndex,
-                    activeLayerIndex = uiState.activeLayerIndex,
-                    selectedTool = uiState.selectedTool,
-                    activeToolId = activeToolId,
-                    brushSize = uiState.brushSize,
-                    brushOpacity = uiState.brushOpacity,
-                    zoom = uiState.zoom,
-                    isPlaying = uiState.isPlaying,
-                    onionSkinEnabled = uiState.onionSkinEnabled,
-                    harmonyState = harmonyState,
-                    tonyState = tonyState,
-                    showXsheet = tonyShowXsheet,
-                    dockLayout = dockLayout,
-                    tokens = tokens,
-                    density = density,
-                    canvasStage = liveCanvasStage,
-                    onUpdateTony = { tonyState = it },
-                    onUpdateHarmony = updateHarmony,
-                    onSelectTool = { viewModel.selectTool(it) },
-                    onSelectCanonicalTool = onSelectCanonicalTool,
-                    onChangeBrushSize = { viewModel.setBrushSize(it) },
-                    onChangeBrushOpacity = { viewModel.setBrushOpacity(it) },
-                    onSelectColor = { viewModel.setColor(it) },
-                    onEditLinkedSwatch = editLinkedSwatch,
-                    onSelectFrame = { viewModel.goToFrame(it) },
-                    onSelectLayer = { viewModel.setActiveLayer(it) },
-                    onToggleLayerVis = { viewModel.toggleLayerVisibility(it) },
-                    onToggleLayerLock = { viewModel.toggleLayerLock(it) },
-                    onTogglePlay = { viewModel.togglePlayback() },
-                    onPrevFrame = { viewModel.prevFrame() },
-                    onNextFrame = { viewModel.nextFrame() },
-                    onAddFrame = { viewModel.addFrame() },
-                    onDuplicateFrame = { viewModel.duplicateCurrentFrame() },
-                    onDeleteFrame = { viewModel.deleteCurrentFrame() },
-                    onAddPeg = addQuickPeg,
-                    onToggleOnion = { viewModel.toggleOnionSkin() },
-                    onToggleXsheet = { tonyShowXsheet = !tonyShowXsheet },
-                    onSetHold = { fi, h -> viewModel.setFrameHoldDuration(fi, h) },
-                    onChangeFps = { viewModel.setFps(it) },
-                    onDockAction = onDockAction,
-                    onHeaderDragStart = onHeaderDragStart,
-                    onHeaderDragMove = onHeaderDragMove,
-                    onHeaderDragEnd = onHeaderDragEnd,
-                    onHeaderDragCancel = onHeaderDragCancel,
-                    onCreateColourArtFromLineArt = { viewModel.copyLineArtToColourArtLayer() },
-                    onRequestImportBrush = onRequestImportBrush,
-                    modifier = Modifier.weight(1f).fillMaxWidth()
-                )
-
                 WorkspaceUiTheme.CLIP_MODE -> ClipModeWorkspace(
                     project = uiState.project,
                     currentFrameIndex = uiState.currentFrameIndex,
@@ -1064,65 +979,6 @@ fun WorkspaceThemeEditorScreen(
                     },
                     onMoveFrame = { from, to -> viewModel.moveFrame(from, to) },
                     onCopyAndPasteFrameFrom = { srcIdx -> viewModel.copyAndReplaceFrameFrom(srcIdx) },
-                    onRequestImportBrush = onRequestImportBrush,
-                    modifier = Modifier.weight(1f).fillMaxWidth()
-                )
-
-                WorkspaceUiTheme.FLAX_NEO -> FlaxNeoWorkspace(
-                    project = uiState.project,
-                    currentFrameIndex = uiState.currentFrameIndex,
-                    activeLayerIndex = uiState.activeLayerIndex,
-                    selectedTool = uiState.selectedTool,
-                    activeToolId = activeToolId,
-                    currentColor = uiState.currentColor,
-                    isPlaying = uiState.isPlaying,
-                    onionSkinEnabled = uiState.onionSkinEnabled,
-                    flaxState = flaxState,
-                    dockLayout = dockLayout,
-                    tokens = tokens,
-                    density = density,
-                    canvasStage = liveCanvasStage,
-                    onUpdateFlax = { flaxState = it },
-                    onSelectTool = { viewModel.selectTool(it) },
-                    onSelectCanonicalTool = onSelectCanonicalTool,
-                    onSelectColor = { viewModel.setColor(it) },
-                    onSelectFrame = { viewModel.goToFrame(it) },
-                    onSelectLayer = { viewModel.setActiveLayer(it) },
-                    onToggleLayerVis = { viewModel.toggleLayerVisibility(it) },
-                    onToggleLayerLock = { viewModel.toggleLayerLock(it) },
-                    onInsertKeyframeF6 = { viewModel.duplicateCurrentFrame() },
-                    onInsertBlankF7 = { viewModel.addFrame() },
-                    onExtendFrameF5 = {
-                        val curHold = uiState.project.frames.getOrNull(uiState.currentFrameIndex)?.holdFrames ?: 1
-                        viewModel.setFrameHoldDuration(uiState.currentFrameIndex, (curHold + 1).coerceAtMost(8))
-                    },
-                    onTogglePlay = { viewModel.togglePlayback() },
-                    onPrevFrame = { viewModel.prevFrame() },
-                    onNextFrame = { viewModel.nextFrame() },
-                    onToggleOnion = { viewModel.toggleOnionSkin() },
-                    onChangeFps = { viewModel.setFps(it) },
-                    onSetZoom = setZoomAbsolute,
-                    onOpenSymbolLibrary = { viewModel.setSymbolLibraryOpen(true) },
-                    onDockAction = onDockAction,
-                    onHeaderDragStart = onHeaderDragStart,
-                    onHeaderDragMove = onHeaderDragMove,
-                    onHeaderDragEnd = onHeaderDragEnd,
-                    onHeaderDragCancel = onHeaderDragCancel,
-                    onSyncFiltersToPostEffects = { activeSet ->
-                        val cur = uiState.project.camera3D.postEffects
-                        viewModel.updateCameraPostEffects(
-                            cur.copy(
-                                radialBlur = if (FlaxFilterKind.BLUR in activeSet) flaxState.activeFilterBlur else 0f,
-                                bloom = if (FlaxFilterKind.GLOW in activeSet) flaxState.activeFilterGlow else 0f,
-                                vignette = if (FlaxFilterKind.DROP_SHADOW in activeSet) flaxState.activeFilterShadow else 0f
-                            )
-                        )
-                    },
-                    onPlaceRealSymbol = { symId ->
-                        viewModel.placeSymbolInstanceFromLibrary(symbolId = symId, createNewSymbolLayer = false)
-                        Toast.makeText(context, "Instância de símbolo inserida no palco!", Toast.LENGTH_SHORT).show()
-                    },
-                    onOpenCreateRealSymbol = { viewModel.openCreateSymbolDialog() },
                     onRequestImportBrush = onRequestImportBrush,
                     modifier = Modifier.weight(1f).fillMaxWidth()
                 )
@@ -1655,19 +1511,8 @@ private fun RenderFloatingPanelContent(
             onSelectFrame, onSelectLayer, onToggleLayerVis, onTogglePlay, onPrevFrame, onNextFrame,
             onAddFrame, onDuplicateFrame, onDeleteFrame, onToggleOnion, onToggleLightTable, Modifier.fillMaxSize()
         )
-        "flax_properties", "flax_library", "flax_timeline" -> Column(
-            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Text(panel.title, color = Color(tokens.accent), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            Text("Use o botão ↩ para acoplar novamente no ${workspaceTheme.labelPt}.", color = Color(tokens.textDim), fontSize = 8.5.sp)
-        }
         else -> Box(modifier = Modifier.fillMaxSize().border(0.4.dp, Color(tokens.border)).padding(8.dp)) {
-            if (workspaceTheme == WorkspaceUiTheme.TONY_MODE) {
-                HarmonySubstitutionsAndMasterPanel(harmonyState, Color(tokens.panel), Color(tokens.accent), Color(tokens.text), onUpdateHarmony, Modifier.fillMaxSize())
-            } else {
-                Text(panel.title, color = Color(tokens.text), fontSize = 9.sp)
-            }
+            Text(panel.title, color = Color(tokens.text), fontSize = 9.sp)
         }
     }
 }

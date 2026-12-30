@@ -30,9 +30,7 @@ import com.example.model.WorkspaceUiTheme
 
 /**
  * Builds authentic, mode-specific classic desktop menu bars across studio modes (except Clip Neo):
- * - **Tony Mode**: `File | Edit | View | Play | Insert | Scene | Drawing | Animation | Windows | Help`
  * - **Clip Mode**: `File | Edit | Story(P) | Animation | Layer | Select | View | Filter | Window | Help`
- * - **Flax Neo**: `File | Edit | View | Insert | Modify | Control | Window | Help`
  *
  * Includes real contextual `enabled` states (selection/undo/redo/layer count), section headers,
  * action icons, shortcut hints, and full original-studio command coverage.
@@ -170,147 +168,7 @@ fun buildDesktopMenusForTheme(
         )
     )
 
-    // Mode-authentic menu structures!
-    return when (workspaceTheme) {
-        WorkspaceUiTheme.TONY_MODE -> listOf(
-            fileMenu,
-            editMenu,
-            viewMenu,
-            DesktopMenuSpec(
-                title = "Play",
-                items = listOf(
-                    DesktopMenuItemSpec("Play / Pause", "Space", icon = Icons.Default.PlayArrow, onClick = onTogglePlay),
-                    DesktopMenuItemSpec("", isDivider = true),
-                    DesktopMenuItemSpec("12 fps", checked = fps == 12) { onSetFps(12) },
-                    DesktopMenuItemSpec("15 fps", checked = fps == 15) { onSetFps(15) },
-                    DesktopMenuItemSpec("24 fps", checked = fps == 24) { onSetFps(24) }
-                )
-            ),
-            DesktopMenuSpec(
-                title = "Insert",
-                items = listOf(
-                    DesktopMenuItemSpec("Novo Peg (+ Peg)", "Ctrl+P", icon = Icons.Default.Hub, onClick = onAddPeg),
-                    DesktopMenuItemSpec("Nova Camada Drawing", icon = Icons.Default.Add, onClick = onAddLayer),
-                    DesktopMenuItemSpec("", isDivider = true),
-                    DesktopMenuItemSpec("Nós de Efeito", isSectionHeader = true),
-                    DesktopMenuItemSpec("+ Cutter", onClick = { onAddEffectNode("CUTTER") }),
-                    DesktopMenuItemSpec("+ Composite", onClick = { onAddEffectNode("COMPOSITE") }),
-                    DesktopMenuItemSpec("+ Blur", onClick = { onAddEffectNode("BLUR") }),
-                    DesktopMenuItemSpec("+ Glow", onClick = { onAddEffectNode("GLOW") }),
-                    DesktopMenuItemSpec("+ Shadow", onClick = { onAddEffectNode("SHADOW") }),
-                    DesktopMenuItemSpec("+ Colour-Scale", onClick = { onAddEffectNode("COLOUR_SCALE") })
-                )
-            ),
-            DesktopMenuSpec(
-                title = "Scene",
-                items = listOf(
-                    DesktopMenuItemSpec("Configurações da Cena…", icon = Icons.Default.Settings, onClick = onOpenProjectSettings),
-                    DesktopMenuItemSpec("Alternar Xsheet / Timeline", checked = tonyShowXsheet, onClick = onToggleXsheet),
-                    DesktopMenuItemSpec("", isDivider = true),
-                    DesktopMenuItemSpec("Novo Quadro", "F7", onClick = onNewFrame),
-                    DesktopMenuItemSpec("Duplicar Quadro / Key", "F6", onClick = onDuplicateFrame),
-                    DesktopMenuItemSpec("Remover Quadro", onClick = onDeleteFrame)
-                )
-            ),
-            DesktopMenuSpec(
-                title = "Drawing",
-                items = listOf(
-                    DesktopMenuItemSpec("Limpar Desenho Atual", onClick = onClearFrame),
-                    DesktopMenuItemSpec("Duplicar Desenho", onClick = onDuplicateFrame),
-                    DesktopMenuItemSpec("Onion Skin", "O", checked = onionSkinEnabled, icon = Icons.Default.Visibility, onClick = onToggleOnion),
-                    DesktopMenuItemSpec("Light Table", checked = lightTableEnabled, icon = Icons.Default.Lightbulb, onClick = onToggleLightTable),
-                    DesktopMenuItemSpec("", isDivider = true),
-                    DesktopMenuItemSpec("Gerenciar Camadas / Art Layers…", icon = Icons.Default.Layers, onClick = onOpenLayersDialog)
-                )
-            ),
-            DesktopMenuSpec(
-                title = "Animation",
-                items = listOf(
-                    DesktopMenuItemSpec("Alternar Tween (${tweenType.labelPt})", onClick = onCycleTween),
-                    DesktopMenuItemSpec("Inserir Novo Peg", "Ctrl+P", onClick = onAddPeg),
-                    DesktopMenuItemSpec("Estender Exposição (+1)", "F5", onClick = onExtendFrameSpan),
-                    DesktopMenuItemSpec("Limpar Camada Ativa", onClick = onClearLayer)
-                )
-            ),
-            DesktopMenuSpec(
-                title = "Windows",
-                items = listOf(
-                    DesktopMenuItemSpec("Alternar Xsheet / Timeline", checked = tonyShowXsheet, onClick = onToggleXsheet),
-                    DesktopMenuItemSpec("Timeline", checked = studioParams.showTimeline) {
-                        onUpdateStudio(studioParams.copy(showTimeline = !studioParams.showTimeline))
-                    },
-                    DesktopMenuItemSpec("", isDivider = true),
-                    DesktopMenuItemSpec("Restaurar Painéis Padrão") {
-                        onUpdateStudio(studioParams.copy(showTimeline = true))
-                        onResetDockLayout()
-                    }
-                )
-            ),
-            helpMenu
-        )
-
-        WorkspaceUiTheme.FLAX_NEO -> listOf(
-            fileMenu,
-            editMenu,
-            viewMenu,
-            DesktopMenuSpec(
-                title = "Insert",
-                items = listOf(
-                    DesktopMenuItemSpec("Keyframe", "F6", icon = Icons.Default.Add, onClick = onDuplicateFrame),
-                    DesktopMenuItemSpec("Blank Keyframe", "F7", onClick = onInsertBlankKeyframe),
-                    DesktopMenuItemSpec("Estender Frame (Span)", "F5", onClick = onExtendFrameSpan),
-                    DesktopMenuItemSpec("", isDivider = true),
-                    DesktopMenuItemSpec("Símbolo / Biblioteca…", "Ctrl+L", icon = Icons.Default.Movie, onClick = onOpenSymbols),
-                    DesktopMenuItemSpec("Nova Camada", icon = Icons.Default.Layers, onClick = onAddLayer)
-                )
-            ),
-            DesktopMenuSpec(
-                title = "Modify",
-                items = listOf(
-                    DesktopMenuItemSpec("Documento / Palco…", icon = Icons.Default.Settings, onClick = onOpenProjectSettings),
-                    DesktopMenuItemSpec("Alternar Tween (${tweenType.labelPt})", onClick = onCycleTween),
-                    DesktopMenuItemSpec("", isDivider = true),
-                    DesktopMenuItemSpec("Camada", isSectionHeader = true),
-                    DesktopMenuItemSpec("Duplicar Camada", onClick = onDuplicateLayer),
-                    DesktopMenuItemSpec("Limpar Camada", onClick = onClearLayer),
-                    DesktopMenuItemSpec("Excluir Camada", enabled = hasMultipleLayers, onClick = onDeleteLayer),
-                    DesktopMenuItemSpec("", isDivider = true),
-                    DesktopMenuItemSpec("Transformação", isSectionHeader = true),
-                    DesktopMenuItemSpec("Espelhar Horizontal", enabled = hasActiveSelection, onClick = onFlipSelectionH),
-                    DesktopMenuItemSpec("Espelhar Vertical", enabled = hasActiveSelection, onClick = onFlipSelectionV),
-                    DesktopMenuItemSpec("Desmarcar Tudo", "Ctrl+D", enabled = hasActiveSelection, onClick = onClearSelection)
-                )
-            ),
-            DesktopMenuSpec(
-                title = "Control",
-                items = listOf(
-                    DesktopMenuItemSpec("Play / Pause", "Space", icon = Icons.Default.PlayArrow, onClick = onTogglePlay),
-                    DesktopMenuItemSpec("Onion Skin", "O", checked = onionSkinEnabled, icon = Icons.Default.Visibility, onClick = onToggleOnion),
-                    DesktopMenuItemSpec("", isDivider = true),
-                    DesktopMenuItemSpec("12 fps", checked = fps == 12) { onSetFps(12) },
-                    DesktopMenuItemSpec("24 fps", checked = fps == 24) { onSetFps(24) },
-                    DesktopMenuItemSpec("30 fps", checked = fps == 30) { onSetFps(30) }
-                )
-            ),
-            DesktopMenuSpec(
-                title = "Window",
-                items = listOf(
-                    DesktopMenuItemSpec("Biblioteca de Símbolos", "Ctrl+L", onClick = onOpenSymbols),
-                    DesktopMenuItemSpec("Timeline no Topo", checked = flaxTimelineOnTop, onClick = onToggleFlaxTimelineTop),
-                    DesktopMenuItemSpec("Timeline Visível", checked = studioParams.showTimeline) {
-                        onUpdateStudio(studioParams.copy(showTimeline = !studioParams.showTimeline))
-                    },
-                    DesktopMenuItemSpec("", isDivider = true),
-                    DesktopMenuItemSpec("Restaurar Painéis Padrão") {
-                        onUpdateStudio(studioParams.copy(showTimeline = true))
-                        onResetDockLayout()
-                    }
-                )
-            ),
-            helpMenu
-        )
-
-        else -> listOf(
+    return listOf(
             // CLIP_MODE (and fallback) authentic menu layout
             fileMenu,
             editMenu,
@@ -454,7 +312,6 @@ fun buildDesktopMenusForTheme(
                     }
                 )
             ),
-            helpMenu
-        )
-    }
+        helpMenu
+    )
 }

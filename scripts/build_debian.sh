@@ -39,11 +39,11 @@ fi
 
 if [[ "$APPIMAGE" -eq 1 ]]; then
   echo "==> Gerando AppImage via :desktop-app:packageReleaseAppImage..."
-  ./gradlew -PenableKmpDesktop=true :desktop-app:packageReleaseAppImage --no-daemon
+  ./gradlew -PenableKmpDesktop=true -PdesktopInstallerFormat=appimage :desktop-app:packageReleaseAppImage --no-daemon
   OUT_SRC="$ROOT_DIR/desktop-app/build/compose/binaries/main-release/appimage"
 else
   echo "==> Gerando pacote .deb via :desktop-app:packageReleaseDeb..."
-  ./gradlew -PenableKmpDesktop=true :desktop-app:packageReleaseDeb --no-daemon
+  ./gradlew -PenableKmpDesktop=true -PdesktopInstallerFormat=deb :desktop-app:packageReleaseDeb --no-daemon
   OUT_SRC="$ROOT_DIR/desktop-app/build/compose/binaries/main-release/deb"
 fi
 

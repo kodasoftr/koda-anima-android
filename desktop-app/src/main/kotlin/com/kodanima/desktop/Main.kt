@@ -68,6 +68,7 @@ private fun KodanimaDesktopApp(
     var screen by remember { mutableStateOf(AppScreen.HOME) }
     var activeAnimIdx by remember { mutableIntStateOf(0) }
     var activeMangaIdx by remember { mutableIntStateOf(0) }
+    var active3dIdx by remember { mutableIntStateOf(0) }
     var themeTick by remember { mutableIntStateOf(0) }
     val prefs = workspace.prefs
 
@@ -142,6 +143,7 @@ private fun KodanimaDesktopApp(
                 peerCount = peers.size + 1,
                 onOpenAnim = { activeAnimIdx = it; screen = AppScreen.EDITOR },
                 onOpenManga = { activeMangaIdx = it; screen = AppScreen.MANGA_EDITOR },
+                onOpen3D = { active3dIdx = it; screen = AppScreen.STUDIO_3D },
                 onCreateAnim = { name, w, h, fps ->
                     workspace.animProjects.add(AnimationProject(name = name, width = w, height = h, fps = fps))
                     activeAnimIdx = workspace.animProjects.lastIndex
@@ -154,8 +156,15 @@ private fun KodanimaDesktopApp(
                     DesktopStorage.save(workspace)
                     screen = AppScreen.MANGA_EDITOR
                 },
+                onCreate3D = { name ->
+                    workspace.scene3dProjects.add(Studio3DProject(name = name))
+                    active3dIdx = workspace.scene3dProjects.lastIndex
+                    DesktopStorage.save(workspace)
+                    screen = AppScreen.STUDIO_3D
+                },
                 onDeleteAnim = { i -> if (i in workspace.animProjects.indices) { workspace.animProjects.removeAt(i); DesktopStorage.save(workspace); themeTick++ } },
                 onDeleteManga = { i -> if (i in workspace.mangaProjects.indices) { workspace.mangaProjects.removeAt(i); DesktopStorage.save(workspace); themeTick++ } },
+                onDelete3D = { i -> if (i in workspace.scene3dProjects.indices) { workspace.scene3dProjects.removeAt(i); DesktopStorage.save(workspace); themeTick++ } },
                 onImportProject = {
                     DesktopStorage.chooseOpenFile("Importar Projeto", "koda2d", "khq", "json")?.let { file ->
                         val text = file.readText(Charsets.UTF_8)
@@ -183,6 +192,7 @@ private fun KodanimaDesktopApp(
                 DesktopEditorScreen(
                     project = p,
                     prefs = prefs,
+                    symbols = workspace.symbols,
                     palette = palette,
                     coop = coop,
                     onSave = { DesktopStorage.save(workspace) },
@@ -193,8 +203,18 @@ private fun KodanimaDesktopApp(
             AppScreen.MANGA_EDITOR -> {
                 if (workspace.mangaProjects.isEmpty()) workspace.mangaProjects.add(MangaProject())
                 val mp = workspace.mangaProjects[activeMangaIdx.coerceIn(0, workspace.mangaProjects.lastIndex)]
-                DesktopMangaScreen(
+                DesktopMangaProScreen(
                     project = mp,
+                    palette = palette,
+                    onSave = { DesktopStorage.save(workspace) },
+                    onBack = { screen = AppScreen.HOME }
+                )
+            }
+            AppScreen.STUDIO_3D -> {
+                if (workspace.scene3dProjects.isEmpty()) workspace.scene3dProjects.add(Studio3DProject())
+                val sp = workspace.scene3dProjects[active3dIdx.coerceIn(0, workspace.scene3dProjects.lastIndex)]
+                DesktopStudio3DScreen(
+                    project = sp,
                     palette = palette,
                     onSave = { DesktopStorage.save(workspace) },
                     onBack = { screen = AppScreen.HOME }

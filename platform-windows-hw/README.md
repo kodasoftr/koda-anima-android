@@ -14,6 +14,10 @@ Módulo de detecção de **CPU / GPU** e **aceleração via hardware** para **Wi
 
 ## Como compilar no Windows
 ```powershell
-.\gradlew.bat :desktop-app:packageMsi -PenableKmpDesktop=true
-.\gradlew.bat :desktop-app:packageExe -PenableKmpDesktop=true
+# Portátil (não depende do WiX)
+.\gradlew.bat -PenableKmpDesktop=true :desktop-app:createReleaseDistributable
+
+# Instaladores (requerem WiX 3.11+)
+.\gradlew.bat -PenableKmpDesktop=true -PdesktopInstallerFormat=exe :desktop-app:packageReleaseExe
+.\gradlew.bat -PenableKmpDesktop=true -PdesktopInstallerFormat=msi :desktop-app:packageReleaseMsi
 ```
