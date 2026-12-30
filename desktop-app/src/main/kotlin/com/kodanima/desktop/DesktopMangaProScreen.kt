@@ -63,16 +63,20 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kodanima.shared.animation.SharedPaperTextureKind
 import com.kodanima.shared.canvas.SharedCanvasGeometry
 import com.kodanima.shared.canvas.SharedPoint2D
 import com.kodanima.shared.manga.SharedKomaRect
 import com.kodanima.shared.manga.SharedMangaBalloonStyle
 import com.kodanima.shared.manga.SharedMangaEngine
+import com.kodanima.shared.manga.SharedMangaExtras
+import com.kodanima.shared.manga.SharedMangaFontKind
 import com.kodanima.shared.manga.SharedMangaKomaTemplate
 import com.kodanima.shared.manga.SharedMangaPagePreset
 import com.kodanima.shared.manga.SharedMangaTonePattern
@@ -259,6 +263,39 @@ fun DesktopMangaProScreen(
                         page.balloons.add(SpeechBalloon(x = 0.25f, y = 0.15f + (page.balloons.size % 4) * 0.12f, w = 0.30f, h = 0.14f, text = balloonDraft.ifBlank { "..." }, style = balloonStyle.id))
                         selectedBalloonIdx = page.balloons.lastIndex; tick++
                     }, modifier = Modifier.fillMaxWidth()) { Text("+ Inserir Balão", fontSize = 10.5.sp) }
+                    page.balloons.getOrNull(selectedBalloonIdx)?.let { selB ->
+                        Text("Balão ${selectedBalloonIdx + 1} selecionado", fontSize = 10.sp, color = palette.textDim)
+                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf("Esq" to -1, "Sem" to 0, "Dir" to 1).forEach { (lbl, dir) ->
+                                val active = selB.tailDir == dir
+                                Box(Modifier.weight(1f).clip(RoundedCornerShape(5.dp)).background(if (active) palette.accent else palette.panelAlt).clickable {
+                                    selB.tailDir = dir; tick++
+                                }.padding(vertical = 3.dp), contentAlignment = Alignment.Center) {
+                                    Text("Cauda $lbl", fontSize = 8.5.sp, color = if (active) palette.accentFg else palette.text)
+                                }
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.fillMaxWidth()) {
+                            SharedMangaFontKind.entries.forEach { fk ->
+                                val active = selB.fontFamily == fk.id
+                                Box(Modifier.weight(1f).clip(RoundedCornerShape(5.dp)).background(if (active) palette.accent else palette.panelAlt).clickable {
+                                    selB.fontFamily = fk.id; tick++
+                                }.padding(vertical = 3.dp), contentAlignment = Alignment.Center) {
+                                    Text(fk.name, fontSize = 8.5.sp, color = if (active) palette.accentFg else palette.text)
+                                }
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(onClick = {
+                                selB.text = balloonDraft.ifBlank { selB.text }; tick++
+                            }, modifier = Modifier.weight(1f)) { Text("Aplicar Texto", fontSize = 9.sp) }
+                            OutlinedButton(onClick = {
+                                page.balloons.removeAt(selectedBalloonIdx)
+                                selectedBalloonIdx = (selectedBalloonIdx - 1).coerceAtLeast(0)
+                                tick++
+                            }) { Text("Excluir", fontSize = 9.sp, color = palette.danger) }
+                        }
+                    }
                     OutlinedButton(onClick = {
                         page.focusLinesEnabled = !page.focusLinesEnabled; tick++
                     }, modifier = Modifier.fillMaxWidth()) {
@@ -282,8 +319,12 @@ fun DesktopMangaProScreen(
                                 onDragStart = { start ->
                                     val nx = (start.x / max(1f, measured.width)).coerceIn(0f, 1f)
                                     val ny = (start.y / max(1f, measured.height)).coerceIn(0f, 1f)
-                                    // Select clicked panel automatically
+                                    // Select clicked panel or speech balloon automatically
                                     page.panels.indexOfFirst { nx in it.x..(it.x + it.w) && ny in it.y..(it.y + it.h) }.takeIf { it >= 0 }?.let { selectedPanelIdx = it }
+                                    page.balloons.indexOfLast { nx in it.x..(it.x + it.w) && ny in it.y..(it.y + it.h) }.takeIf { it >= 0 }?.let { bi ->
+                                        selectedBalloonIdx = bi
+                                        balloonDraft = page.balloons[bi].text
+                                    }
                                     if (!activeLayer.visible || activeLayer.locked) return@detectDragGestures
                                     val col = if (tool == ToolType.ERASER) 0xFFFF5E7E.toInt() else if (oneBitInk) SharedMangaEngine.threshold1BitInk(inkColorArgb) else inkColorArgb
                                     activeStroke = DrawingStroke(tool = tool.name, colorArgb = col, brushSize = brushSize, points = mutableListOf(StrokePoint(nx, ny, 1f)))
@@ -333,6 +374,29 @@ fun DesktopMangaProScreen(
                         }
                 ) {
                     measured = size
+                    // Paper texture overlay matching PNG export
+                    val paperTex = SharedPaperTextureKind.fromId(project.paperTextureKind)
+                    if (paperTex != SharedPaperTextureKind.NONE) {
+                        val step = max(12f, size.width / 36f)
+                        when (paperTex) {
+                            SharedPaperTextureKind.GRID_BLUE -> {
+                                val gCol = Color(0x204285F4)
+                                var xx = 0f; while (xx < size.width) { drawLine(gCol, Offset(xx, 0f), Offset(xx, size.height), 0.8f); xx += step }
+                                var yy = 0f; while (yy < size.height) { drawLine(gCol, Offset(0f, yy), Offset(size.width, yy), 0.8f); yy += step }
+                            }
+                            SharedPaperTextureKind.RULED_NOTE -> {
+                                var yy = step; while (yy < size.height) { drawLine(Color(0x1C282434), Offset(0f, yy), Offset(size.width, yy), 0.8f); yy += step }
+                            }
+                            else -> {
+                                var yy = step * 0.5f
+                                while (yy < size.height) {
+                                    var xx = step * 0.5f
+                                    while (xx < size.width) { drawCircle(Color(0x16282434), 0.9f, Offset(xx, yy)); xx += step }
+                                    yy += step
+                                }
+                            }
+                        }
+                    }
                     // Panels + procedural screentone patterns
                     page.panels.forEachIndexed { pi, k ->
                         val rx = k.x * size.width; val ry = k.y * size.height
@@ -389,7 +453,8 @@ fun DesktopMangaProScreen(
                     // All visible page layers + live stroke
                     page.layers.forEach { layer ->
                         if (!layer.visible || layer.opacity <= 0.01f) return@forEach
-                        val strokes = if (layer === activeLayer && activeStroke != null) layer.strokes + activeStroke!! else layer.strokes
+                        val liveStroke = activeStroke
+                        val strokes = if (layer === activeLayer && liveStroke != null) layer.strokes + liveStroke else layer.strokes
                         strokes.forEach { ds ->
                             if (ds.points.isEmpty()) return@forEach
                             val col = Color(ds.colorArgb).copy(alpha = (ds.opacity * layer.opacity).coerceIn(0f, 1f))
@@ -414,18 +479,20 @@ fun DesktopMangaProScreen(
                         }
                     }
 
-                    // Speech balloons (5 styles)
-                    page.balloons.forEach { b ->
+                    // Speech balloons (5 styles + tail geometry + font family)
+                    page.balloons.forEachIndexed { bi, b ->
                         val bx = b.x * size.width; val by = b.y * size.height
                         val bw = b.w * size.width; val bh = b.h * size.height
+                        val borderColor = if (bi == selectedBalloonIdx) palette.accent else Color.Black
+                        val borderWidth = if (bi == selectedBalloonIdx) 2.6f else 2f
                         when (SharedMangaBalloonStyle.fromId(b.style)) {
                             SharedMangaBalloonStyle.RECT -> {
                                 drawRect(Color.White, Offset(bx, by), Size(bw, bh))
-                                drawRect(Color.Black, Offset(bx, by), Size(bw, bh), style = Stroke(2f))
+                                drawRect(borderColor, Offset(bx, by), Size(bw, bh), style = Stroke(borderWidth))
                             }
                             SharedMangaBalloonStyle.DASHED -> {
                                 drawOval(Color.White, Offset(bx, by), Size(bw, bh))
-                                drawOval(Color.Black, Offset(bx, by), Size(bw, bh), style = Stroke(1.8f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f))))
+                                drawOval(borderColor, Offset(bx, by), Size(bw, bh), style = Stroke(1.8f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f))))
                             }
                             SharedMangaBalloonStyle.BURST -> {
                                 val pts = SharedMangaEngine.computeBurstBalloonPoints(bx + bw * 0.5f, by + bh * 0.5f, bw * 0.56f, bh * 0.56f)
@@ -435,20 +502,37 @@ fun DesktopMangaProScreen(
                                     close()
                                 }
                                 drawPath(p, Color.White)
-                                drawPath(p, Color.Black, style = Stroke(2f))
+                                drawPath(p, borderColor, style = Stroke(borderWidth))
                             }
                             SharedMangaBalloonStyle.CLOUD -> {
                                 drawOval(Color.White, Offset(bx, by), Size(bw, bh))
-                                drawOval(Color.Black, Offset(bx, by), Size(bw, bh), style = Stroke(2f))
+                                drawOval(borderColor, Offset(bx, by), Size(bw, bh), style = Stroke(borderWidth))
                                 drawCircle(Color.White, 6f, Offset(bx + bw * 0.25f, by + bh + 8f))
-                                drawCircle(Color.Black, 6f, Offset(bx + bw * 0.25f, by + bh + 8f), style = Stroke(1.5f))
+                                drawCircle(borderColor, 6f, Offset(bx + bw * 0.25f, by + bh + 8f), style = Stroke(1.5f))
                             }
                             else -> {
                                 drawOval(Color.White, Offset(bx, by), Size(bw, bh))
-                                drawOval(Color.Black, Offset(bx, by), Size(bw, bh), style = Stroke(2f))
+                                drawOval(borderColor, Offset(bx, by), Size(bw, bh), style = Stroke(borderWidth))
                             }
                         }
-                        val layout = textMeasurer.measure(b.text, style = TextStyle(color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold))
+                        val tailPts = SharedMangaExtras.computeBalloonTailPoints(bx, by, bw, bh, b.tailDir)
+                        if (tailPts.size == 3) {
+                            val tailPath = Path().apply {
+                                moveTo(tailPts[0].first, tailPts[0].second)
+                                lineTo(tailPts[1].first, tailPts[1].second)
+                                lineTo(tailPts[2].first, tailPts[2].second)
+                                close()
+                            }
+                            drawPath(tailPath, Color.White)
+                            drawPath(tailPath, borderColor, style = Stroke(borderWidth))
+                        }
+                        val fontFam = when (b.fontFamily) {
+                            SharedMangaFontKind.SERIF.id -> FontFamily.Serif
+                            SharedMangaFontKind.MONO.id -> FontFamily.Monospace
+                            else -> FontFamily.SansSerif
+                        }
+                        val scaledSp = (11f * b.fontSizeScale.coerceIn(0.6f, 2f)).sp
+                        val layout = textMeasurer.measure(b.text, style = TextStyle(color = Color.Black, fontSize = scaledSp, fontWeight = FontWeight.Bold, fontFamily = fontFam))
                         drawText(layout, topLeft = Offset(bx + (bw - layout.size.width) * 0.5f, by + (bh - layout.size.height) * 0.5f))
                     }
                 }

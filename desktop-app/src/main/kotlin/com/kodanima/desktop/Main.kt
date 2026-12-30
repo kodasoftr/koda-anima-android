@@ -169,17 +169,29 @@ private fun KodanimaDesktopApp(
                     DesktopStorage.chooseOpenFile("Importar Projeto", "koda2d", "khq", "json")?.let { file ->
                         val text = file.readText(Charsets.UTF_8)
                         val anim = DesktopStorage.fromJson(text, AnimationProject::class.java)
-                        if (anim != null && anim.frames.isNotEmpty()) {
-                            workspace.animProjects.add(anim)
-                            activeAnimIdx = workspace.animProjects.lastIndex
-                            DesktopStorage.save(workspace)
-                            screen = AppScreen.EDITOR
-                        } else {
-                            DesktopStorage.fromJson(text, MangaProject::class.java)?.let { mp ->
-                                workspace.mangaProjects.add(mp)
+                        val manga = DesktopStorage.fromJson(text, MangaProject::class.java)
+                        val scene3d = DesktopStorage.fromJson(text, Studio3DProject::class.java)
+                        val hasAnimFrames = anim != null && ((anim.frames as Any?) as? List<*>)?.isNotEmpty() == true
+                        val hasMangaPages = manga != null && ((manga.pages as Any?) as? List<*>)?.isNotEmpty() == true
+                        val has3dObjs = scene3d != null && ((scene3d.objects as Any?) as? List<*>)?.isNotEmpty() == true
+                        when {
+                            hasAnimFrames && anim != null -> {
+                                workspace.animProjects.add(DesktopStorage.sanitizeAnimationProject(anim))
+                                activeAnimIdx = workspace.animProjects.lastIndex
+                                DesktopStorage.save(workspace)
+                                screen = AppScreen.EDITOR
+                            }
+                            hasMangaPages && manga != null -> {
+                                workspace.mangaProjects.add(DesktopStorage.sanitizeMangaProject(manga))
                                 activeMangaIdx = workspace.mangaProjects.lastIndex
                                 DesktopStorage.save(workspace)
                                 screen = AppScreen.MANGA_EDITOR
+                            }
+                            has3dObjs && scene3d != null -> {
+                                workspace.scene3dProjects.add(DesktopStorage.sanitizeStudio3DProject(scene3d))
+                                active3dIdx = workspace.scene3dProjects.lastIndex
+                                DesktopStorage.save(workspace)
+                                screen = AppScreen.STUDIO_3D
                             }
                         }
                     }

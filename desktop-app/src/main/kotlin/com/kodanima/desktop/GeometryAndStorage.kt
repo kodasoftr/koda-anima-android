@@ -124,6 +124,36 @@ object GeometryOps {
 
         g.color = AwtColor(project.paperArgb, true)
         g.fillRect(0, 0, w, h)
+        val texKind = com.kodanima.shared.animation.SharedPaperTextureKind.fromId(project.paperTextureKind)
+        if (texKind != com.kodanima.shared.animation.SharedPaperTextureKind.NONE) {
+            val step = max(14, w / 48)
+            g.color = AwtColor(40, 36, 52, 22)
+            g.stroke = BasicStroke(max(1f, w * 0.0009f))
+            when (texKind) {
+                com.kodanima.shared.animation.SharedPaperTextureKind.GRID_BLUE -> {
+                    g.color = AwtColor(66, 133, 244, 28)
+                    var xx = 0
+                    while (xx < w) { g.drawLine(xx, 0, xx, h); xx += step }
+                    var yy = 0
+                    while (yy < h) { g.drawLine(0, yy, w, yy); yy += step }
+                }
+                com.kodanima.shared.animation.SharedPaperTextureKind.RULED_NOTE -> {
+                    var yy = step
+                    while (yy < h) { g.drawLine(0, yy, w, yy); yy += step }
+                }
+                else -> {
+                    var yy = step / 2
+                    while (yy < h) {
+                        var xx = step / 2
+                        while (xx < w) {
+                            g.fillRect(xx, yy, 2, 2)
+                            xx += step
+                        }
+                        yy += step
+                    }
+                }
+            }
+        }
 
         for (k in page.panels) {
             val rx = k.x * w
@@ -267,7 +297,7 @@ object GeometryOps {
         val baseColor = AwtColor(ds.colorArgb, true)
         val alpha = (baseColor.alpha / 255f * ds.opacity * layerOpacity).coerceIn(0f, 1f)
         g.color = AwtColor(baseColor.red, baseColor.green, baseColor.blue, (alpha * 255f).toInt())
-        val baseW = if (normalizedCoords && ds.brushSize < 0.25f) ds.brushSize * sx else ds.brushSize * sx
+        val baseW = ds.brushSize * sx
         g.stroke = BasicStroke(max(1f, baseW), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
 
         when (ds.tool) {
@@ -315,6 +345,7 @@ object GeometryOps {
 
 object DesktopStorage {
     private val gson = GsonBuilder().setPrettyPrinting().create()
+    private val compactGson = GsonBuilder().create()
 
     fun configFile(): File {
         val os = System.getProperty("os.name").lowercase()
@@ -328,12 +359,147 @@ object DesktopStorage {
         return File(dir, "workspace.json")
     }
 
+    fun sanitizeAnimationProject(p: AnimationProject): AnimationProject {
+        val rawFrames = (p.frames as Any?) as? List<AnimationFrame>
+        val safeFrames = rawFrames?.map { f ->
+            val rawLayers = (f.layers as Any?) as? List<Layer>
+            val safeLayers = rawLayers?.map { l ->
+                val rawStrokes = (l.strokes as Any?) as? List<DrawingStroke>
+                val safeStrokes = rawStrokes?.map { s ->
+                    val rawPts = (s.points as Any?) as? List<StrokePoint>
+                    s.copy(
+                        tool = (s.tool as Any?) as? String ?: ToolType.PEN.name,
+                        points = (rawPts ?: emptyList()).toMutableList()
+                    )
+                }?.toMutableList() ?: mutableListOf()
+                l.copy(
+                    name = (l.name as Any?) as? String ?: "Camada",
+                    blendMode = (l.blendMode as Any?) as? String ?: "Normal",
+                    strokes = safeStrokes
+                )
+            }?.toMutableList() ?: mutableListOf(Layer(name = "Camada 1"))
+            if (safeLayers.isEmpty()) safeLayers.add(Layer(name = "Camada 1"))
+            f.copy(label = (f.label as Any?) as? String ?: "1", layers = safeLayers)
+        }?.toMutableList() ?: mutableListOf(AnimationFrame())
+        if (safeFrames.isEmpty()) safeFrames.add(AnimationFrame())
+
+        val safeAudio = ((p.audioTrack as Any?) as? AudioTrackInfo) ?: AudioTrackInfo()
+        val safeRef = ((p.referenceTrack as Any?) as? ReferenceTrackInfo) ?: ReferenceTrackInfo()
+        val safeBones = (((p.bones as Any?) as? List<com.kodanima.shared.animation.SharedBone2D>) ?: emptyList()).toMutableList()
+        val safeCam = (((p.cameraKeyframes as Any?) as? List<com.kodanima.shared.animation.SharedCamera2DKeyframe>) ?: emptyList()).toMutableList()
+        val safeLip = (((p.lipSyncCues as Any?) as? List<com.kodanima.shared.animation.SharedLipSyncCue>) ?: emptyList()).toMutableList()
+        return p.copy(
+            name = (p.name as Any?) as? String ?: "Animação",
+            frames = safeFrames,
+            audioTrack = safeAudio,
+            referenceTrack = safeRef,
+            bones = safeBones,
+            cameraKeyframes = safeCam,
+            lipSyncCues = safeLip,
+            paperTextureKind = (p.paperTextureKind as Any?) as? String ?: com.kodanima.shared.animation.SharedPaperTextureKind.NONE.id
+        )
+    }
+
+    fun sanitizeMangaProject(p: MangaProject): MangaProject {
+        val rawPages = (p.pages as Any?) as? List<MangaPage>
+        val safePages = rawPages?.map { pg ->
+            val safePanels = (((pg.panels as Any?) as? List<KomaPanel>) ?: emptyList()).map { k ->
+                k.copy(tonePattern = (k.tonePattern as Any?) as? String ?: com.kodanima.shared.manga.SharedMangaTonePattern.DOTS.id)
+            }.toMutableList()
+            val safeBalloons = (((pg.balloons as Any?) as? List<SpeechBalloon>) ?: emptyList()).map { b ->
+                b.copy(
+                    text = (b.text as Any?) as? String ?: "",
+                    style = (b.style as Any?) as? String ?: com.kodanima.shared.manga.SharedMangaBalloonStyle.OVAL.id,
+                    fontFamily = (b.fontFamily as Any?) as? String ?: com.kodanima.shared.manga.SharedMangaFontKind.SANS.id
+                )
+            }.toMutableList()
+            val rawLayers = (pg.layers as Any?) as? List<Layer>
+            val safeLayers = rawLayers?.map { l ->
+                val rawStrokes = (l.strokes as Any?) as? List<DrawingStroke>
+                l.copy(
+                    name = (l.name as Any?) as? String ?: "Camada",
+                    blendMode = (l.blendMode as Any?) as? String ?: "Normal",
+                    strokes = (rawStrokes ?: emptyList()).map { s ->
+                        val rawPts = (s.points as Any?) as? List<StrokePoint>
+                        s.copy(points = (rawPts ?: emptyList()).toMutableList())
+                    }.toMutableList()
+                )
+            }?.toMutableList() ?: mutableListOf(Layer(name = "Rascunho", opacity = 0.6f), Layer(name = "Arte-Final", opacity = 1f))
+            if (safeLayers.isEmpty()) {
+                safeLayers.add(Layer(name = "Rascunho", opacity = 0.6f))
+                safeLayers.add(Layer(name = "Arte-Final", opacity = 1f))
+            }
+            val safeLegacyStrokes = (((pg.strokes as Any?) as? List<DrawingStroke>) ?: emptyList()).map { s ->
+                val rawPts = (s.points as Any?) as? List<StrokePoint>
+                s.copy(points = (rawPts ?: emptyList()).toMutableList())
+            }.toMutableList()
+            pg.copy(
+                title = (pg.title as Any?) as? String ?: "Página",
+                panels = safePanels,
+                balloons = safeBalloons,
+                layers = safeLayers,
+                strokes = safeLegacyStrokes
+            )
+        }?.toMutableList() ?: mutableListOf(MangaPage())
+        if (safePages.isEmpty()) safePages.add(MangaPage())
+        return p.copy(
+            name = (p.name as Any?) as? String ?: "Mangá",
+            paperTextureKind = (p.paperTextureKind as Any?) as? String ?: com.kodanima.shared.animation.SharedPaperTextureKind.NONE.id,
+            pages = safePages
+        )
+    }
+
+    fun sanitizeStudio3DProject(p: Studio3DProject): Studio3DProject {
+        val rawObjs = (p.objects as Any?) as? List<Saved3DObjectState>
+        val safeObjs = rawObjs?.map { o ->
+            val safeGraph = ((o.shaderGraph as Any?) as? com.kodanima.shared.studio3d.SharedMaterialNodeGraph)
+                ?: com.kodanima.shared.studio3d.SharedMaterialNodeGraph(colorA = o.colorArgb, metallic = o.metallic, roughness = o.roughness)
+            o.copy(
+                name = (o.name as Any?) as? String ?: "Objeto 3D",
+                primitiveKind = (o.primitiveKind as Any?) as? String ?: com.kodanima.shared.studio3d.Shared3DPrimitiveKind.CUBE.id,
+                shaderGraph = safeGraph
+            )
+        }?.toMutableList() ?: mutableListOf()
+        return p.copy(name = (p.name as Any?) as? String ?: "Cena 3D", objects = safeObjs)
+    }
+
+    private fun sanitizeWorkspace(ws: SavedDesktopWorkspace): SavedDesktopWorkspace {
+        val rawPrefs = ((ws.prefs as Any?) as? DesktopPreferences) ?: DesktopPreferences()
+        val safePrefs = rawPrefs.copy(
+            workspaceMode = (rawPrefs.workspaceMode as Any?) as? String ?: WorkspaceMode.KODANIMA_MOD.name,
+            timelineLayout = (rawPrefs.timelineLayout as Any?) as? String ?: TimelineLayoutMode.HERITAGE_PROFISSIONAL.name,
+            artistName = (rawPrefs.artistName as Any?) as? String ?: "Artista Kodanima",
+            artistId = (rawPrefs.artistId as Any?) as? String ?: java.util.UUID.randomUUID().toString().take(8),
+            preferredVideoEncoder = (rawPrefs.preferredVideoEncoder as Any?) as? String ?: VideoExportEncoder.AUTO.name,
+            languageCode = (rawPrefs.languageCode as Any?) as? String ?: com.kodanima.shared.canvas.SharedAppLanguage.PT_BR.code,
+            brushParams = ((rawPrefs.brushParams as Any?) as? com.kodanima.shared.animation.SharedBrushStudioParams)
+                ?: com.kodanima.shared.animation.SharedBrushStudioParams()
+        )
+        val safeAnims = (((ws.animProjects as Any?) as? List<AnimationProject>) ?: emptyList())
+            .map { sanitizeAnimationProject(it) }.toMutableList()
+        if (safeAnims.isEmpty()) safeAnims.add(AnimationProject())
+        val safeMangas = (((ws.mangaProjects as Any?) as? List<MangaProject>) ?: emptyList())
+            .map { sanitizeMangaProject(it) }.toMutableList()
+        if (safeMangas.isEmpty()) safeMangas.add(MangaProject())
+        val safe3d = (((ws.scene3dProjects as Any?) as? List<Studio3DProject>) ?: emptyList())
+            .map { sanitizeStudio3DProject(it) }.toMutableList()
+        if (safe3d.isEmpty()) safe3d.add(Studio3DProject())
+        val safeSymbols = (((ws.symbols as Any?) as? List<com.kodanima.shared.animation.SharedSymbolDef>) ?: emptyList()).toMutableList()
+        return SavedDesktopWorkspace(
+            prefs = safePrefs,
+            animProjects = safeAnims,
+            mangaProjects = safeMangas,
+            scene3dProjects = safe3d,
+            symbols = safeSymbols
+        )
+    }
+
     fun load(): SavedDesktopWorkspace {
         val file = configFile()
         if (file.exists()) {
             runCatching {
                 val parsed = gson.fromJson(file.readText(Charsets.UTF_8), SavedDesktopWorkspace::class.java)
-                if (parsed != null) return parsed
+                if (parsed != null) return sanitizeWorkspace(parsed)
             }
         }
         return SavedDesktopWorkspace()
@@ -346,6 +512,7 @@ object DesktopStorage {
     }
 
     fun toJson(obj: Any): String = gson.toJson(obj)
+    fun toCompactJson(obj: Any): String = compactGson.toJson(obj)
     fun <T> fromJson(json: String, clazz: Class<T>): T? = runCatching { gson.fromJson(json, clazz) }.getOrNull()
 
     fun chooseSaveFile(title: String, defaultName: String, ext: String): File? {

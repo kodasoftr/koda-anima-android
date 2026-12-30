@@ -7,6 +7,7 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
@@ -67,9 +68,11 @@ class DesktopCoopNetwork {
         if (discoveryRunning.getAndSet(true)) return
         Thread {
             runCatching {
-                DatagramSocket(UDP_PORT).use { sock ->
+                DatagramSocket(null).use { sock ->
+                    sock.reuseAddress = true
                     sock.broadcast = true
                     sock.soTimeout = 1000
+                    sock.bind(InetSocketAddress(UDP_PORT))
                     val buf = ByteArray(2048)
                     while (discoveryRunning.get()) {
                         try {
@@ -114,7 +117,10 @@ class DesktopCoopNetwork {
 
         Thread {
             try {
-                val ss = ServerSocket(TCP_PORT)
+                val ss = ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(TCP_PORT))
+                }
                 serverSocket = ss
                 events.add(CoopEvent.Log("Host ativo em $ip:$TCP_PORT ($roomName)"))
                 startBeaconSender(roomName, artistId, artistName, fps, frameCount)
@@ -140,7 +146,7 @@ class DesktopCoopNetwork {
                                 }
                                 handleIncomingLine(line)
                                 peerWriters.forEach { (id, w) ->
-                                    if (id != pid) runCatching { w.println(line) }
+                                    if (id != pid) runCatching { synchronized(w) { w.println(line) } }
                                 }
                             }
                         } finally {
@@ -162,7 +168,10 @@ class DesktopCoopNetwork {
                 DatagramSocket().use { sock ->
                     sock.broadcast = true
                     val bcast = InetAddress.getByName("255.255.255.255")
-                    val payload = "$BEACON_PREFIX|$id|$roomName|$hostName|$TCP_PORT|$fps|$frames".toByteArray(Charsets.UTF_8)
+                    val safeId = id.replace("|", "_").replace("\n", " ").replace("\r", " ")
+                    val safeRoom = roomName.replace("|", " ").replace("\n", " ").replace("\r", " ")
+                    val safeHost = hostName.replace("|", " ").replace("\n", " ").replace("\r", " ")
+                    val payload = "$BEACON_PREFIX|$safeId|$safeRoom|$safeHost|$TCP_PORT|$fps|$frames".toByteArray(Charsets.UTF_8)
                     while (running.get() && isHosting) {
                         runCatching { sock.send(DatagramPacket(payload, payload.size, bcast, UDP_PORT)) }
                         Thread.sleep(2000)
@@ -184,7 +193,8 @@ class DesktopCoopNetwork {
                 isConnected = true
                 activeRoomName = "$ip:$port"
                 events.add(CoopEvent.Log("Conectado em $ip:$port"))
-                clientWriter?.println("HELLO|$artistName")
+                val safeArtist = artistName.replace("|", " ").replace("\n", " ").replace("\r", " ")
+                clientWriter?.let { w -> synchronized(w) { w.println("HELLO|$safeArtist") } }
                 val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
                 while (running.get()) {
                     val line = try {
@@ -204,7 +214,7 @@ class DesktopCoopNetwork {
     }
 
     fun sendStroke(frameIdx: Int, layerIdx: Int, stroke: DrawingStroke) {
-        val json = DesktopStorage.toJson(stroke).replace("\n", " ")
+        val json = DesktopStorage.toCompactJson(stroke).replace("\n", " ")
         broadcastLine("STROKE|$frameIdx|$layerIdx|$json")
     }
 
@@ -218,9 +228,9 @@ class DesktopCoopNetwork {
 
     private fun broadcastLine(line: String) {
         if (isHosting) {
-            peerWriters.values.forEach { runCatching { it.println(line) } }
+            peerWriters.values.forEach { w -> runCatching { synchronized(w) { w.println(line) } } }
         } else {
-            clientWriter?.let { runCatching { it.println(line) } }
+            clientWriter?.let { w -> runCatching { synchronized(w) { w.println(line) } } }
         }
     }
 

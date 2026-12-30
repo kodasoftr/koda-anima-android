@@ -289,7 +289,8 @@ data class Saved3DObjectState(
     var metallic: Float = 0.2f,
     var roughness: Float = 0.42f,
     var visible: Boolean = true,
-    var shaderGraph: SharedMaterialNodeGraph = SharedMaterialNodeGraph()
+    var shaderGraph: SharedMaterialNodeGraph = SharedMaterialNodeGraph(),
+    var uvTextureBase64: String? = null
 )
 
 data class Studio3DProject(

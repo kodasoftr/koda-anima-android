@@ -110,7 +110,8 @@ object Shared3DMath {
         light: Shared3DLight,
         shadingMode: Shared3DShadingMode,
         viewportW: Float,
-        viewportH: Float
+        viewportH: Float,
+        objectTextures: Map<String, SharedTextureCanvas> = emptyMap()
     ): List<SharedProjectedTriangle> {
         if (viewportW < 8f || viewportH < 8f) return emptyList()
         val eye = cameraPosition(cam)
@@ -121,16 +122,18 @@ object Shared3DMath {
             if (!obj.visible) continue
             val isSelected = obj.id == selectedId
             val mesh = obj.mesh
+            val tex = objectTextures[obj.id]
             val worldVerts = Array(mesh.vertices.size) { i -> transformLocalToWorld(mesh.vertices[i], obj) }
             val projVerts = Array(worldVerts.size) { i -> projectWorldPoint(worldVerts[i], cam, viewportW, viewportH) }
 
-            val baseR = ((obj.material.baseColorArgb ushr 16) and 0xFF) / 255f
-            val baseG = ((obj.material.baseColorArgb ushr 8) and 0xFF) / 255f
-            val baseB = (obj.material.baseColorArgb and 0xFF) / 255f
+            val fallbackR = ((obj.material.baseColorArgb ushr 16) and 0xFF) / 255f
+            val fallbackG = ((obj.material.baseColorArgb ushr 8) and 0xFF) / 255f
+            val fallbackB = (obj.material.baseColorArgb and 0xFF) / 255f
             val wireArgb = if (isSelected) 0xFF00E5FF.toInt() else 0x8814161E.toInt()
 
             for (face in mesh.faces) {
                 val idxs = face.indices
+                val uvIdxs = face.uvIndices
                 if (idxs.size < 3) continue
                 val i0 = idxs[0]
                 if (i0 !in worldVerts.indices) continue
@@ -165,6 +168,22 @@ object Shared3DMath {
                             (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
                         }
                         else -> {
+                            val uv0 = if (tex != null && uvIdxs.isNotEmpty()) mesh.uvs.getOrNull(uvIdxs[0]) else null
+                            val uv1 = if (tex != null && uvIdxs.size > t) mesh.uvs.getOrNull(uvIdxs[t]) else null
+                            val uv2 = if (tex != null && uvIdxs.size > t + 1) mesh.uvs.getOrNull(uvIdxs[t + 1]) else null
+                            val baseR: Float
+                            val baseG: Float
+                            val baseB: Float
+                            if (tex != null && uv0 != null && uv1 != null && uv2 != null) {
+                                val sampled = tex.sampleUv((uv0.u + uv1.u + uv2.u) / 3f, (uv0.v + uv1.v + uv2.v) / 3f)
+                                baseR = ((sampled ushr 16) and 0xFF) / 255f
+                                baseG = ((sampled ushr 8) and 0xFF) / 255f
+                                baseB = (sampled and 0xFF) / 255f
+                            } else {
+                                baseR = fallbackR
+                                baseG = fallbackG
+                                baseB = fallbackB
+                            }
                             val ndl = max(0f, if (obj.material.doubleSided) abs(dot(normal, lightDir)) else dot(normal, lightDir))
                             val halfVec = normalize(lightDir + viewDir)
                             val specPower = (1f - obj.material.roughness.coerceIn(0.05f, 0.98f)) * 48f + 4f

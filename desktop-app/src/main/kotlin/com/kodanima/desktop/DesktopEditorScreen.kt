@@ -316,12 +316,38 @@ fun DesktopEditorScreen(
     val isKodanimaMod = workspaceMode == WorkspaceMode.KODANIMA_MOD
     val isClip = workspaceMode == WorkspaceMode.CLIP_MODE
     val isClipNeo = workspaceMode == WorkspaceMode.CLIP_NEO
+    val anyModalOpen = commandPaletteOpen || projectPropsOpen || brushStudioOpen || paperTextureOpen ||
+        filterDialogOpen || rigDialogOpen || lipSyncCameraOpen || symbolsOpen || shortcutsOpen ||
+        threeWheelOpen || exportDialogOpen || colorPickerOpen || pendingTextPos != null
+
+    LaunchedEffect(anyModalOpen) {
+        if (anyModalOpen) spaceHeld = false
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.bg)
             .onPreviewKeyEvent { evt ->
+                if (anyModalOpen) {
+                    if (evt.type == KeyEventType.KeyDown && evt.key == Key.Escape) {
+                        commandPaletteOpen = false
+                        projectPropsOpen = false
+                        brushStudioOpen = false
+                        paperTextureOpen = false
+                        filterDialogOpen = false
+                        rigDialogOpen = false
+                        lipSyncCameraOpen = false
+                        symbolsOpen = false
+                        shortcutsOpen = false
+                        threeWheelOpen = false
+                        exportDialogOpen = false
+                        colorPickerOpen = false
+                        pendingTextPos = null
+                        return@onPreviewKeyEvent true
+                    }
+                    return@onPreviewKeyEvent false
+                }
                 if (evt.key == Key.Spacebar) {
                     spaceHeld = evt.type == KeyEventType.KeyDown
                 }

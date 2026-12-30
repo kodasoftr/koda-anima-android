@@ -81,13 +81,17 @@ import java.awt.Color as AwtColor
 import java.awt.Polygon
 import java.awt.RenderingHints
 import java.awt.image.BufferedImage
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.util.Base64
 import java.util.UUID
 import javax.imageio.ImageIO
 import kotlin.math.roundToInt
 
 private fun Saved3DObjectState.toRuntimeObject(): Shared3DObject {
-    val mesh = if (!customObjText.isNullOrBlank()) {
-        Shared3DMeshLibrary.parseObj(customObjText!!, name)
+    val objText = customObjText
+    val mesh = if (!objText.isNullOrBlank()) {
+        Shared3DMeshLibrary.parseObj(objText, name)
     } else {
         val kind = Shared3DPrimitiveKind.entries.firstOrNull { it.id == primitiveKind } ?: Shared3DPrimitiveKind.CUBE
         Shared3DMeshLibrary.createPrimitive(kind)
@@ -144,24 +148,80 @@ fun DesktopStudio3DScreen(
     var shiftHeld by remember { mutableStateOf(false) }
     var lastTriangles by remember { mutableStateOf<List<SharedProjectedTriangle>>(emptyList()) }
     var viewportSize by remember { mutableStateOf(Size(800f, 600f)) }
-    val uvTextures = remember(project.id) { mutableMapOf<String, SharedTextureCanvas>() }
+    val uvTextures = remember(project.id) {
+        mutableMapOf<String, SharedTextureCanvas>().apply {
+            project.objects.forEach { state ->
+                val b64 = state.uvTextureBase64
+                if (!b64.isNullOrBlank()) {
+                    runCatching {
+                        val bytes = Base64.getDecoder().decode(b64)
+                        val img = ImageIO.read(ByteArrayInputStream(bytes)) ?: return@runCatching
+                        val canvas = SharedTextureCanvas(img.width, img.height, state.colorArgb)
+                        img.getRGB(0, 0, img.width, img.height, canvas.pixels, 0, img.width)
+                        put(state.id, canvas)
+                    }
+                } else {
+                    val sg = state.shaderGraph
+                    if (sg != null && sg.pattern != SharedShaderPattern.SOLID) {
+                        val canvas = SharedTextureCanvas(96, 96, state.colorArgb)
+                        sg.bakeToTexture(canvas)
+                        put(state.id, canvas)
+                    }
+                }
+            }
+        }
+    }
+    val dirtyTextures = remember(project.id) { mutableSetOf<String>() }
+    val shaderGraphs = remember(project.id) {
+        mutableMapOf<String, SharedMaterialNodeGraph>().apply {
+            project.objects.forEach { state ->
+                val sg = state.shaderGraph
+                put(state.id, sg ?: SharedMaterialNodeGraph(colorA = state.colorArgb, metallic = state.metallic, roughness = state.roughness))
+            }
+        }
+    }
     var uvPaintColor by remember { mutableIntStateOf(0xFF00E5FF.toInt()) }
     var uvBrushPx by remember { mutableStateOf(6f) }
-    var shaderGraph by remember(selectedId) {
-        mutableStateOf(
-            project.objects.firstOrNull { it.id == selectedId }?.shaderGraph
-                ?: SharedMaterialNodeGraph(colorA = objects.firstOrNull { it.id == selectedId }?.material?.baseColorArgb ?: 0xFF987EDC.toInt())
-        )
-    }
 
     fun getOrCreateTexture(obj: Shared3DObject): SharedTextureCanvas =
         uvTextures.getOrPut(obj.id) { SharedTextureCanvas(96, 96, obj.material.baseColorArgb) }
 
+    fun getShaderGraph(obj: Shared3DObject): SharedMaterialNodeGraph =
+        shaderGraphs.getOrPut(obj.id) {
+            SharedMaterialNodeGraph(colorA = obj.material.baseColorArgb, metallic = obj.material.metallic, roughness = obj.material.roughness)
+        }
+
+    fun updateShaderGraph(obj: Shared3DObject, next: SharedMaterialNodeGraph, updateBaseColor: Boolean = false) {
+        shaderGraphs[obj.id] = next
+        val tex = getOrCreateTexture(obj)
+        next.bakeToTexture(tex)
+        dirtyTextures.add(obj.id)
+        if (updateBaseColor) {
+            obj.material = obj.material.copy(baseColorArgb = next.evaluateAtUv(0.5f, 0.5f))
+        }
+        sceneTick++
+    }
+
+    fun encodeTexturePngBase64(tex: SharedTextureCanvas): String? = runCatching {
+        val img = BufferedImage(tex.width, tex.height, BufferedImage.TYPE_INT_ARGB)
+        img.setRGB(0, 0, tex.width, tex.height, tex.pixels, 0, tex.width)
+        val baos = ByteArrayOutputStream()
+        ImageIO.write(img, "PNG", baos)
+        Base64.getEncoder().encodeToString(baos.toByteArray())
+    }.getOrNull()
+
     fun persistAll() {
+        val previousTextures = project.objects.associate { it.id to it.uvTextureBase64 }
         project.objects.clear()
         objects.forEach { o ->
             val existing = Saved3DObjectState(id = o.id, primitiveKind = o.primitiveKind)
             syncStateFromRuntime(existing, o)
+            existing.shaderGraph = getShaderGraph(o).copy(metallic = o.material.metallic, roughness = o.material.roughness)
+            existing.uvTextureBase64 = if (o.id in dirtyTextures) {
+                uvTextures[o.id]?.let { encodeTexturePngBase64(it) }
+            } else {
+                previousTextures[o.id]
+            }
             if (o.primitiveKind == "OBJ") {
                 existing.customObjText = Shared3DMeshLibrary.exportObj(o)
             }
@@ -259,7 +319,7 @@ fun DesktopStudio3DScreen(
                         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
                         g.color = AwtColor(0xFF10121A.toInt(), true)
                         g.fillRect(0, 0, 1280, 720)
-                        val tris = Shared3DMath.buildRenderList(objects, null, cam, light, shading, 1280f, 720f)
+                        val tris = Shared3DMath.buildRenderList(objects, null, cam, light, shading, 1280f, 720f, uvTextures)
                         tris.forEach { t ->
                             val poly = Polygon(intArrayOf(t.x0.roundToInt(), t.x1.roundToInt(), t.x2.roundToInt()), intArrayOf(t.y0.roundToInt(), t.y1.roundToInt(), t.y2.roundToInt()), 3)
                             if ((t.fillArgb ushr 24) > 0) {
@@ -322,10 +382,20 @@ fun DesktopStudio3DScreen(
                                 Text(o.name, fontSize = 10.5.sp, color = palette.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                 Icon(Icons.Default.ContentCopy, null, tint = palette.textDim, modifier = Modifier.size(13.dp).clickable {
                                     val copy = o.copy(id = UUID.randomUUID().toString(), name = "${o.name} Cópia", posX = o.posX + 0.8f, material = o.material.copy())
+                                    shaderGraphs[copy.id] = getShaderGraph(o).copy()
+                                    uvTextures[o.id]?.let { srcTex ->
+                                        val dstTex = SharedTextureCanvas(srcTex.width, srcTex.height, o.material.baseColorArgb)
+                                        srcTex.pixels.copyInto(dstTex.pixels)
+                                        uvTextures[copy.id] = dstTex
+                                        dirtyTextures.add(copy.id)
+                                    }
                                     objects.add(copy); selectedId = copy.id; sceneTick++
                                 })
                                 Icon(Icons.Default.Delete, null, tint = palette.danger, modifier = Modifier.size(13.dp).clickable {
                                     objects.removeAll { it.id == o.id }
+                                    uvTextures.remove(o.id)
+                                    shaderGraphs.remove(o.id)
+                                    dirtyTextures.remove(o.id)
                                     if (selectedId == o.id) selectedId = objects.firstOrNull()?.id
                                     sceneTick++
                                 })
@@ -395,7 +465,7 @@ fun DesktopStudio3DScreen(
                         if (c != null && d != null) drawLine(if (i == 0) Color(0x88FF5E7E) else gridColor, Offset(c.x, c.y), Offset(d.x, d.y), if (i == 0) 1.6f else 1f)
                     }
 
-                    val tris = Shared3DMath.buildRenderList(objects, selectedId, cam, light, shading, size.width, size.height)
+                    val tris = Shared3DMath.buildRenderList(objects, selectedId, cam, light, shading, size.width, size.height, uvTextures)
                     lastTriangles = tris
 
                     val path = Path()
@@ -450,7 +520,7 @@ fun DesktopStudio3DScreen(
                                             val u = (p.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                                             val v = 1f - (p.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
                                             tex.paintDisc(u, v, uvBrushPx, uvPaintColor)
-                                            selectedObj.material = selectedObj.material.copy(baseColorArgb = tex.sampleUv(0.5f, 0.5f))
+                                            dirtyTextures.add(selectedObj.id)
                                             lastUv = u to v
                                             sceneTick++
                                         },
@@ -460,7 +530,7 @@ fun DesktopStudio3DScreen(
                                             val v = 1f - (ch.position.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
                                             val prev = lastUv ?: (u to v)
                                             tex.paintLine(prev.first, prev.second, u, v, uvBrushPx, uvPaintColor)
-                                            selectedObj.material = selectedObj.material.copy(baseColorArgb = tex.sampleUv(0.5f, 0.5f))
+                                            dirtyTextures.add(selectedObj.id)
                                             lastUv = u to v
                                             sceneTick++
                                         },
@@ -490,7 +560,7 @@ fun DesktopStudio3DScreen(
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            OutlinedButton(onClick = { tex.fillCheckerboard(); sceneTick++ }, modifier = Modifier.weight(1f)) { Text("Xadrez", fontSize = 9.5.sp) }
+                            OutlinedButton(onClick = { tex.fillCheckerboard(); dirtyTextures.add(selectedObj.id); sceneTick++ }, modifier = Modifier.weight(1f)) { Text("Xadrez", fontSize = 9.5.sp) }
                             OutlinedButton(onClick = {
                                 DesktopStorage.chooseSaveFile("Exportar Textura UV PNG", "${selectedObj.name}_uv.png", "png")?.let { f ->
                                     val img = BufferedImage(tex.width, tex.height, BufferedImage.TYPE_INT_ARGB)
@@ -501,15 +571,14 @@ fun DesktopStudio3DScreen(
                             }, modifier = Modifier.weight(1f)) { Text("Salvar PNG", fontSize = 9.5.sp) }
                         }
                     } else if (inspectorTab == 2 && selectedObj != null) {
+                        val _t = sceneTick
+                        val sg = getShaderGraph(selectedObj)
                         Text("Editor de Nós Shader (Procedural)", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.accent)
                         Row(horizontalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
                             SharedShaderPattern.entries.forEach { pat ->
-                                val sel = shaderGraph.pattern == pat
+                                val sel = sg.pattern == pat
                                 Box(Modifier.clip(RoundedCornerShape(5.dp)).background(if (sel) palette.accent else palette.panelAlt).clickable {
-                                    shaderGraph = shaderGraph.copy(pattern = pat)
-                                    shaderGraph.bakeToTexture(getOrCreateTexture(selectedObj))
-                                    selectedObj.material = selectedObj.material.copy(baseColorArgb = shaderGraph.evaluateAtUv(0.5f, 0.5f))
-                                    sceneTick++
+                                    updateShaderGraph(selectedObj, sg.copy(pattern = pat), updateBaseColor = true)
                                 }.padding(horizontal = 6.dp, vertical = 4.dp)) {
                                     Text(pat.labelPt, fontSize = 9.sp, color = if (sel) palette.accentFg else palette.text)
                                 }
@@ -519,31 +588,29 @@ fun DesktopStudio3DScreen(
                             val cw = size.width / 18f; val ch = size.height / 10f
                             for (gy in 0 until 10) {
                                 for (gx in 0 until 18) {
-                                    drawRect(Color(shaderGraph.evaluateAtUv(gx / 17f, 1f - gy / 9f)), Offset(gx * cw, gy * ch), Size(cw + 0.5f, ch + 0.5f))
+                                    drawRect(Color(sg.evaluateAtUv(gx / 17f, 1f - gy / 9f)), Offset(gx * cw, gy * ch), Size(cw + 0.5f, ch + 0.5f))
                                 }
                             }
                         }
                         Text("Cor A", fontSize = 10.sp, color = palette.textDim)
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
                             STUDIO3D_SWATCHES.forEach { sw ->
-                                Box(Modifier.size(18.dp).clip(CircleShape).background(Color(sw)).border(if (shaderGraph.colorA == sw) 2.dp else 1.dp, palette.text, CircleShape).clickable {
-                                    shaderGraph = shaderGraph.copy(colorA = sw); shaderGraph.bakeToTexture(getOrCreateTexture(selectedObj))
-                                    selectedObj.material = selectedObj.material.copy(baseColorArgb = shaderGraph.evaluateAtUv(0.5f, 0.5f)); sceneTick++
+                                Box(Modifier.size(18.dp).clip(CircleShape).background(Color(sw)).border(if (sg.colorA == sw) 2.dp else 1.dp, palette.text, CircleShape).clickable {
+                                    updateShaderGraph(selectedObj, sg.copy(colorA = sw), updateBaseColor = true)
                                 })
                             }
                         }
                         Text("Cor B", fontSize = 10.sp, color = palette.textDim)
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
                             STUDIO3D_SWATCHES.forEach { sw ->
-                                Box(Modifier.size(18.dp).clip(CircleShape).background(Color(sw)).border(if (shaderGraph.colorB == sw) 2.dp else 1.dp, palette.text, CircleShape).clickable {
-                                    shaderGraph = shaderGraph.copy(colorB = sw); shaderGraph.bakeToTexture(getOrCreateTexture(selectedObj))
-                                    selectedObj.material = selectedObj.material.copy(baseColorArgb = shaderGraph.evaluateAtUv(0.5f, 0.5f)); sceneTick++
+                                Box(Modifier.size(18.dp).clip(CircleShape).background(Color(sw)).border(if (sg.colorB == sw) 2.dp else 1.dp, palette.text, CircleShape).clickable {
+                                    updateShaderGraph(selectedObj, sg.copy(colorB = sw), updateBaseColor = true)
                                 })
                             }
                         }
-                        Text("Escala: ${shaderGraph.scale.roundToInt()} • Mix: ${(shaderGraph.mixFactor * 100).roundToInt()}%", fontSize = 10.sp, color = palette.textDim)
-                        Slider(value = shaderGraph.scale, onValueChange = { shaderGraph = shaderGraph.copy(scale = it); shaderGraph.bakeToTexture(getOrCreateTexture(selectedObj)); sceneTick++ }, valueRange = 1f..20f)
-                        Slider(value = shaderGraph.mixFactor, onValueChange = { shaderGraph = shaderGraph.copy(mixFactor = it); shaderGraph.bakeToTexture(getOrCreateTexture(selectedObj)); selectedObj.material = selectedObj.material.copy(baseColorArgb = shaderGraph.evaluateAtUv(0.5f, 0.5f)); sceneTick++ }, valueRange = 0f..1f)
+                        Text("Escala: ${sg.scale.roundToInt()} • Mix: ${(sg.mixFactor * 100).roundToInt()}%", fontSize = 10.sp, color = palette.textDim)
+                        Slider(value = sg.scale, onValueChange = { updateShaderGraph(selectedObj, sg.copy(scale = it)) }, valueRange = 1f..20f)
+                        Slider(value = sg.mixFactor, onValueChange = { updateShaderGraph(selectedObj, sg.copy(mixFactor = it), updateBaseColor = true) }, valueRange = 0f..1f)
                     } else if (selectedObj != null) {
                         val _t = sceneTick
                         Text(selectedObj.name, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = palette.text)
@@ -566,7 +633,13 @@ fun DesktopStudio3DScreen(
                                 Box(
                                     Modifier.size(20.dp).clip(CircleShape).background(Color(sw))
                                         .border(if (selectedObj.material.baseColorArgb == sw) 2.dp else 1.dp, if (selectedObj.material.baseColorArgb == sw) palette.text else palette.border, CircleShape)
-                                        .clickable { selectedObj.material = selectedObj.material.copy(baseColorArgb = sw); sceneTick++ }
+                                        .clickable {
+                                            selectedObj.material = selectedObj.material.copy(baseColorArgb = sw)
+                                            uvTextures.remove(selectedObj.id)
+                                            dirtyTextures.add(selectedObj.id)
+                                            shaderGraphs[selectedObj.id] = getShaderGraph(selectedObj).copy(colorA = sw, pattern = SharedShaderPattern.SOLID)
+                                            sceneTick++
+                                        }
                                 )
                             }
                         }
