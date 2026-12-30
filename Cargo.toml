@@ -1,26 +1,19 @@
 [workspace]
 resolver = "2"
-# Nota de retrocompatibilidade Android:
-# `rust-core/` permanece no caminho original para preservar `rust-core/build-ndk.sh`,
-# assinaturas JNI e o build Gradle de `:app` sem qualquer quebra.
+# Nota de arquitetura:
+# O tradutor de interface em Rust (rust-desktop / desktop-ui / engine-ui / platforms) foi REMOVIDO.
+# A interface Desktop (Windows & Linux) agora roda diretamente em Kotlin + Compose Multiplatform (`:desktop-app`).
+# Este workspace mantém exclusivamente o motor nativo Rust (`rust-core/` + HAL + facade),
+# 100% compatível com Android NDK (`android-jni`) e bibliotecas nativas Desktop (`desktop-native`).
 members = [
     "rust-core",
     "crates/platform-hal",
     "crates/engine-core",
-    "crates/engine-ui",
-    "crates/desktop-ui",
-    "platforms/windows",
-    "platforms/debian",
-    "rust-desktop",
 ]
 
-# Membros compilados por padrão em desktop (`cargo build --workspace` não exige NDK Android).
 default-members = [
     "crates/platform-hal",
     "crates/engine-core",
-    "crates/engine-ui",
-    "crates/desktop-ui",
-    "rust-desktop",
 ]
 
 [workspace.package]
@@ -33,11 +26,7 @@ license = "Proprietary"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 uuid = { version = "1.11", features = ["v4"] }
-egui = "0.29"
-eframe = { version = "0.29", default-features = false, features = ["wgpu", "default_fonts", "persistence"] }
-ab_glyph = "0.2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
-rfd = "0.15"
 flate2 = "1.0"
 base64 = "0.22"
 

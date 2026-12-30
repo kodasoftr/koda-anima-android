@@ -1,33 +1,28 @@
 package com.kodanima.desktop
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberWindowState
 import com.kodanima.hw.linux.LinuxAccelerationConfigurator
 import com.kodanima.hw.linux.LinuxHardwareDetector
 import com.kodanima.hw.windows.WindowsAccelerationConfigurator
 import com.kodanima.hw.windows.WindowsHardwareDetector
 import com.kodanima.shared.HardwareAccelerationProfile
 import com.kodanima.shared.detectPlatformName
-import java.io.File
+import kotlinx.coroutines.delay
 
 private fun bootstrapHardwareAcceleration(): HardwareAccelerationProfile {
     return when (detectPlatformName()) {
@@ -35,90 +30,195 @@ private fun bootstrapHardwareAcceleration(): HardwareAccelerationProfile {
             val report = WindowsAccelerationConfigurator.applySystemProperties(WindowsHardwareDetector.detect())
             WindowsHardwareDetector.toSharedProfile(report)
         }
-        "linux" -> {
+        else -> {
             val report = LinuxAccelerationConfigurator.applySystemProperties(LinuxHardwareDetector.detect())
             LinuxHardwareDetector.toSharedProfile(report)
         }
-        else -> {
-            val report = LinuxHardwareDetector.detect()
-            LinuxHardwareDetector.toSharedProfile(report)
-        }
     }
 }
 
-private fun findNativeRustBinary(): File? {
-    val isWin = detectPlatformName() == "windows"
-    val exeName = if (isWin) "kodanima-2d.exe" else "kodanima-2d"
-    val candidates = listOf(
-        File("rust-desktop/target/release/$exeName"),
-        File("../rust-desktop/target/release/$exeName"),
-        File("rust-desktop/dist-windows/$exeName"),
-        File("/usr/bin/$exeName"),
-        File(exeName)
-    )
-    return candidates.firstOrNull { it.exists() && it.canExecute() }
-}
-
+/**
+ * Direct Kotlin + Compose Multiplatform (Skia JVM) Desktop Application for Windows & Linux!
+ * The old Rust egui UI translator has been completely removed.
+ */
 fun main() {
     val hwProfile = bootstrapHardwareAcceleration()
-    val nativeBin = findNativeRustBinary()
-
-    // Se o binário nativo Rust (DirectX/Vulkan/Mesa) já foi compilado, inicia diretamente!
-    if (nativeBin != null) {
-        ProcessBuilder(nativeBin.absolutePath)
-            .inheritIO()
-            .start()
-        return
-    }
+    val savedWorkspace = DesktopStorage.load()
 
     application {
+        val windowState = rememberWindowState(width = 1320.dp, height = 780.dp)
         Window(
-            onCloseRequest = ::exitApplication,
-            title = "Kodanima 2D Studio — Launcher (${hwProfile.platform} • ${hwProfile.backend.name})"
+            onCloseRequest = {
+                DesktopStorage.save(savedWorkspace)
+                exitApplication()
+            },
+            state = windowState,
+            title = "Kodanima 2D Studio — ${hwProfile.platform} (${hwProfile.backend.name})"
         ) {
-            DesktopLauncherApp(hwProfile)
+            KodanimaDesktopApp(savedWorkspace, hwProfile)
         }
     }
 }
 
 @Composable
-private fun DesktopLauncherApp(hw: HardwareAccelerationProfile) {
-    var status by remember { mutableStateOf("Compile rust-desktop para abrir a interface nativa 100% em Rust.") }
-    val isWin = hw.platform == "windows"
+private fun KodanimaDesktopApp(
+    workspace: SavedDesktopWorkspace,
+    hw: HardwareAccelerationProfile
+) {
+    var screen by remember { mutableStateOf(AppScreen.HOME) }
+    var activeAnimIdx by remember { mutableIntStateOf(0) }
+    var activeMangaIdx by remember { mutableIntStateOf(0) }
+    var themeTick by remember { mutableIntStateOf(0) }
+    val prefs = workspace.prefs
 
-    MaterialTheme(colorScheme = darkColorScheme()) {
-        Surface(modifier = Modifier.fillMaxSize().background(Color(0xFF14151A))) {
-            Column(
-                modifier = Modifier.fillMaxSize().padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text("Kodanima 2D Studio — Desktop Launcher", style = MaterialTheme.typography.headlineSmall)
-                Text("A interface desktop oficial agora foi transcrita 100% para Rust nativo (eframe/egui + wgpu) em rust-desktop/.")
-                Text("Plataforma: ${hw.platform} • CPU: ${hw.cpuName} (${hw.cpuCores} threads)")
-                Text("GPU: ${hw.gpuName} [${hw.gpuVendor}] • Backend: ${hw.backend.name}")
-                Text("Direct3D: ${hw.direct3DAvailable} • Vulkan: ${hw.vulkanAvailable} • OpenGL: ${hw.openGlAvailable}")
-                hw.mesaDriver?.let { Text("Mesa driver: $it") }
-                Text("Cooperação Android compatível: TCP 8765 (canvas) • UDP 8766 (beacon) • TCP 8767 (controle) • mDNS _kodanima._tcp.local.")
-                Text(
-                    if (isWin) "Build Windows (.exe DirectX/Vulkan): powershell -ExecutionPolicy Bypass -File rust-desktop\\build-windows.ps1"
-                    else "Build Linux Debian (.deb Mesa/Vulkan): bash rust-desktop/build-linux-deb.sh",
-                    color = Color(0xFF4FA3FF)
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(onClick = {
-                        val bin = findNativeRustBinary()
-                        if (bin != null) {
-                            ProcessBuilder(bin.absolutePath).inheritIO().start()
-                            status = "Iniciado: ${bin.absolutePath}"
-                        } else {
-                            status = "Binário nativo ainda não encontrado. Execute o script de build acima."
+    val coop = remember { DesktopCoopNetwork() }
+    val discoveredRooms = remember { mutableStateListOf<DiscoveredRoom>() }
+    val peers = remember { mutableStateListOf<ConnectedPeer>() }
+    val netLogs = remember { mutableStateListOf("Kodanima Kotlin Desktop iniciado. Escutando salas Android em UDP 8766.") }
+
+    LaunchedEffect(Unit) {
+        coop.startDiscoveryListener()
+        while (true) {
+            while (true) {
+                val ev = coop.events.poll() ?: break
+                when (ev) {
+                    is CoopEvent.Log -> netLogs.add(ev.text)
+                    is CoopEvent.Disconnected -> { netLogs.add(ev.reason); peers.clear() }
+                    is CoopEvent.PeerJoined -> { peers.removeAll { it.id == ev.peer.id }; peers.add(ev.peer) }
+                    is CoopEvent.PeerLeft -> peers.removeAll { it.id == ev.peerId }
+                    is CoopEvent.RoomFound -> {
+                        val idx = discoveredRooms.indexOfFirst { it.roomId == ev.room.roomId }
+                        if (idx >= 0) discoveredRooms[idx] = ev.room else discoveredRooms.add(ev.room)
+                    }
+                    is CoopEvent.RemoteStroke -> {
+                        workspace.animProjects.getOrNull(activeAnimIdx)?.let { p ->
+                            while (p.frames.size <= ev.frameIndex) p.frames.add(AnimationFrame(label = "${p.frames.size + 1}"))
+                            p.frames.getOrNull(ev.frameIndex)?.let { f ->
+                                val li = ev.layerIndex.coerceIn(0, (f.layers.size - 1).coerceAtLeast(0))
+                                f.layers.getOrNull(li)?.strokes?.add(ev.stroke)
+                            }
                         }
-                    }) {
-                        Text("Abrir Interface Nativa Rust")
+                    }
+                    is CoopEvent.RemoteAddFrame -> {
+                        workspace.animProjects.getOrNull(activeAnimIdx)?.let { p ->
+                            val at = ev.insertAt.coerceIn(0, p.frames.size)
+                            p.frames.add(at, AnimationFrame(label = "${p.frames.size + 1}"))
+                        }
+                    }
+                    is CoopEvent.RemoteUndo -> {
+                        workspace.animProjects.getOrNull(activeAnimIdx)?.frames?.forEach { f ->
+                            f.layers.forEach { l -> l.strokes.removeAll { it.id == ev.strokeId } }
+                        }
                     }
                 }
-                Text(status, color = Color(0xFFB5BAC6))
             }
+            delay(80)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            coop.stopAll()
+            DesktopStorage.save(workspace)
+        }
+    }
+
+    val _tt = themeTick
+    val palette = resolvePalette(prefs.themeId, prefs.customBgHex, prefs.customPanelHex, prefs.customAccentHex)
+    val scheme = if (palette.isLight) {
+        lightColorScheme(primary = palette.accent, background = palette.bg, surface = palette.panel)
+    } else {
+        darkColorScheme(primary = palette.accent, background = palette.bg, surface = palette.panel)
+    }
+
+    MaterialTheme(colorScheme = scheme) {
+        when (screen) {
+            AppScreen.HOME -> DesktopHomeScreen(
+                workspace = workspace,
+                palette = palette,
+                hw = hw,
+                lanIp = coop.localLanIp(),
+                isCoopActive = coop.isConnected || coop.isHosting,
+                peerCount = peers.size + 1,
+                onOpenAnim = { activeAnimIdx = it; screen = AppScreen.EDITOR },
+                onOpenManga = { activeMangaIdx = it; screen = AppScreen.MANGA_EDITOR },
+                onCreateAnim = { name, w, h, fps ->
+                    workspace.animProjects.add(AnimationProject(name = name, width = w, height = h, fps = fps))
+                    activeAnimIdx = workspace.animProjects.lastIndex
+                    DesktopStorage.save(workspace)
+                    screen = AppScreen.EDITOR
+                },
+                onCreateManga = { name ->
+                    workspace.mangaProjects.add(MangaProject(name = name))
+                    activeMangaIdx = workspace.mangaProjects.lastIndex
+                    DesktopStorage.save(workspace)
+                    screen = AppScreen.MANGA_EDITOR
+                },
+                onDeleteAnim = { i -> if (i in workspace.animProjects.indices) { workspace.animProjects.removeAt(i); DesktopStorage.save(workspace); themeTick++ } },
+                onDeleteManga = { i -> if (i in workspace.mangaProjects.indices) { workspace.mangaProjects.removeAt(i); DesktopStorage.save(workspace); themeTick++ } },
+                onImportProject = {
+                    DesktopStorage.chooseOpenFile("Importar Projeto", "koda2d", "khq", "json")?.let { file ->
+                        val text = file.readText(Charsets.UTF_8)
+                        val anim = DesktopStorage.fromJson(text, AnimationProject::class.java)
+                        if (anim != null && anim.frames.isNotEmpty()) {
+                            workspace.animProjects.add(anim)
+                            activeAnimIdx = workspace.animProjects.lastIndex
+                            DesktopStorage.save(workspace)
+                            screen = AppScreen.EDITOR
+                        } else {
+                            DesktopStorage.fromJson(text, MangaProject::class.java)?.let { mp ->
+                                workspace.mangaProjects.add(mp)
+                                activeMangaIdx = workspace.mangaProjects.lastIndex
+                                DesktopStorage.save(workspace)
+                                screen = AppScreen.MANGA_EDITOR
+                            }
+                        }
+                    }
+                },
+                onNavigate = { screen = it }
+            )
+            AppScreen.EDITOR -> {
+                if (workspace.animProjects.isEmpty()) workspace.animProjects.add(AnimationProject())
+                val p = workspace.animProjects[activeAnimIdx.coerceIn(0, workspace.animProjects.lastIndex)]
+                DesktopEditorScreen(
+                    project = p,
+                    prefs = prefs,
+                    palette = palette,
+                    coop = coop,
+                    onSave = { DesktopStorage.save(workspace) },
+                    onNavigate = { screen = it },
+                    onPrefsChanged = { DesktopStorage.save(workspace); themeTick++ }
+                )
+            }
+            AppScreen.MANGA_EDITOR -> {
+                if (workspace.mangaProjects.isEmpty()) workspace.mangaProjects.add(MangaProject())
+                val mp = workspace.mangaProjects[activeMangaIdx.coerceIn(0, workspace.mangaProjects.lastIndex)]
+                DesktopMangaScreen(
+                    project = mp,
+                    palette = palette,
+                    onSave = { DesktopStorage.save(workspace) },
+                    onBack = { screen = AppScreen.HOME }
+                )
+            }
+            AppScreen.SETTINGS -> DesktopSettingsScreen(
+                prefs = prefs,
+                palette = palette,
+                hw = hw,
+                onPrefsUpdated = { DesktopStorage.save(workspace); themeTick++ },
+                onBack = { screen = AppScreen.HOME }
+            )
+            AppScreen.NETWORK_STUDIO -> DesktopNetworkScreen(
+                coop = coop,
+                prefs = prefs,
+                project = workspace.animProjects.getOrNull(activeAnimIdx),
+                discovered = discoveredRooms,
+                peers = peers,
+                logs = netLogs,
+                palette = palette,
+                onClearLogs = { netLogs.clear() },
+                onOpenEditor = { screen = AppScreen.EDITOR },
+                onBack = { screen = AppScreen.HOME }
+            )
         }
     }
 }

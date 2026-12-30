@@ -11,7 +11,7 @@ kotlin {
 }
 
 group = "com.kodanima.desktop"
-version = "1.0.0"
+version = "4.7.0"
 
 dependencies {
     implementation(project(":shared-kmp"))
@@ -19,28 +19,46 @@ dependencies {
     implementation(project(":platform-linux-hw"))
     implementation(compose.desktop.currentOs)
     implementation(compose.material3)
+    implementation(compose.materialIconsExtended)
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.10.2")
+    implementation("com.google.code.gson:gson:2.11.0")
 }
 
 compose.desktop {
     application {
         mainClass = "com.kodanima.desktop.MainKt"
+        jvmArgs(
+            "-Xmx2048m",
+            "-Dsun.java2d.dpiaware=true",
+            "-Dskiko.vsync.enabled=true"
+        )
         nativeDistributions {
             targetFormats(
-                TargetFormat.Msi,
                 TargetFormat.Exe,
+                TargetFormat.Msi,
                 TargetFormat.Deb,
                 TargetFormat.AppImage
             )
             packageName = "Kodanima2D"
-            packageVersion = "1.0.0"
-            description = "Kodanima 2D Studio — Android, Windows e Linux (KMP)"
+            packageVersion = "4.7.0"
+            description = "Kodanima 2D Studio — Interface Kotlin Compose nativa para Windows e Linux"
+            vendor = "Kodanima Studio"
+            includeAllModules = false
+            modules("java.desktop", "java.logging", "java.prefs")
             windows {
                 menuGroup = "Kodanima 2D"
                 upgradeUuid = "9B7E3C12-4F55-4A28-9E11-7A2D0C102026"
+                shortcut = true
+                dirChooser = true
+                val ico = project.rootProject.file("assets/icons/ic_kodanima_k.ico")
+                if (ico.exists()) iconFile.set(ico)
             }
             linux {
                 packageName = "kodanima-2d"
                 menuGroup = "Graphics;2DGraphics"
+                shortcut = true
+                val png = project.rootProject.file("assets/icons/ic_kodanima_k.png")
+                if (png.exists()) iconFile.set(png)
             }
         }
     }
