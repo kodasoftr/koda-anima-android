@@ -372,7 +372,8 @@ enum class VideoExportFormat(val labelPt: String, val ext: String, val needsFfmp
     WEBM_VP9("WebM (VP9)", "webm", true),
     WEBM_VP8("WebM (VP8)", "webm", true),
     GIF_ANIMATED("GIF Animado (LZW)", "gif", false),
-    PNG_SEQUENCE("Sequência de PNGs", "png", false)
+    PNG_SEQUENCE("Sequência de PNGs", "png", false),
+    TIFF_SEQUENCE("Sequência de TIFFs", "tiff", false)
 }
 
 enum class VideoExportEncoder(val id: String, val labelPt: String) {
@@ -395,6 +396,7 @@ data class VideoExportSettings(
     val format: VideoExportFormat = VideoExportFormat.MP4_H264,
     val encoder: VideoExportEncoder = VideoExportEncoder.AUTO,
     val quality: VideoExportQuality = VideoExportQuality.HIGH,
+    val antiAliasing: String = "NONE",
     val fpsOverride: Int = 0, // 0 = project.fps
     val includeAudio: Boolean = true,
     val loopGif: Boolean = true

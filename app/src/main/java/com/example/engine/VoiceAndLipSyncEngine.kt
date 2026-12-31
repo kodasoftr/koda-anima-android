@@ -9,6 +9,7 @@ import com.example.model.LipSyncCue
 import com.example.model.LipSyncViseme
 import com.kodanima.shared.animation.SharedLipSyncViseme
 import com.kodanima.shared.animation.SharedProAnimationEngine
+import com.kodanima.shared.platform.SharedWavCodec
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -77,15 +78,11 @@ object VoiceAndLipSyncEngine {
                 while (recordingFlag.get()) {
                     val read = recorder.read(pcmShorts, 0, pcmShorts.size)
                     if (read > 0) {
-                        var sumSq = 0.0
                         byteWrap.clear()
                         for (i in 0 until read) {
-                            val s = pcmShorts[i]
-                            sumSq += (s.toDouble() * s.toDouble())
-                            byteWrap.putShort(s)
+                            byteWrap.putShort(pcmShorts[i])
                         }
-                        val rms = sqrt(sumSq / read) / Short.MAX_VALUE
-                        onLevelChanged((rms.toFloat() * 3.2f).coerceIn(0f, 1f))
+                        onLevelChanged(SharedWavCodec.computeNormalizedRmsLevel(pcmShorts, read))
                         val bytesWritten = read * 2
                         raf.write(pcmBytes, 0, bytesWritten)
                         totalPcmBytes += bytesWritten.toLong()
@@ -124,23 +121,7 @@ object VoiceAndLipSyncEngine {
         channels: Int,
         bitsPerSample: Int
     ) {
-        val byteRate = sampleRate * channels * (bitsPerSample / 8)
-        val blockAlign = channels * (bitsPerSample / 8)
-        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
-            put("RIFF".toByteArray(Charsets.US_ASCII))
-            putInt((totalPcmBytes + 36L).toInt())
-            put("WAVE".toByteArray(Charsets.US_ASCII))
-            put("fmt ".toByteArray(Charsets.US_ASCII))
-            putInt(16)
-            putShort(1) // PCM
-            putShort(channels.toShort())
-            putInt(sampleRate)
-            putInt(byteRate)
-            putShort(blockAlign.toShort())
-            putShort(bitsPerSample.toShort())
-            put("data".toByteArray(Charsets.US_ASCII))
-            putInt(totalPcmBytes.toInt())
-        }.array()
+        val header = SharedWavCodec.buildWavHeader(totalPcmBytes, sampleRate, channels, bitsPerSample)
         raf.seek(0L)
         raf.write(header)
     }

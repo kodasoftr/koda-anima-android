@@ -1,5 +1,6 @@
 package com.kodanima.desktop
 
+import com.kodanima.shared.platform.SharedAntiAliasingMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.awt.image.BufferedImage
@@ -134,10 +135,12 @@ object VideoExporterDesktop {
             }
             if (expanded.isEmpty()) error("O projeto não possui quadros para exportar.")
 
+            val aaMode = SharedAntiAliasingMode.entries.firstOrNull { it.id == settings.antiAliasing } ?: SharedAntiAliasingMode.NONE
             when (settings.format) {
-                VideoExportFormat.PNG_SEQUENCE -> exportPngSequence(project, expanded, target, cancelFlag, onProgress)
-                VideoExportFormat.GIF_ANIMATED -> exportGifAnimated(project, expanded, fps, settings.loopGif, target, cancelFlag, onProgress)
-                else -> exportViaFfmpeg(project, expanded, fps, settings, target, cancelFlag, onProgress)
+                VideoExportFormat.PNG_SEQUENCE -> exportPngSequence(project, expanded, target, aaMode, cancelFlag, onProgress)
+                VideoExportFormat.TIFF_SEQUENCE -> exportTiffSequence(project, expanded, target, aaMode, cancelFlag, onProgress)
+                VideoExportFormat.GIF_ANIMATED -> exportGifAnimated(project, expanded, fps, settings.loopGif, aaMode, target, cancelFlag, onProgress)
+                else -> exportViaFfmpeg(project, expanded, fps, settings, aaMode, target, cancelFlag, onProgress)
             }
         }
     }
@@ -146,13 +149,17 @@ object VideoExporterDesktop {
         project: AnimationProject,
         frames: List<AnimationFrame>,
         dir: File,
+        aaMode: SharedAntiAliasingMode,
         cancelFlag: AtomicBoolean,
         onProgress: (VideoExportProgress) -> Unit
     ): String {
         dir.mkdirs()
+        var prevPx: IntArray? = null
         frames.forEachIndexed { idx, frame ->
             if (cancelFlag.get()) error("Exportação cancelada pelo usuário.")
-            val img = GeometryOps.renderFrameToBufferedImage(project, frame, project.width, project.height)
+            val raw = GeometryOps.renderFrameToBufferedImage(project, frame, project.width, project.height)
+            val (img, px) = DesktopImageExportPort.applyAntiAliasing(raw, prevPx, aaMode)
+            prevPx = px
             val outFile = File(dir, String.format("frame_%04d.png", idx + 1))
             ImageIO.write(img, "PNG", outFile)
             onProgress(
@@ -168,11 +175,42 @@ object VideoExporterDesktop {
         return "Sequência PNG salva (${frames.size} quadros) em: ${dir.absolutePath}"
     }
 
+    private fun exportTiffSequence(
+        project: AnimationProject,
+        frames: List<AnimationFrame>,
+        dir: File,
+        aaMode: SharedAntiAliasingMode,
+        cancelFlag: AtomicBoolean,
+        onProgress: (VideoExportProgress) -> Unit
+    ): String {
+        dir.mkdirs()
+        var prevPx: IntArray? = null
+        frames.forEachIndexed { idx, frame ->
+            if (cancelFlag.get()) error("Exportação cancelada pelo usuário.")
+            val raw = GeometryOps.renderFrameToBufferedImage(project, frame, project.width, project.height)
+            val (img, px) = DesktopImageExportPort.applyAntiAliasing(raw, prevPx, aaMode)
+            prevPx = px
+            val outFile = File(dir, String.format("frame_%04d.tiff", idx + 1))
+            if (!DesktopImageExportPort.writeTiff(img, outFile)) error("Falha ao gravar ${outFile.name}.")
+            onProgress(
+                VideoExportProgress(
+                    fraction = (idx + 1).toFloat() / frames.size,
+                    currentFrame = idx + 1,
+                    totalFrames = frames.size,
+                    message = "Salvando TIFF ${outFile.name}...",
+                    running = true
+                )
+            )
+        }
+        return "Sequência TIFF salva (${frames.size} quadros) em: ${dir.absolutePath}"
+    }
+
     private fun exportGifAnimated(
         project: AnimationProject,
         frames: List<AnimationFrame>,
         fps: Int,
         loop: Boolean,
+        aaMode: SharedAntiAliasingMode,
         outputFile: File,
         cancelFlag: AtomicBoolean,
         onProgress: (VideoExportProgress) -> Unit
@@ -210,6 +248,7 @@ object VideoExporterDesktop {
             meta.setFromTree(metaName, root)
 
             writer.prepareWriteSequence(null)
+            var prevPx: IntArray? = null
             frames.forEachIndexed { idx, frame ->
                 if (cancelFlag.get()) {
                     writer.endWriteSequence()
@@ -217,7 +256,9 @@ object VideoExporterDesktop {
                     outputFile.delete()
                     error("Exportação cancelada pelo usuário.")
                 }
-                val img = GeometryOps.renderFrameToBufferedImage(project, frame, project.width, project.height)
+                val raw = GeometryOps.renderFrameToBufferedImage(project, frame, project.width, project.height)
+                val (img, px) = DesktopImageExportPort.applyAntiAliasing(raw, prevPx, aaMode)
+                prevPx = px
                 writer.writeToSequence(IIOImage(img, null, meta), params)
                 onProgress(
                     VideoExportProgress(
@@ -240,6 +281,7 @@ object VideoExporterDesktop {
         frames: List<AnimationFrame>,
         fps: Int,
         settings: VideoExportSettings,
+        aaMode: SharedAntiAliasingMode,
         outputFile: File,
         cancelFlag: AtomicBoolean,
         onProgress: (VideoExportProgress) -> Unit
@@ -330,22 +372,25 @@ object VideoExporterDesktop {
         val rgbaBuf = ByteArray(w * h * 4)
 
         BufferedOutputStream(proc.outputStream, 1024 * 512).use { out ->
+            var prevPx: IntArray? = null
             frames.forEachIndexed { idx, frame ->
                 if (cancelFlag.get()) {
                     proc.destroyForcibly()
                     outputFile.delete()
                     error("Exportação cancelada pelo usuário.")
                 }
-                val img = GeometryOps.renderFrameToBufferedImage(project, frame, w, h)
+                val raw = GeometryOps.renderFrameToBufferedImage(project, frame, w, h)
+                val (img, px) = DesktopImageExportPort.applyAntiAliasing(raw, prevPx, aaMode)
+                prevPx = px
                 var d = 0
                 for (y in 0 until h) {
                     img.getRGB(0, y, w, 1, argbRow, 0, w)
                     for (x in 0 until w) {
-                        val px = argbRow[x]
-                        rgbaBuf[d] = ((px ushr 16) and 0xFF).toByte()
-                        rgbaBuf[d + 1] = ((px ushr 8) and 0xFF).toByte()
-                        rgbaBuf[d + 2] = (px and 0xFF).toByte()
-                        rgbaBuf[d + 3] = ((px ushr 24) and 0xFF).toByte()
+                        val c = argbRow[x]
+                        rgbaBuf[d] = ((c ushr 16) and 0xFF).toByte()
+                        rgbaBuf[d + 1] = ((c ushr 8) and 0xFF).toByte()
+                        rgbaBuf[d + 2] = (c and 0xFF).toByte()
+                        rgbaBuf[d + 3] = ((c ushr 24) and 0xFF).toByte()
                         d += 4
                     }
                 }

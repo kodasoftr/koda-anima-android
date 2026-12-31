@@ -7,6 +7,8 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.core.content.FileProvider
 import com.example.model.AntiAliasingMode
+import com.kodanima.shared.platform.SharedAntiAliasingMode
+import com.kodanima.shared.platform.SharedImageEnhancer
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -37,13 +39,14 @@ object RenderEnhancementEngine {
         src.getPixels(srcPixels, 0, w, 0, 0, w, h)
 
         val validPrev = if (prevFramePixels != null && prevFramePixels.size == srcPixels.size) prevFramePixels else null
+        val sharedMode = when (mode) {
+            AntiAliasingMode.NONE -> SharedAntiAliasingMode.NONE
+            AntiAliasingMode.FXAA -> SharedAntiAliasingMode.FXAA
+            AntiAliasingMode.SMAA -> SharedAntiAliasingMode.SMAA
+            AntiAliasingMode.TAA -> SharedAntiAliasingMode.TAA
+        }
         val processed = NativeRustBridge.applyAntiAliasingOrNull(srcPixels, validPrev, w, h, mode)
-            ?: when (mode) {
-                AntiAliasingMode.NONE -> srcPixels
-                AntiAliasingMode.FXAA -> applyFxaaKotlin(srcPixels, w, h)
-                AntiAliasingMode.SMAA -> applySmaaKotlin(srcPixels, w, h)
-                AntiAliasingMode.TAA -> applyTaaKotlin(srcPixels, validPrev, w, h)
-            }
+            ?: SharedImageEnhancer.applyAntiAliasing(srcPixels, validPrev, w, h, sharedMode)
 
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         out.setPixels(processed, 0, w, 0, 0, w, h)
@@ -67,7 +70,7 @@ object RenderEnhancementEngine {
         nextBmp.getPixels(nArr, 0, w, 0, 0, w, h)
 
         val blended = NativeRustBridge.interpolateFramesOrNull(pArr, nArr, w, h, t)
-            ?: IntArray(w * h) { idx -> lerpArgb(pArr[idx], nArr[idx], t) }
+            ?: SharedImageEnhancer.interpolateFrames(pArr, nArr, t)
 
         return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
             setPixels(blended, 0, w, 0, 0, w, h)
@@ -77,59 +80,8 @@ object RenderEnhancementEngine {
     /**
      * Encodes an ARGB_8888 pixel array into a valid Little-Endian uncompressed RGBA TIFF file.
      */
-    fun encodeArgbToTiffBytes(pixels: IntArray, width: Int, height: Int): ByteArray {
-        val w = width.coerceAtLeast(1)
-        val h = height.coerceAtLeast(1)
-        val stripBytes = w * h * 4
-        val ifdOffset = 8
-        val entryCount = 11
-        val ifdSize = 2 + entryCount * 12 + 4
-        val bpsOffset = ifdOffset + ifdSize
-        val pixelOffset = bpsOffset + 8
-        val totalSize = pixelOffset + stripBytes
-
-        val bb = ByteBuffer.allocate(totalSize).order(ByteOrder.LITTLE_ENDIAN)
-        // TIFF header
-        bb.put('I'.code.toByte()).put('I'.code.toByte())
-        bb.putShort(42.toShort())
-        bb.putInt(ifdOffset)
-
-        fun putTag(tag: Int, type: Int, count: Int, valueOrOffset: Int) {
-            bb.putShort(tag.toShort())
-            bb.putShort(type.toShort())
-            bb.putInt(count)
-            bb.putInt(valueOrOffset)
-        }
-
-        bb.position(ifdOffset)
-        bb.putShort(entryCount.toShort())
-        putTag(256, 4, 1, w)                  // ImageWidth
-        putTag(257, 4, 1, h)                  // ImageLength
-        putTag(258, 3, 4, bpsOffset)          // BitsPerSample (8,8,8,8)
-        putTag(259, 3, 1, 1)                  // Compression = Uncompressed
-        putTag(262, 3, 1, 2)                  // PhotometricInterpretation = RGB
-        putTag(273, 4, 1, pixelOffset)        // StripOffsets
-        putTag(277, 3, 1, 4)                  // SamplesPerPixel = RGBA
-        putTag(278, 4, 1, h)                  // RowsPerStrip
-        putTag(279, 4, 1, stripBytes)         // StripByteCounts
-        putTag(284, 3, 1, 1)                  // PlanarConfiguration = Chunky
-        putTag(338, 3, 1, 2)                  // ExtraSamples = Unassociated Alpha
-        bb.putInt(0)                          // Next IFD = 0
-
-        bb.position(bpsOffset)
-        repeat(4) { bb.putShort(8.toShort()) }
-
-        bb.position(pixelOffset)
-        val count = min(pixels.size, w * h)
-        for (i in 0 until count) {
-            val px = pixels[i]
-            bb.put(((px ushr 16) and 0xFF).toByte()) // R
-            bb.put(((px ushr 8) and 0xFF).toByte())  // G
-            bb.put((px and 0xFF).toByte())           // B
-            bb.put(((px ushr 24) and 0xFF).toByte()) // A
-        }
-        return bb.array()
-    }
+    fun encodeArgbToTiffBytes(pixels: IntArray, width: Int, height: Int): ByteArray =
+        SharedImageEnhancer.encodeArgbToTiffBytes(pixels, width, height)
 
     fun bitmapToTiffBytes(bitmap: Bitmap): ByteArray {
         val w = bitmap.width

@@ -555,6 +555,25 @@ fun DesktopSettingsScreen(
                     Text("Encoders disponíveis: ${probe.availableEncoders.joinToString(", ") { it.labelPt }}", fontSize = 11.sp, color = palette.textDim)
                 }
             }
+
+            val caps = remember { com.kodanima.shared.detectPlatformCapabilities() }
+            Surface(color = palette.panel, shape = RoundedCornerShape(14.dp), border = androidx.compose.foundation.BorderStroke(1.dp, palette.border)) {
+                Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("APIs Nativas Portadas (${caps.platform.uppercase()})", fontWeight = FontWeight.Bold, color = palette.accent)
+                    Text(
+                        "Microfone WAV: ${if (caps.liveMicRecording) "OK" else "Sem mic"} • Playback Áudio: ${if (caps.audioPlayback) "OK" else "Indisponível"} • Onda Real WAV: ${if (caps.realWaveformExtraction) "OK" else "Não"}",
+                        fontSize = 11.5.sp, color = palette.text
+                    )
+                    Text(
+                        "Arquivo .KHQ (ZIP Atômico): OK • Exportação TIFF: OK • Anti-Aliasing FXAA/SMAA/TAA: OK • Interpolação: OK",
+                        fontSize = 11.5.sp, color = palette.text
+                    )
+                    Text(
+                        "Diálogos Nativos: ${if (caps.nativeFileDialogs) "OK" else "Swing"} • Clipboard: ${if (caps.systemClipboard) "OK" else "Não"} • Abrir Pasta: ${if (caps.fileManagerReveal) "OK" else "Não"} • LAN TCP/UDP: OK",
+                        fontSize = 11.5.sp, color = palette.textDim
+                    )
+                }
+            }
         }
     }
     if (threeWheelOpen) {

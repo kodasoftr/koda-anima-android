@@ -197,8 +197,20 @@ fun DesktopEditorScreen(
         }
     }
 
-    LaunchedEffect(isPlaying, project.fps, project.frames.size) {
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { DesktopVoiceAndAudioEngine.stopPlayback() }
+    }
+
+    LaunchedEffect(isPlaying, project.fps, project.frames.size, project.audioTrack.filePath, project.audioTrack.muted) {
         if (isPlaying && project.frames.size > 1) {
+            DesktopVoiceAndAudioEngine.syncPlayback(
+                audioPath = project.audioTrack.filePath,
+                muted = project.audioTrack.muted,
+                volume = project.audioTrack.volume,
+                isPlaying = true,
+                currentFrame = activeFrame,
+                fps = project.fps
+            )
             val ms = (1000L / project.fps.coerceIn(1, 60))
             while (isPlaying) {
                 delay(ms)
@@ -209,6 +221,14 @@ fun DesktopEditorScreen(
                 } else {
                     isPlaying = false
                 }
+                DesktopVoiceAndAudioEngine.syncPlayback(
+                    audioPath = project.audioTrack.filePath,
+                    muted = project.audioTrack.muted,
+                    volume = project.audioTrack.volume,
+                    isPlaying = isPlaying,
+                    currentFrame = activeFrame,
+                    fps = project.fps
+                )
                 if (project.cameraKeyframes.isNotEmpty()) {
                     val pose = SharedProAnimationEngine.evaluateCameraAtFrame(project.cameraKeyframes, activeFrame)
                     zoom = pose.zoom
@@ -216,6 +236,8 @@ fun DesktopEditorScreen(
                     rotationDeg = pose.rotationDeg
                 }
             }
+        } else {
+            DesktopVoiceAndAudioEngine.stopPlayback()
         }
     }
 

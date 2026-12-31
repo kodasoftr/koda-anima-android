@@ -635,15 +635,27 @@ fun HeritageProfissionalTimeline(
                     }
                     Box(modifier = Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
                         if (project.audioTrack.name.isNotBlank() && !project.audioTrack.muted) {
+                            val peaks = remember(project.audioTrack.filePath) {
+                                DesktopVoiceAndAudioEngine.getWaveformPeaks(project.audioTrack.filePath, buckets = 160)
+                            }
                             Canvas(modifier = Modifier.matchParentSize().padding(vertical = 3.dp, horizontal = 4.dp)) {
-                                val step = 5f
-                                var x = 0f
-                                var i = 0
-                                while (x < size.width) {
-                                    val amp = (abs(sin(i * 0.45)) * 0.7 + 0.25).toFloat()
-                                    val hh = size.height * amp * 0.45f
-                                    drawLine(palette.secondary.copy(alpha = 0.25f), Offset(x, size.height * 0.5f - hh), Offset(x, size.height * 0.5f + hh), 2f)
-                                    x += step; i++
+                                if (peaks.isNotEmpty()) {
+                                    val barW = (size.width / peaks.size).coerceAtLeast(1.5f)
+                                    peaks.forEachIndexed { idx, amp ->
+                                        val x = idx * barW
+                                        val hh = size.height * amp * 0.46f
+                                        drawLine(palette.secondary.copy(alpha = 0.45f), Offset(x, size.height * 0.5f - hh), Offset(x, size.height * 0.5f + hh), (barW * 0.7f).coerceAtLeast(1.2f))
+                                    }
+                                } else {
+                                    val step = 5f
+                                    var x = 0f
+                                    var i = 0
+                                    while (x < size.width) {
+                                        val amp = (abs(sin(i * 0.45)) * 0.35 + 0.12).toFloat()
+                                        val hh = size.height * amp * 0.45f
+                                        drawLine(palette.secondary.copy(alpha = 0.2f), Offset(x, size.height * 0.5f - hh), Offset(x, size.height * 0.5f + hh), 1.5f)
+                                        x += step; i++
+                                    }
                                 }
                             }
                         }

@@ -1,5 +1,7 @@
 package com.kodanima.shared
 
+import com.kodanima.shared.platform.SharedPlatformCapabilities
+
 /**
  * Shared cross-platform hardware acceleration, brush format, FPS validation,
  * and workspace mode definitions reused across Android, Windows, and Linux.
@@ -74,3 +76,4 @@ data class SharedWorkspaceState(
 )
 
 expect fun detectPlatformName(): String
+expect fun detectPlatformCapabilities(): SharedPlatformCapabilities

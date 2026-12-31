@@ -345,8 +345,13 @@ fun LipSyncAndCameraDialog(
     var tab by remember { mutableIntStateOf(0) } // 0=Lip-Sync, 1=Câmera 2D
     var tick by remember { mutableIntStateOf(0) }
     var status by remember { mutableStateOf("") }
+    var recording by remember { mutableStateOf(DesktopVoiceAndAudioEngine.isRecording()) }
+    var micLevel by remember { mutableFloatStateOf(0f) }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(onDismissRequest = {
+        if (recording) DesktopVoiceAndAudioEngine.stopRecording()
+        onDismiss()
+    }) {
         Surface(
             color = palette.panel,
             shape = RoundedCornerShape(16.dp),
@@ -357,10 +362,13 @@ fun LipSyncAndCameraDialog(
                 val _t = tick
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Lip-Sync & Câmera 2D", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = palette.text, modifier = Modifier.weight(1f))
-                    Icon(Icons.Default.Close, "Fechar", tint = palette.textDim, modifier = Modifier.size(18.dp).clickable(onClick = onDismiss))
+                    Icon(Icons.Default.Close, "Fechar", tint = palette.textDim, modifier = Modifier.size(18.dp).clickable {
+                        if (recording) DesktopVoiceAndAudioEngine.stopRecording()
+                        onDismiss()
+                    })
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("Lip-Sync (WAV)" to 0, "Câmera 2D Keyframes" to 1).forEach { (lbl, idx) ->
+                    listOf("Lip-Sync (Voz / WAV)" to 0, "Câmera 2D Keyframes" to 1).forEach { (lbl, idx) ->
                         val sel = tab == idx
                         Box(Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(if (sel) palette.accent else palette.panelAlt).clickable { tab = idx }.padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
                             Text(lbl, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = if (sel) palette.accentFg else palette.text)
@@ -368,27 +376,72 @@ fun LipSyncAndCameraDialog(
                     }
                 }
                 if (tab == 0) {
-                    Button(
-                        onClick = {
-                            DesktopStorage.chooseOpenFile("Selecionar Áudio WAV (PCM 16-bit)", "wav")?.let { f ->
-                                val wav = SharedProAnimationEngine.parseWavPcm16(f.readBytes())
-                                if (wav != null) {
-                                    project.audioTrack = AudioTrackInfo(name = f.name, filePath = f.absolutePath, muted = false)
-                                    val cues = SharedProAnimationEngine.analyzePcmToVisemes(wav.samples, wav.sampleRateHz, project.fps)
-                                    project.lipSyncCues.clear()
-                                    project.lipSyncCues.addAll(cues)
-                                    status = "${cues.size} visemas detectados em ${wav.sampleRateHz} Hz!"
-                                    tick++; onChanged()
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = {
+                                if (!recording) {
+                                    val started = DesktopVoiceAndAudioEngine.startRecording(
+                                        onLevelChanged = { lvl -> micLevel = lvl },
+                                        onError = { msg -> status = msg; recording = false; micLevel = 0f }
+                                    )
+                                    if (started != null) {
+                                        recording = true
+                                        status = "Gravando voz pelo microfone... Fale e clique Parar."
+                                    }
                                 } else {
-                                    status = "Formato inválido. Use WAV PCM 16-bit."
+                                    recording = false
+                                    micLevel = 0f
+                                    val wavFile = DesktopVoiceAndAudioEngine.stopRecording()
+                                    if (wavFile != null) {
+                                        val wav = SharedProAnimationEngine.parseWavPcm16(wavFile.readBytes())
+                                        if (wav != null) {
+                                            project.audioTrack = AudioTrackInfo(name = wavFile.name, filePath = wavFile.absolutePath, muted = false)
+                                            val cues = SharedProAnimationEngine.analyzePcmToVisemes(wav.samples, wav.sampleRateHz, project.fps)
+                                            project.lipSyncCues.clear()
+                                            project.lipSyncCues.addAll(cues)
+                                            status = "Gravação salva (${wavFile.name}): ${cues.size} visemas!"
+                                            tick++; onChanged()
+                                        }
+                                    } else {
+                                        status = "Nenhum áudio capturado."
+                                    }
                                 }
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentFg)
-                    ) {
-                        Icon(Icons.Default.Mic, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Analisar Áudio WAV (Auto Visemas)", fontSize = 11.sp)
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (recording) palette.danger else Color(0xFFEC407A),
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Mic, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(if (recording) "Parar & Analisar" else "Gravar Voz", fontSize = 10.5.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                DesktopStorage.chooseOpenFile("Selecionar Áudio WAV (PCM 16-bit)", "wav")?.let { f ->
+                                    val wav = SharedProAnimationEngine.parseWavPcm16(f.readBytes())
+                                    if (wav != null) {
+                                        project.audioTrack = AudioTrackInfo(name = f.name, filePath = f.absolutePath, muted = false)
+                                        val cues = SharedProAnimationEngine.analyzePcmToVisemes(wav.samples, wav.sampleRateHz, project.fps)
+                                        project.lipSyncCues.clear()
+                                        project.lipSyncCues.addAll(cues)
+                                        status = "${cues.size} visemas detectados em ${wav.sampleRateHz} Hz!"
+                                        tick++; onChanged()
+                                    } else {
+                                        status = "Formato inválido. Use WAV PCM 16-bit."
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Abrir WAV", fontSize = 10.5.sp)
+                        }
+                    }
+                    if (recording) {
+                        Box(Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(5.dp)).background(palette.panelAlt)) {
+                            Box(Modifier.fillMaxWidth(micLevel.coerceIn(0.02f, 1f)).height(10.dp).clip(RoundedCornerShape(5.dp)).background(Color(0xFF00E676)))
+                        }
                     }
                     if (status.isNotBlank()) Text(status, fontSize = 10.5.sp, color = Color(0xFF00E676))
                     Column(modifier = Modifier.height(210.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(3.dp)) {

@@ -1,30 +1,30 @@
 # Matriz de Paridade Cross-Platform — Kodanima (Android ↔ Windows ↔ Linux)
 
-Regra adotada: **toda funcionalidade existente no Android deve existir com o mesmo motor lógico puro-Kotlin (`shared-kmp`) e UI equivalente no Windows e Linux (`:desktop-app`)**, variando apenas o adaptador do sistema operacional quando a API pertence ao kernel/hardware do SO.
+Regra adotada: **toda funcionalidade e API exclusiva do Android deve possuir contrato compartilhado puro-Kotlin (`shared-kmp`) e porte nativo equivalente no Windows e Linux (`:desktop-app`)**, variando apenas o driver de baixo nível do sistema operacional.
 
-| Funcionalidade | Código Compartilhado (`shared-kmp`) | Android (`:app`) | Windows & Linux (`:desktop-app`) |
+| Funcionalidade / API | Contrato Compartilhado (`shared-kmp`) | Android (`:app`) | Windows & Linux (`:desktop-app`) |
 |---|---|---|---|
 | **Modos de Estúdio** (`Kodanima Mod`, `Clip Mode EX`, `Clip Neo`) | `canvas/SharedCanvasModel.kt` | ✅ | ✅ |
+| **Barra Superior de Pincéis & Menu 3 Rodas** (`Ferr. Prontas`, ondas, busca, `Mais Ferramentas`, `Opac. Cebola`) | `canvas/SharedCanvasModel.kt` | ✅ | ✅ (`DesktopThreeWheelsAndBrushBar.kt`) |
 | **Matemática de Canvas** (zoom/pan/rotação, estabilizador, espelho X, formas, borracha, laço, HSV) | `canvas/SharedCanvasGeometry.kt` | ✅ | ✅ |
 | **12 Temas + Editor 3 Rodas** | `canvas/SharedThemeCatalog.kt`, `SharedWorkspaceExtras.kt` | ✅ | ✅ |
-| **Paleta de Comandos (`Ctrl+K`), Atalhos & Idiomas (`PT/EN/ES/JA`)** | `canvas/SharedWorkspaceExtras.kt` | ✅ (shared mounted) | ✅ |
-| **Timeline `Heritage Profissional` & `Heritage Junior` + Exposure Sheet** | `animation/SharedRigAndFilterEngine.kt` | ✅ | ✅ |
-| **Rig 2D (Bones FK)** | `animation/SharedRigAndFilterEngine.kt` | ✅ | ✅ |
-| **Filtros de Cor & Expressão (`Color` / `Gray Rec.709` / `Mono 1-bit`)** | `animation/SharedRigAndFilterEngine.kt` | ✅ (via `NativeRustBridge`) | ✅ |
-| **Lip-Sync (WAV PCM 16-bit → Visemas RMS/ZCR)** | `animation/SharedProAnimationEngine.kt` | ✅ (delegado via `VoiceAndLipSyncEngine`) | ✅ |
-| **Câmera 2D Keyframes (Pan/Zoom/Rotação + Easing)** | `animation/SharedProAnimationEngine.kt` | ✅ (shared mounted) | ✅ |
-| **Biblioteca de Símbolos / Cut-Out** | `animation/SharedProAnimationEngine.kt` | ✅ (shared mounted) | ✅ |
-| **Brush Studio (Dureza/Fluxo/Dispersão/Curva de Pressão)** | `animation/SharedProAnimationEngine.kt` | ✅ (shared mounted) | ✅ |
-| **Texturas de Papel & Grades (7 modos)** | `animation/SharedProAnimationEngine.kt` | ✅ (shared mounted) | ✅ |
-| **Manga Studio Pro** (camadas, 6 Koma + split H/V, 6 retículas, 5 balões + cauda/fontes, linhas de foco, 1-bit, PNG/KHQ) | `manga/SharedMangaModels.kt`, `SharedMangaEngine.kt`, `SharedMangaExtras.kt` | ✅ | ✅ |
-| **Studio 3D** (órbita/pan/zoom/picking, 7 primitivas, outliner, iluminação) | `studio3d/Shared3DModels.kt`, `Shared3DMath.kt`, `Shared3DMeshLibrary.kt` | ✅ | ✅ |
-| **Formatos 3D (`.obj`, `.stl`, `.ply`, ASCII `.fbx`)** | `studio3d/Shared3DAdvancedEngine.kt` | ✅ (shared mounted) | ✅ |
-| **Pintura UV 3D & Editor Procedural de Nós Shader** | `studio3d/Shared3DAdvancedEngine.kt` | ✅ (shared mounted) | ✅ |
-| **Exportação de Vídeo (`MP4`, `MOV`, `WebM`, `GIF`, `PNG Seq`)** | Contratos comuns | `MediaCodec` + FFmpeg/Rust | FFmpeg (NVENC/AMF/QSV/VA-API/CPU) + JVM GIF/PNG |
-| **Rede Cooperativa (Tempo Real)** | Protocolo TCP 8765 / UDP 8766 | ✅ (Wi-Fi / LAN / Bluetooth / Wi-Fi Direct) | ✅ (LAN TCP/UDP — compatível com Android) |
+| **Paleta de Comandos (`Ctrl+K`), Atalhos & Idiomas (`PT/EN/ES/JA`)** | `canvas/SharedWorkspaceExtras.kt` | ✅ | ✅ |
+| **Timelines `Heritage Profissional` & `Heritage Junior` + Régua de Tempo & Zoom (`Ctrl+Scroll`)** | `animation/SharedRigAndFilterEngine.kt` | ✅ | ✅ |
+| **Gravação de Microfone ao Vivo (WAV PCM 16-bit)** | `platform/SharedPlatformPorts.kt` (`SharedWavCodec`) | ✅ (`AudioRecord`) | ✅ (`javax.sound.sampled.TargetDataLine` em `DesktopVoiceAndAudioEngine.kt`) |
+| **Playback de Áudio & Onda Real na Timeline** | `platform/SharedPlatformPorts.kt` (`SharedWavCodec.extractWaveformPeaks`) | ✅ (`AudioMixer`) | ✅ (`javax.sound.sampled.Clip` + cache real de picos WAV) |
+| **Lip-Sync Automático (RMS/ZCR → Visemas)** | `animation/SharedProAnimationEngine.kt` | ✅ | ✅ |
+| **Pós-Processamento Anti-Aliasing (`FXAA`/`SMAA`/`TAA`) & Interpolação** | `platform/SharedPlatformPorts.kt` (`SharedImageEnhancer`) | ✅ | ✅ (`DesktopImageExportPort` + `VideoExporterDesktop`) |
+| **Exportação TIFF (Uncompressed RGBA Little-Endian)** | `platform/SharedPlatformPorts.kt` (`SharedImageEnhancer.encodeArgbToTiffBytes`) | ✅ | ✅ (Manga Studio Pro + Sequência TIFF na exportação de vídeo) |
+| **Arquivo `.KHQ` (ZIP Atômico com `temp -> fsync -> atomic move`)** | `platform/SharedPlatformPorts.kt` (`SharedKhqZipSpec`) | ✅ (`KhqStorageEngine`) | ✅ (`DesktopKhqArchive` em `DesktopKhqAndRenderPort.kt`, compatível com JSON legado) |
+| **Diálogos Nativos de Arquivo / Clipboard / Revelar na Pasta** | `platform/SharedPlatformPorts.kt` (`SharedPlatformCapabilities`) | ✅ (SAF / `FileProvider`) | ✅ (`FileDialog` no Windows, `zenity`/`kdialog` no Linux, fallback Swing; `explorer.exe /select,` / `xdg-open`; `Toolkit.systemClipboard`) |
+| **Câmera 2D Keyframes, Símbolos / Cut-Out, Brush Studio, Texturas de Papel** | `animation/SharedProAnimationEngine.kt` | ✅ | ✅ |
+| **Rig 2D (Bones FK) & Filtros de Expressão** | `animation/SharedRigAndFilterEngine.kt` | ✅ | ✅ |
+| **Manga Studio Pro** (camadas, 6 Koma + split H/V, 6 retículas, 5 balões + cauda/fontes, linhas de foco, 1-bit, PNG/TIFF/KHQ) | `manga/SharedMangaModels.kt`, `SharedMangaEngine.kt`, `SharedMangaExtras.kt` | ✅ | ✅ |
+| **Studio 3D** (órbita/pan/zoom/picking, 7 primitivas, outliner, iluminação, `.obj`/`.stl`/`.ply`/ASCII `.fbx`, UV Paint & Nós Shader) | `studio3d/Shared3DModels.kt`, `Shared3DMath.kt`, `Shared3DMeshLibrary.kt`, `Shared3DAdvancedEngine.kt` | ✅ | ✅ |
+| **Exportação de Vídeo (`MP4`, `MOV`, `WebM`, `GIF`, `PNG Seq`, `TIFF Seq`)** | Contratos comuns + `SharedImageEnhancer` | `MediaCodec` + FFmpeg/Rust | FFmpeg (NVENC/AMF/QSV/VA-API/CPU) + JVM GIF/PNG/TIFF |
+| **Rede Cooperativa (Tempo Real)** | Protocolo TCP 8765 / UDP 8766 | ✅ (Wi-Fi / LAN / Bluetooth / Wi-Fi Direct) | ✅ (LAN TCP/UDP compatível com Android) |
 
-## Diferenças estritamente dependentes de SO/Hardware
-- **Gravação de microfone em tempo real**: Android usa `AudioRecord`; Windows/Linux carregam e analisam `.wav` PCM 16-bit usando o **mesmo** `SharedProAnimationEngine` (captura ao vivo via `javax.sound.sampled.TargetDataLine` pode ser adicionada no desktop se necessário).
-- **Rasterizador GPU nativo**: Android tem `rust-core/` via NDK JNI e `NativeGL3DEngine`; Desktop usa Kotlin Compose Skia JVM (com aceleração D3D/Vulkan/OpenGL configurada automaticamente).
-- **Formatos binários proprietários fechados (`.max` / FBX binário)**: ASCII `.fbx`, `.obj`, `.stl` e `.ply` já funcionam de forma pura-Kotlin em todas as plataformas; `.max` binário proprietário continua exclusivo do parser legado Android.
-- **Bluetooth / Wi-Fi Direct P2P**: específicos do hardware móvel Android; no PC a rede cooperativa opera sobre TCP `8765` / UDP `8766` (compatível com o mesmo protocolo do Android).
+## Diferenças restantes estritamente de kernel/hardware
+- **Rádios físicos Bluetooth / Wi-Fi Direct P2P**: exclusivos de dispositivos móveis Android; no PC a rede cooperativa opera sobre TCP `8765` / UDP `8766` (mesmo protocolo interoperável).
+- **Formatos binários proprietários fechados (`.max` / FBX binário)**: `.obj`, `.stl`, `.ply` e ASCII `.fbx` rodam em puro-Kotlin nas 3 plataformas; `.max` binário legado permanece exclusivo do parser Android.
+- **Rasterizador GPU nativo**: Android mantém `rust-core/` via NDK JNI e `NativeGL3DEngine`; Desktop usa Kotlin Compose Skia JVM com aceleração D3D/Vulkan/OpenGL detectada automaticamente (`platform-windows-hw` / `platform-linux-hw`).

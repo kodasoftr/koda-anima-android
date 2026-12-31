@@ -187,6 +187,22 @@ fun VideoExportDialog(
                     }
                 }
 
+                Text("Anti-Aliasing (Pós-Processamento)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.text)
+                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    com.kodanima.shared.platform.SharedAntiAliasingMode.entries.forEach { aa ->
+                        val sel = settings.antiAliasing == aa.id
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (sel) palette.accent else palette.panelAlt)
+                                .clickable { onSettingsChange(settings.copy(antiAliasing = aa.id)) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(aa.labelPt, fontSize = 10.5.sp, color = if (sel) palette.accentFg else palette.text)
+                        }
+                    }
+                }
+
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val fpsEff = if (settings.fpsOverride > 0) settings.fpsOverride else project.fps
                     Text("FPS: $fpsEff", fontSize = 12.sp, color = palette.text, modifier = Modifier.width(68.dp))

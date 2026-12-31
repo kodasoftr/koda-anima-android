@@ -515,7 +515,35 @@ object DesktopStorage {
     fun toCompactJson(obj: Any): String = compactGson.toJson(obj)
     fun <T> fromJson(json: String, clazz: Class<T>): T? = runCatching { gson.fromJson(json, clazz) }.getOrNull()
 
+    private fun isLinux(): Boolean = System.getProperty("os.name").orEmpty().lowercase().contains("linux")
+    private fun isWindows(): Boolean = System.getProperty("os.name").orEmpty().lowercase().contains("win")
+
+    private fun runNativeLinuxDialog(args: List<String>): String? = runCatching {
+        val proc = ProcessBuilder(args).start()
+        val out = proc.inputStream.bufferedReader().readText().trim()
+        val code = proc.waitFor()
+        if (code == 0 && out.isNotBlank()) out else null
+    }.getOrNull()
+
     fun chooseSaveFile(title: String, defaultName: String, ext: String): File? {
+        if (isLinux()) {
+            val z = runNativeLinuxDialog(listOf("zenity", "--file-selection", "--save", "--confirm-overwrite", "--title=$title", "--filename=$defaultName"))
+                ?: runNativeLinuxDialog(listOf("kdialog", "--getsavefilename", defaultName, "*.$ext"))
+            if (z != null) {
+                val f = File(z)
+                return if (f.name.lowercase().endsWith(".$ext")) f else File(f.parentFile ?: File("."), "${f.name}.$ext")
+            }
+        } else if (isWindows()) {
+            val picked = runCatching {
+                val fd = java.awt.FileDialog(null as java.awt.Frame?, title, java.awt.FileDialog.SAVE)
+                fd.file = defaultName
+                fd.isVisible = true
+                if (fd.directory != null && fd.file != null) File(fd.directory, fd.file) else null
+            }.getOrNull()
+            if (picked != null) {
+                return if (picked.name.lowercase().endsWith(".$ext")) picked else File(picked.parentFile ?: File("."), "${picked.name}.$ext")
+            }
+        }
         val chooser = JFileChooser()
         chooser.dialogTitle = title
         chooser.selectedFile = File(defaultName)
@@ -527,6 +555,11 @@ object DesktopStorage {
     }
 
     fun chooseDirectory(title: String): File? {
+        if (isLinux()) {
+            val z = runNativeLinuxDialog(listOf("zenity", "--file-selection", "--directory", "--title=$title"))
+                ?: runNativeLinuxDialog(listOf("kdialog", "--getexistingdirectory", System.getProperty("user.home") ?: "."))
+            if (z != null) return File(z)
+        }
         val chooser = JFileChooser()
         chooser.dialogTitle = title
         chooser.fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
@@ -534,6 +567,29 @@ object DesktopStorage {
     }
 
     fun chooseOpenFile(title: String, vararg exts: String): File? {
+        if (isLinux()) {
+            val zArgs = mutableListOf("zenity", "--file-selection", "--title=$title")
+            if (exts.isNotEmpty()) {
+                zArgs.add("--file-filter=${exts.joinToString(" ") { "*.$it" }}")
+            }
+            val z = runNativeLinuxDialog(zArgs)
+                ?: runNativeLinuxDialog(listOf("kdialog", "--getopenfilename", System.getProperty("user.home") ?: ".", exts.joinToString(" ") { "*.$it" }))
+            if (z != null) return File(z)
+        } else if (isWindows()) {
+            val picked = runCatching {
+                val fd = java.awt.FileDialog(null as java.awt.Frame?, title, java.awt.FileDialog.LOAD)
+                if (exts.isNotEmpty()) {
+                    val lowerExts = exts.map { ".${it.lowercase()}" }
+                    fd.filenameFilter = java.io.FilenameFilter { _, name ->
+                        val ln = name.lowercase()
+                        lowerExts.any { ln.endsWith(it) }
+                    }
+                }
+                fd.isVisible = true
+                if (fd.directory != null && fd.file != null) File(fd.directory, fd.file) else null
+            }.getOrNull()
+            if (picked != null) return picked
+        }
         val chooser = JFileChooser()
         chooser.dialogTitle = title
         if (exts.isNotEmpty()) {

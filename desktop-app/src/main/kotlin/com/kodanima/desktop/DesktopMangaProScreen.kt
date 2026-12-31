@@ -142,11 +142,45 @@ fun DesktopMangaProScreen(
                 Text("MANGA STUDIO PRO — ${project.name} (${project.width}×${project.height} • ${project.dpi} DPI)", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = palette.text)
                 Spacer(Modifier.weight(1f))
                 OutlinedButton(onClick = {
-                    DesktopStorage.chooseSaveFile("Exportar Projeto .khq", "${project.name}.khq", "khq")?.let { f ->
-                        f.writeText(DesktopStorage.toJson(project), Charsets.UTF_8)
-                        status = "KHQ salvo: ${f.name}"
+                    DesktopStorage.chooseOpenFile("Abrir Projeto .khq", "khq")?.let { f ->
+                        val imported = DesktopKhqArchive.loadProjectFromFile(f)
+                        if (imported != null) {
+                            project.name = imported.name
+                            project.width = imported.width
+                            project.height = imported.height
+                            project.dpi = imported.dpi
+                            project.paperArgb = imported.paperArgb
+                            project.paperTextureKind = imported.paperTextureKind
+                            project.pages.clear()
+                            project.pages.addAll(imported.pages)
+                            pageIdx = 0
+                            tick++
+                            onSave()
+                            status = "KHQ importado: ${f.name}"
+                        } else {
+                            status = "Falha ao abrir KHQ."
+                        }
                     }
-                }) { Text(".khq", fontSize = 10.5.sp) }
+                }) { Text("Abrir .khq", fontSize = 10.5.sp) }
+                OutlinedButton(onClick = {
+                    DesktopStorage.chooseSaveFile("Exportar Projeto .khq (ZIP Atômico)", "${project.name}.khq", "khq")?.let { f ->
+                        DesktopKhqArchive.saveProjectAtomic(project, f)
+                            .onSuccess {
+                                status = "KHQ ZIP salvo: ${f.name}"
+                                DesktopImageExportPort.revealInFileManager(f)
+                            }
+                            .onFailure { status = "Falha ao salvar KHQ." }
+                    }
+                }) { Text("Salvar .khq", fontSize = 10.5.sp) }
+                OutlinedButton(onClick = {
+                    DesktopStorage.chooseSaveFile("Exportar Página TIFF", "${project.name}_p${pageIdx + 1}.tiff", "tiff")?.let { f ->
+                        val img = GeometryOps.renderMangaPageToBufferedImage(project, page)
+                        if (DesktopImageExportPort.writeTiff(img, f)) {
+                            status = "TIFF salvo: ${f.name}"
+                            DesktopImageExportPort.revealInFileManager(f)
+                        } else status = "Falha ao salvar TIFF."
+                    }
+                }) { Text("TIFF", fontSize = 10.5.sp) }
                 OutlinedButton(onClick = {
                     DesktopStorage.chooseDirectory("Exportar Todas as Páginas PNG")?.let { dir ->
                         project.pages.forEachIndexed { i, p ->
@@ -154,6 +188,7 @@ fun DesktopMangaProScreen(
                             ImageIO.write(img, "PNG", File(dir, "${project.name}_p${(i + 1).toString().padStart(2, '0')}.png"))
                         }
                         status = "${project.pages.size} páginas exportadas!"
+                        DesktopImageExportPort.revealInFileManager(dir)
                     }
                 }) { Text("Todas PNG", fontSize = 10.5.sp) }
                 OutlinedButton(onClick = {
@@ -161,6 +196,7 @@ fun DesktopMangaProScreen(
                         val img = GeometryOps.renderMangaPageToBufferedImage(project, page)
                         ImageIO.write(img, "PNG", f)
                         status = "PNG salvo: ${f.name}"
+                        DesktopImageExportPort.revealInFileManager(f)
                     }
                 }) {
                     Icon(Icons.Default.Download, null, modifier = Modifier.size(15.dp))

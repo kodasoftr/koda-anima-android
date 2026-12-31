@@ -95,7 +95,8 @@ android {
         "../shared-kmp/src/commonMain/kotlin/com/kodanima/shared/canvas",
         "../shared-kmp/src/commonMain/kotlin/com/kodanima/shared/studio3d",
         "../shared-kmp/src/commonMain/kotlin/com/kodanima/shared/manga",
-        "../shared-kmp/src/commonMain/kotlin/com/kodanima/shared/animation"
+        "../shared-kmp/src/commonMain/kotlin/com/kodanima/shared/animation",
+        "../shared-kmp/src/commonMain/kotlin/com/kodanima/shared/platform"
       )
     }
   }
