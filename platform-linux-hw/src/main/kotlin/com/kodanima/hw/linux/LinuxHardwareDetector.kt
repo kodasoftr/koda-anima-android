@@ -109,13 +109,13 @@ object LinuxHardwareDetector {
                 .orEmpty()
         } else emptyList()
 
-        val pciLine = runCmd(listOf("lspci", "-nn"), timeoutMs = 2500L)
+        val pciLine = runCmd(listOf("lspci", "-nn"), timeoutMs = 1500L)
             ?.lineSequence()
             ?.firstOrNull { it.contains("VGA", true) || it.contains("3D controller", true) || it.contains("Display controller", true) }
             ?.trim()
             .orEmpty()
 
-        val glxOut = runCmd(listOf("glxinfo", "-B"), timeoutMs = 2500L)
+        val glxOut = runCmd(listOf("glxinfo", "-B"), timeoutMs = 1500L)
         val mesaVersion = glxOut?.lineSequence()
             ?.firstOrNull { it.contains("OpenGL version string", true) }
             ?.substringAfter(':')
@@ -136,7 +136,8 @@ object LinuxHardwareDetector {
                 .orEmpty()
         } else emptyList()
 
-        val vkOut = runCmd(listOf("vulkaninfo", "--summary"), timeoutMs = 3000L)
+        val wantVulkan = System.getProperty("skiko.renderApi")?.equals("VULKAN", ignoreCase = true) == true
+        val vkOut = if (wantVulkan) runCmd(listOf("vulkaninfo", "--summary"), timeoutMs = 1800L) else null
         val vkDevice = vkOut?.lineSequence()
             ?.firstOrNull { it.contains("deviceName", true) }
             ?.substringAfter('=')
@@ -183,11 +184,34 @@ object LinuxHardwareDetector {
 
     private fun runCmd(command: List<String>, timeoutMs: Long): String? = runCatching {
         val process = ProcessBuilder(command).redirectErrorStream(true).start()
-        val output = BufferedReader(InputStreamReader(process.inputStream)).use { it.readText() }
-        if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+        val sb = StringBuilder()
+        val reader = Thread({
+            runCatching {
+                BufferedReader(InputStreamReader(process.inputStream)).use { br ->
+                    val buf = CharArray(2048)
+                    var total = 0
+                    while (true) {
+                        val n = br.read(buf)
+                        if (n <= 0) break
+                        if (total < 65_536) {
+                            val keep = minOf(n, 65_536 - total)
+                            sb.append(buf, 0, keep)
+                            total += keep
+                        }
+                    }
+                }
+            }
+        }, "kodanima-linux-probe").apply { isDaemon = true; start() }
+
+        val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+        if (!finished) {
             process.destroyForcibly()
+            runCatching { process.inputStream.close() }
+            reader.join(200L)
             return null
         }
+        reader.join(500L)
+        val output = sb.toString()
         output.takeIf { process.exitValue() == 0 && it.isNotBlank() }
     }.getOrNull()
 }

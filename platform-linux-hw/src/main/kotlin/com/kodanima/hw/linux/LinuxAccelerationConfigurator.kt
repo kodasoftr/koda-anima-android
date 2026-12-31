@@ -9,7 +9,10 @@ import com.kodanima.shared.RenderBackendKind
  */
 object LinuxAccelerationConfigurator {
 
-    fun chooseBackend(gpu: LinuxGpuInfo, preferVulkan: Boolean = true): RenderBackendKind {
+    fun chooseBackend(
+        gpu: LinuxGpuInfo,
+        preferVulkan: Boolean = System.getProperty("skiko.renderApi")?.equals("VULKAN", ignoreCase = true) == true
+    ): RenderBackendKind {
         return when {
             preferVulkan && gpu.supportsVulkan -> RenderBackendKind.VULKAN
             gpu.supportsOpenGlMesa -> RenderBackendKind.OPENGL_MESA

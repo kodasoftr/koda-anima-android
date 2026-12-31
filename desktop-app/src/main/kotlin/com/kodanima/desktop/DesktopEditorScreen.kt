@@ -81,8 +81,10 @@ import androidx.compose.ui.unit.sp
 import com.kodanima.shared.animation.SharedProAnimationEngine
 import com.kodanima.shared.animation.SharedRigAndFilterEngine
 import com.kodanima.shared.animation.SharedSymbolDef
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -180,8 +182,14 @@ fun DesktopEditorScreen(
     var exportSettings by remember { mutableStateOf(VideoExportSettings()) }
     var exportProgress by remember { mutableStateOf(VideoExportProgress()) }
     var exportStatus by remember { mutableStateOf("") }
-    var ffmpegProbe by remember { mutableStateOf(VideoExporterDesktop.probeFfmpeg()) }
+    var ffmpegProbe by remember { mutableStateOf(FfmpegProbeReport(null, null, listOf(VideoExportEncoder.AUTO))) }
     val exportCancel = remember { AtomicBoolean(false) }
+
+    LaunchedEffect(exportDialogOpen) {
+        if (exportDialogOpen && !ffmpegProbe.isAvailable) {
+            ffmpegProbe = withContext(Dispatchers.IO) { VideoExporterDesktop.probeFfmpeg() }
+        }
+    }
 
     val undoStack = remember { mutableStateListOf<UndoEntry>() }
     val redoStack = remember { mutableStateListOf<UndoEntry>() }
@@ -1001,7 +1009,11 @@ fun DesktopEditorScreen(
             probe = ffmpegProbe,
             palette = palette,
             onSettingsChange = { exportSettings = it },
-            onRefreshFfmpeg = { ffmpegProbe = VideoExporterDesktop.probeFfmpeg(forceRefresh = true) },
+            onRefreshFfmpeg = {
+                scope.launch {
+                    ffmpegProbe = withContext(Dispatchers.IO) { VideoExporterDesktop.probeFfmpeg(forceRefresh = true) }
+                }
+            },
             onStartExport = {
                 val target: File? = if (exportSettings.format == VideoExportFormat.PNG_SEQUENCE) {
                     DesktopStorage.chooseDirectory("Escolher pasta para Sequência PNG")

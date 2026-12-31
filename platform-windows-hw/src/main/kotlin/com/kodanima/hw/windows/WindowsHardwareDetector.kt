@@ -65,10 +65,10 @@ object WindowsHardwareDetector {
             arch.contains("aarch64", true) || arch.contains("arm64", true) -> "ARM64"
             else -> "Unknown"
         }
-        if (isWindows) {
+        if (isWindows && model == "Unknown x86 CPU") {
             val out = runCmd(
                 listOf("powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Processor | Select-Object -First 1 Name,Manufacturer) -join '|'"),
-                timeoutMs = 3000L
+                timeoutMs = 1800L
             )
             if (!out.isNullOrBlank()) {
                 val nameMatch = Regex("""Name=([^;\}|]+)""").find(out)?.groupValues?.getOrNull(1)?.trim()
@@ -91,12 +91,6 @@ object WindowsHardwareDetector {
     }
 
     private fun probeGpuAdapters(warnings: MutableList<String>): List<WindowsGpuAdapter> {
-        val psScript = "Get-CimInstance Win32_VideoController | ForEach-Object { \"\$(\$_.Name)|\$(\$_.DriverVersion)|\$(\$_.AdapterRAM)\" }"
-        val raw = runCmd(listOf("powershell", "-NoProfile", "-Command", psScript), timeoutMs = 4000L)
-        if (raw.isNullOrBlank()) {
-            warnings += "Sem resposta de Win32_VideoController; aplicando fallback DirectX/OpenGL."
-            return emptyList()
-        }
         val sysRoot = System.getenv("SystemRoot") ?: "C:\\Windows"
         fun hasSysDll(name: String): Boolean = File(sysRoot, "System32\\$name").exists()
 
@@ -109,12 +103,39 @@ object WindowsHardwareDetector {
 
         val chain = buildList {
             if (dx12Present) add("DirectX 12")
-            if (vulkanPresent) add("Vulkan")
             if (dx11Present) add("DirectX 11")
             if (dx10Present) add("DirectX 10")
             if (openGlPresent) add("OpenGL")
+            if (vulkanPresent) add("Vulkan")
             if (dx9Present) add("DirectX 9")
             add("WARP Software")
+        }
+
+        val psScript = "Get-CimInstance Win32_VideoController | ForEach-Object { \"\$(\$_.Name)|\$(\$_.DriverVersion)|\$(\$_.AdapterRAM)\" }"
+        val raw = runCmd(listOf("powershell", "-NoProfile", "-Command", psScript), timeoutMs = 2000L)
+        if (raw.isNullOrBlank()) {
+            warnings += "Sem resposta de Win32_VideoController; aplicando fallback direto via DLLs DirectX/OpenGL."
+            val fastAccel = dx11Present || dx12Present || openGlPresent
+            return if (fastAccel) {
+                listOf(
+                    WindowsGpuAdapter(
+                        name = "Windows GPU (DirectX/OpenGL)",
+                        vendor = WindowsGpuVendor.UNKNOWN,
+                        driverVersion = "system",
+                        dedicatedVramMb = 0L,
+                        isHardwareAccelerated = true,
+                        supportsVulkan = false,
+                        supportsDirect3D11 = dx11Present,
+                        supportsOpenGl = openGlPresent,
+                        supportsDirect3D12 = dx12Present,
+                        supportsDirect3D10 = dx10Present,
+                        supportsDirect3D9 = dx9Present,
+                        fallbackChain = chain
+                    )
+                )
+            } else {
+                emptyList()
+            }
         }
 
         return raw.lineSequence()
@@ -159,11 +180,34 @@ object WindowsHardwareDetector {
 
     private fun runCmd(command: List<String>, timeoutMs: Long): String? = runCatching {
         val process = ProcessBuilder(command).redirectErrorStream(true).start()
-        val output = BufferedReader(InputStreamReader(process.inputStream)).use { it.readText() }
-        if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+        val sb = StringBuilder()
+        val reader = Thread({
+            runCatching {
+                BufferedReader(InputStreamReader(process.inputStream)).use { br ->
+                    val buf = CharArray(2048)
+                    var total = 0
+                    while (true) {
+                        val n = br.read(buf)
+                        if (n <= 0) break
+                        if (total < 65_536) {
+                            val keep = minOf(n, 65_536 - total)
+                            sb.append(buf, 0, keep)
+                            total += keep
+                        }
+                    }
+                }
+            }
+        }, "kodanima-win-probe").apply { isDaemon = true; start() }
+
+        val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+        if (!finished) {
             process.destroyForcibly()
+            runCatching { process.inputStream.close() }
+            reader.join(200L)
             return null
         }
+        reader.join(500L)
+        val output = sb.toString()
         output.takeIf { process.exitValue() == 0 && it.isNotBlank() }
     }.getOrNull()
 }

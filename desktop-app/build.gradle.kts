@@ -28,7 +28,13 @@ compose.desktop {
     application {
         mainClass = "com.kodanima.desktop.MainKt"
         jvmArgs(
-            "-Xmx2048m",
+            "-Xms128m",
+            "-Xmx768m",
+            "-XX:+UseG1GC",
+            "-XX:MaxMetaspaceSize=256m",
+            "-XX:G1PeriodicGCInterval=15000",
+            "-XX:SoftRefLRUPolicyMSPerMB=100",
+            "-XX:MaxGCPauseMillis=100",
             "-Dsun.java2d.dpiaware=true",
             "-Dskiko.vsync.enabled=true"
         )
@@ -54,7 +60,7 @@ compose.desktop {
             description = "Kodanima 2D Studio — Interface Kotlin Compose nativa para Windows e Linux"
             vendor = "Kodanima Studio"
             includeAllModules = false
-            modules("java.desktop", "java.logging", "java.prefs")
+            modules("java.desktop", "java.logging", "java.prefs", "jdk.unsupported")
             windows {
                 menuGroup = "Kodanima 2D"
                 upgradeUuid = "9B7E3C12-4F55-4A28-9E11-7A2D0C102026"

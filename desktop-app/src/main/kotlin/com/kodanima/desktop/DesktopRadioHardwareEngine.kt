@@ -23,12 +23,33 @@ object DesktopRadioHardwareEngine {
 
     private fun runCmd(cmd: List<String>, timeoutMs: Long = 5000L): Pair<Int, String> = runCatching {
         val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
-        val out = proc.inputStream.bufferedReader().readText()
+        val sb = StringBuilder()
+        val reader = Thread({
+            runCatching {
+                proc.inputStream.bufferedReader().use { br ->
+                    val buf = CharArray(2048)
+                    var total = 0
+                    while (true) {
+                        val n = br.read(buf)
+                        if (n <= 0) break
+                        if (total < 262_144) {
+                            val keep = minOf(n, 262_144 - total)
+                            sb.append(buf, 0, keep)
+                            total += keep
+                        }
+                    }
+                }
+            }
+        }, "kodanima-radio-cmd").apply { isDaemon = true; start() }
+
         if (!proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
             proc.destroyForcibly()
+            runCatching { proc.inputStream.close() }
+            reader.join(200L)
             return@runCatching -1 to "Tempo esgotado"
         }
-        proc.exitValue() to out
+        reader.join(500L)
+        proc.exitValue() to sb.toString()
     }.getOrDefault(-1 to "")
 
     private fun generatePassphrase(): String {

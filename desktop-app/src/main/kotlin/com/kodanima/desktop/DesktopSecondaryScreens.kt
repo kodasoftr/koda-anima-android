@@ -46,10 +46,12 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +70,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.kodanima.shared.HardwareAccelerationProfile
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.imageio.ImageIO
 import kotlin.math.max
 
@@ -482,8 +487,28 @@ fun DesktopSettingsScreen(
     onPrefsUpdated: () -> Unit,
     onBack: () -> Unit
 ) {
-    var probe by remember { mutableStateOf(VideoExporterDesktop.probeFfmpeg()) }
+    val scope = rememberCoroutineScope()
+    var probe by remember { mutableStateOf(FfmpegProbeReport(null, null, listOf(VideoExportEncoder.AUTO))) }
+    var probeLoading by remember { mutableStateOf(true) }
+    var caps by remember { mutableStateOf<com.kodanima.shared.platform.SharedPlatformCapabilities?>(null) }
+    var btProbe by remember { mutableStateOf<com.kodanima.shared.platform.SharedRadioAdapterStatus?>(null) }
+    var wfProbe by remember { mutableStateOf<com.kodanima.shared.platform.SharedRadioAdapterStatus?>(null) }
     var threeWheelOpen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        val loaded = withContext(Dispatchers.IO) {
+            Triple(
+                VideoExporterDesktop.probeFfmpeg(),
+                com.kodanima.shared.detectPlatformCapabilities(),
+                DesktopRadioHardwareEngine.probeBluetoothAdapter() to DesktopRadioHardwareEngine.probeWifiDirectAdapter()
+            )
+        }
+        probe = loaded.first
+        caps = loaded.second
+        btProbe = loaded.third.first
+        wfProbe = loaded.third.second
+        probeLoading = false
+    }
     Column(modifier = Modifier.fillMaxSize().background(palette.bg)) {
         Surface(color = palette.panel, border = androidx.compose.foundation.BorderStroke(1.dp, palette.border), modifier = Modifier.fillMaxWidth().height(46.dp)) {
             Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -561,43 +586,63 @@ fun DesktopSettingsScreen(
                         Icon(Icons.Default.Movie, null, tint = palette.accent)
                         Spacer(Modifier.width(8.dp))
                         Text("Hardware & Exportação de Vídeo (Windows / Linux)", fontWeight = FontWeight.Bold, color = palette.accent, modifier = Modifier.weight(1f))
-                        OutlinedButton(onClick = { probe = VideoExporterDesktop.probeFfmpeg(forceRefresh = true) }) { Text("Redetectar") }
+                        OutlinedButton(
+                            enabled = !probeLoading,
+                            onClick = {
+                                probeLoading = true
+                                scope.launch {
+                                    val refreshed = withContext(Dispatchers.IO) {
+                                        VideoExporterDesktop.probeFfmpeg(forceRefresh = true)
+                                    }
+                                    probe = refreshed
+                                    probeLoading = false
+                                }
+                            }
+                        ) { Text(if (probeLoading) "Verificando..." else "Redetectar") }
                     }
                     Text("SO: ${hw.platform} • CPU: ${hw.cpuName} (${hw.cpuCores} threads)", fontSize = 12.sp, color = palette.text)
                     Text("GPU: ${hw.gpuName} [${hw.gpuVendor}] • Backend: ${hw.backend.name}", fontSize = 12.sp, color = palette.text)
                     Text("Direct3D: ${hw.direct3DAvailable} • Vulkan: ${hw.vulkanAvailable} • OpenGL: ${hw.openGlAvailable}", fontSize = 11.5.sp, color = palette.textDim)
                     HorizontalDivider(color = palette.border)
-                    Text("FFmpeg: ${if (probe.isAvailable) probe.ffmpegPath else "Não encontrado (use GIF/PNG ou instale ffmpeg)"}", fontSize = 12.sp, color = if (probe.isAvailable) Color(0xFF00E676) else Color(0xFFFFB74D))
+                    Text(
+                        "FFmpeg: ${if (probeLoading) "Verificando..." else if (probe.isAvailable) probe.ffmpegPath else "Não encontrado (use GIF/PNG ou instale ffmpeg)"}",
+                        fontSize = 12.sp,
+                        color = if (probe.isAvailable) Color(0xFF00E676) else Color(0xFFFFB74D)
+                    )
                     Text("Encoders disponíveis: ${probe.availableEncoders.joinToString(", ") { it.labelPt }}", fontSize = 11.sp, color = palette.textDim)
                 }
             }
 
-            val caps = remember { com.kodanima.shared.detectPlatformCapabilities() }
-            val btProbe = remember { DesktopRadioHardwareEngine.probeBluetoothAdapter() }
-            val wfProbe = remember { DesktopRadioHardwareEngine.probeWifiDirectAdapter() }
             Surface(color = palette.panel, shape = RoundedCornerShape(14.dp), border = androidx.compose.foundation.BorderStroke(1.dp, palette.border)) {
+                val c = caps
+                val bt = btProbe
+                val wf = wfProbe
                 Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text("APIs Nativas Portadas (${caps.platform.uppercase()})", fontWeight = FontWeight.Bold, color = palette.accent)
-                    Text(
-                        "Microfone WAV: ${if (caps.liveMicRecording) "OK" else "Sem mic"} • Playback Áudio: ${if (caps.audioPlayback) "OK" else "Indisponível"} • Onda Real WAV: ${if (caps.realWaveformExtraction) "OK" else "Não"}",
-                        fontSize = 11.5.sp, color = palette.text
-                    )
-                    Text(
-                        "Arquivo .KHQ (ZIP Atômico): OK • Exportação TIFF: OK • Anti-Aliasing FXAA/SMAA/TAA: OK • Interpolação: OK",
-                        fontSize = 11.5.sp, color = palette.text
-                    )
-                    Text(
-                        "Bluetooth: ${if (btProbe.hardwareDetected) "${btProbe.adapterName} (${if (btProbe.enabled) "Ativo" else "Desligado"})" else "Não detectado"}",
-                        fontSize = 11.5.sp, color = palette.text
-                    )
-                    Text(
-                        "Wi-Fi Direct / Hotspot: ${if (wfProbe.hardwareDetected) "${wfProbe.adapterName} (${if (wfProbe.supportsP2pOrHotspot) "P2P/AP OK" else "Wi-Fi"})" else "Não detectado"}",
-                        fontSize = 11.5.sp, color = palette.text
-                    )
-                    Text(
-                        "Diálogos Nativos: ${if (caps.nativeFileDialogs) "OK" else "Swing"} • Clipboard: ${if (caps.systemClipboard) "OK" else "Não"} • Abrir Pasta: ${if (caps.fileManagerReveal) "OK" else "Não"} • LAN TCP/UDP: OK",
-                        fontSize = 11.5.sp, color = palette.textDim
-                    )
+                    Text("APIs Nativas Portadas (${(c?.platform ?: hw.platform).uppercase()})", fontWeight = FontWeight.Bold, color = palette.accent)
+                    if (c == null) {
+                        Text("Verificando dispositivos e APIs nativas em segundo plano...", fontSize = 11.5.sp, color = palette.textDim)
+                    } else {
+                        Text(
+                            "Microfone WAV: ${if (c.liveMicRecording) "OK" else "Sem mic"} • Playback Áudio: ${if (c.audioPlayback) "OK" else "Indisponível"} • Onda Real WAV: ${if (c.realWaveformExtraction) "OK" else "Não"}",
+                            fontSize = 11.5.sp, color = palette.text
+                        )
+                        Text(
+                            "Arquivo .KHQ (ZIP Atômico): OK • Exportação TIFF: OK • Anti-Aliasing FXAA/SMAA/TAA: OK • Interpolação: OK",
+                            fontSize = 11.5.sp, color = palette.text
+                        )
+                        Text(
+                            "Bluetooth: ${if (bt == null) "Verificando..." else if (bt.hardwareDetected) "${bt.adapterName} (${if (bt.enabled) "Ativo" else "Desligado"})" else "Não detectado"}",
+                            fontSize = 11.5.sp, color = palette.text
+                        )
+                        Text(
+                            "Wi-Fi Direct / Hotspot: ${if (wf == null) "Verificando..." else if (wf.hardwareDetected) "${wf.adapterName} (${if (wf.supportsP2pOrHotspot) "P2P/AP OK" else "Wi-Fi"})" else "Não detectado"}",
+                            fontSize = 11.5.sp, color = palette.text
+                        )
+                        Text(
+                            "Diálogos Nativos: ${if (c.nativeFileDialogs) "OK" else "Swing"} • Clipboard: ${if (c.systemClipboard) "OK" else "Não"} • Abrir Pasta: ${if (c.fileManagerReveal) "OK" else "Não"} • LAN TCP/UDP: OK",
+                            fontSize = 11.5.sp, color = palette.textDim
+                        )
+                    }
                 }
             }
         }

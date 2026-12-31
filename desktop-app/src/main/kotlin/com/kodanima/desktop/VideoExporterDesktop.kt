@@ -6,6 +6,7 @@ import kotlinx.coroutines.withContext
 import java.awt.image.BufferedImage
 import java.io.BufferedOutputStream
 import java.io.File
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.imageio.IIOImage
 import javax.imageio.ImageIO
@@ -30,9 +31,41 @@ data class FfmpegProbeReport(
  */
 object VideoExporterDesktop {
 
+    @Volatile
     private var cachedProbe: FfmpegProbeReport? = null
 
     fun isWindows(): Boolean = System.getProperty("os.name").lowercase().contains("win")
+
+    private fun runProbeCommand(cmd: List<String>, timeoutMs: Long = 2500L, maxChars: Int = 262_144): String? = runCatching {
+        val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
+        val sb = StringBuilder()
+        val reader = Thread({
+            runCatching {
+                proc.inputStream.bufferedReader().use { br ->
+                    val buf = CharArray(2048)
+                    var total = 0
+                    while (true) {
+                        val n = br.read(buf)
+                        if (n <= 0) break
+                        if (total < maxChars) {
+                            val keep = minOf(n, maxChars - total)
+                            sb.append(buf, 0, keep)
+                            total += keep
+                        }
+                    }
+                }
+            }
+        }, "kodanima-ffmpeg-probe").apply { isDaemon = true; start() }
+
+        if (!proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+            proc.destroyForcibly()
+            runCatching { proc.inputStream.close() }
+            reader.join(200L)
+            return null
+        }
+        reader.join(500L)
+        if (proc.exitValue() == 0) sb.toString() else null
+    }.getOrNull()
 
     fun probeFfmpeg(forceRefresh: Boolean = false): FfmpegProbeReport {
         if (!forceRefresh) cachedProbe?.let { return it }
@@ -60,13 +93,9 @@ object VideoExporterDesktop {
         var versionLine: String? = null
         for (cand in candidates) {
             if (cand != exe && !File(cand).exists()) continue
-            val line = runCatching {
-                val proc = ProcessBuilder(cand, "-version").redirectErrorStream(true).start()
-                val text = proc.inputStream.bufferedReader().readLine()
-                val code = proc.waitFor()
-                if (code == 0 && !text.isNullOrBlank()) text else null
-            }.getOrNull()
-            if (line != null) {
+            val out = runProbeCommand(listOf(cand, "-version"), timeoutMs = 2500L, maxChars = 4096)
+            val line = out?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()
+            if (!line.isNullOrBlank()) {
                 foundPath = cand
                 versionLine = line
                 break
@@ -75,12 +104,7 @@ object VideoExporterDesktop {
 
         val encoders = mutableListOf(VideoExportEncoder.AUTO)
         if (foundPath != null) {
-            val encText = runCatching {
-                val proc = ProcessBuilder(foundPath, "-hide_banner", "-encoders").redirectErrorStream(true).start()
-                val out = proc.inputStream.bufferedReader().readText()
-                proc.waitFor()
-                out
-            }.getOrDefault("")
+            val encText = runProbeCommand(listOf(foundPath, "-hide_banner", "-encoders"), timeoutMs = 3000L) ?: ""
             if (encText.contains("h264_nvenc")) encoders.add(VideoExportEncoder.NVIDIA_NVENC)
             if (encText.contains("h264_amf")) encoders.add(VideoExportEncoder.AMD_AMF)
             if (encText.contains("h264_qsv")) encoders.add(VideoExportEncoder.INTEL_QSV)

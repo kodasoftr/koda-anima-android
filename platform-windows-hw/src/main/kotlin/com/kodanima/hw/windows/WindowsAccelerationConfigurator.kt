@@ -9,15 +9,16 @@ import com.kodanima.shared.RenderBackendKind
  */
 object WindowsAccelerationConfigurator {
 
-    fun chooseBackend(adapter: WindowsGpuAdapter?, preferVulkan: Boolean = false): RenderBackendKind {
+    fun chooseBackend(
+        adapter: WindowsGpuAdapter?,
+        preferVulkan: Boolean = System.getProperty("skiko.renderApi")?.equals("VULKAN", ignoreCase = true) == true
+    ): RenderBackendKind {
         if (adapter == null || !adapter.isHardwareAccelerated) {
             return RenderBackendKind.SOFTWARE_WARP
         }
         return when {
             preferVulkan && adapter.supportsVulkan -> RenderBackendKind.VULKAN
-            adapter.supportsDirect3D12 -> RenderBackendKind.DIRECT3D11
-            adapter.supportsVulkan -> RenderBackendKind.VULKAN
-            adapter.supportsDirect3D11 || adapter.supportsDirect3D10 -> RenderBackendKind.DIRECT3D11
+            adapter.supportsDirect3D12 || adapter.supportsDirect3D11 || adapter.supportsDirect3D10 -> RenderBackendKind.DIRECT3D11
             adapter.supportsOpenGl -> RenderBackendKind.OPENGL
             adapter.supportsDirect3D9 -> RenderBackendKind.DIRECT3D11
             else -> RenderBackendKind.SOFTWARE_WARP

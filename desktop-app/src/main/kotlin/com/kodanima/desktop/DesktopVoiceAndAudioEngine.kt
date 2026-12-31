@@ -134,7 +134,8 @@ object DesktopVoiceAndAudioEngine {
         recordThread = null
         val file = currentOutputFile
         return if (file != null && file.exists() && file.length() > 44L) {
-            waveformCache.remove(file.absolutePath)
+            val prefix = "${file.absolutePath}#"
+            waveformCache.keys.removeIf { it.startsWith(prefix) }
             file
         } else null
     }
@@ -145,11 +146,15 @@ object DesktopVoiceAndAudioEngine {
         waveformCache[cacheKey]?.let { return it }
         val f = File(filePath)
         if (!f.exists() || !f.isFile || !f.name.lowercase().endsWith(".wav")) return FloatArray(0)
+        if (f.length() > 32L * 1024L * 1024L) return FloatArray(0)
         val peaks = runCatching {
             val wav = SharedProAnimationEngine.parseWavPcm16(f.readBytes()) ?: return@runCatching FloatArray(0)
             SharedWavCodec.extractWaveformPeaks(wav.samples, buckets)
         }.getOrDefault(FloatArray(0))
         if (peaks.isNotEmpty()) {
+            if (waveformCache.size >= 8) {
+                waveformCache.keys.firstOrNull()?.let { waveformCache.remove(it) }
+            }
             waveformCache[cacheKey] = peaks
         }
         return peaks

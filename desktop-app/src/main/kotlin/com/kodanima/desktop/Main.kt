@@ -21,19 +21,64 @@ import com.kodanima.hw.linux.LinuxHardwareDetector
 import com.kodanima.hw.windows.WindowsAccelerationConfigurator
 import com.kodanima.hw.windows.WindowsHardwareDetector
 import com.kodanima.shared.HardwareAccelerationProfile
+import com.kodanima.shared.RenderBackendKind
 import com.kodanima.shared.detectPlatformName
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
+import java.text.SimpleDateFormat
+import java.util.Date
+
+private fun writeCrashLog(context: String, error: Throwable) {
+    runCatching {
+        val dir = File(System.getProperty("user.home") ?: ".", ".kodanima_desktop").apply { mkdirs() }
+        val logFile = File(dir, "crash.log")
+        if (logFile.exists() && logFile.length() > 1_048_576L) {
+            logFile.writeText("")
+        }
+        val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(Date())
+        val sw = StringWriter()
+        error.printStackTrace(PrintWriter(sw))
+        logFile.appendText("[$ts] [$context] ${error.javaClass.name}: ${error.message}\n$sw\n")
+    }
+}
+
+private fun fallbackHardwareProfile(): HardwareAccelerationProfile {
+    val os = detectPlatformName()
+    return HardwareAccelerationProfile(
+        platform = os,
+        cpuName = System.getenv("PROCESSOR_IDENTIFIER").orEmpty().ifBlank { System.getProperty("os.arch").orEmpty().ifBlank { "CPU" } },
+        cpuCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1),
+        gpuName = "Fallback",
+        gpuVendor = "UNKNOWN",
+        vramMb = 0L,
+        backend = if (os == "windows") RenderBackendKind.SOFTWARE_WARP else RenderBackendKind.SOFTWARE_LLVMPIPE,
+        hardwareAccelerated = false,
+        vulkanAvailable = false,
+        openGlAvailable = false,
+        direct3DAvailable = false,
+        mesaDriver = null
+    )
+}
 
 private fun bootstrapHardwareAcceleration(): HardwareAccelerationProfile {
-    return when (detectPlatformName()) {
-        "windows" -> {
-            val report = WindowsAccelerationConfigurator.applySystemProperties(WindowsHardwareDetector.detect())
-            WindowsHardwareDetector.toSharedProfile(report)
+    return runCatching {
+        when (detectPlatformName()) {
+            "windows" -> {
+                val report = WindowsAccelerationConfigurator.applySystemProperties(WindowsHardwareDetector.detect())
+                WindowsHardwareDetector.toSharedProfile(report)
+            }
+            else -> {
+                val report = LinuxAccelerationConfigurator.applySystemProperties(LinuxHardwareDetector.detect())
+                LinuxHardwareDetector.toSharedProfile(report)
+            }
         }
-        else -> {
-            val report = LinuxAccelerationConfigurator.applySystemProperties(LinuxHardwareDetector.detect())
-            LinuxHardwareDetector.toSharedProfile(report)
-        }
+    }.getOrElse { err ->
+        writeCrashLog("bootstrapHardwareAcceleration", err)
+        fallbackHardwareProfile()
     }
 }
 
@@ -42,21 +87,33 @@ private fun bootstrapHardwareAcceleration(): HardwareAccelerationProfile {
  * The old Rust egui UI translator has been completely removed.
  */
 fun main() {
-    val hwProfile = bootstrapHardwareAcceleration()
-    val savedWorkspace = DesktopStorage.load()
+    Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+        writeCrashLog("uncaught:${thread.name}", throwable)
+    }
 
-    application {
-        val windowState = rememberWindowState(width = 1320.dp, height = 780.dp)
-        Window(
-            onCloseRequest = {
-                DesktopStorage.save(savedWorkspace)
-                exitApplication()
-            },
-            state = windowState,
-            title = "Kodanima 2D Studio — ${hwProfile.platform} (${hwProfile.backend.name})"
-        ) {
-            KodanimaDesktopApp(savedWorkspace, hwProfile)
+    val hwProfile = bootstrapHardwareAcceleration()
+    val savedWorkspace = runCatching { DesktopStorage.load() }.getOrElse { err ->
+        writeCrashLog("DesktopStorage.load", err)
+        SavedDesktopWorkspace()
+    }
+
+    try {
+        application {
+            val windowState = rememberWindowState(width = 1320.dp, height = 780.dp)
+            Window(
+                onCloseRequest = {
+                    DesktopStorage.save(savedWorkspace)
+                    exitApplication()
+                },
+                state = windowState,
+                title = "Kodanima 2D Studio — ${hwProfile.platform} (${hwProfile.backend.name})"
+            ) {
+                KodanimaDesktopApp(savedWorkspace, hwProfile)
+            }
         }
+    } catch (err: Throwable) {
+        writeCrashLog("main", err)
+        throw err
     }
 }
 
@@ -73,18 +130,28 @@ private fun KodanimaDesktopApp(
     val prefs = workspace.prefs
 
     val coop = remember { DesktopCoopNetwork() }
+    val cachedLanIp = remember { coop.localLanIp() }
     val discoveredRooms = remember { mutableStateListOf<DiscoveredRoom>() }
     val peers = remember { mutableStateListOf<ConnectedPeer>() }
     val netLogs = remember { mutableStateListOf("Kodanima Kotlin Desktop iniciado. Escutando salas Android em UDP 8766.") }
 
+    fun appendNetLog(line: String) {
+        netLogs.add(line)
+        while (netLogs.size > 200) {
+            netLogs.removeAt(0)
+        }
+    }
+
     LaunchedEffect(Unit) {
-        coop.startDiscoveryListener()
+        withContext(Dispatchers.IO) {
+            runCatching { coop.startDiscoveryListener() }
+        }
         while (true) {
             while (true) {
                 val ev = coop.events.poll() ?: break
                 when (ev) {
-                    is CoopEvent.Log -> netLogs.add(ev.text)
-                    is CoopEvent.Disconnected -> { netLogs.add(ev.reason); peers.clear() }
+                    is CoopEvent.Log -> appendNetLog(ev.text)
+                    is CoopEvent.Disconnected -> { appendNetLog(ev.reason); peers.clear() }
                     is CoopEvent.PeerJoined -> { peers.removeAll { it.id == ev.peer.id }; peers.add(ev.peer) }
                     is CoopEvent.PeerLeft -> peers.removeAll { it.id == ev.peerId }
                     is CoopEvent.RoomFound -> {
@@ -138,7 +205,7 @@ private fun KodanimaDesktopApp(
                 workspace = workspace,
                 palette = palette,
                 hw = hw,
-                lanIp = coop.localLanIp(),
+                lanIp = cachedLanIp,
                 isCoopActive = coop.isConnected || coop.isHosting,
                 peerCount = peers.size + 1,
                 onOpenAnim = { activeAnimIdx = it; screen = AppScreen.EDITOR },

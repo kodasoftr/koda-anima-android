@@ -498,10 +498,12 @@ object DesktopStorage {
 
     fun load(): SavedDesktopWorkspace {
         val file = configFile()
-        if (file.exists()) {
+        if (file.exists() && file.length() > 0L) {
             runCatching {
-                val parsed = gson.fromJson(file.readText(Charsets.UTF_8), SavedDesktopWorkspace::class.java)
-                if (parsed != null) return sanitizeWorkspace(parsed)
+                file.bufferedReader(Charsets.UTF_8).use { reader ->
+                    val parsed = compactGson.fromJson(reader, SavedDesktopWorkspace::class.java)
+                    if (parsed != null) return sanitizeWorkspace(parsed)
+                }
             }
         }
         return SavedDesktopWorkspace()
@@ -509,7 +511,15 @@ object DesktopStorage {
 
     fun save(ws: SavedDesktopWorkspace) {
         runCatching {
-            configFile().writeText(gson.toJson(ws), Charsets.UTF_8)
+            val target = configFile()
+            val tmp = File(target.parentFile, "${target.name}.tmp")
+            tmp.bufferedWriter(Charsets.UTF_8).use { writer ->
+                compactGson.toJson(ws, writer)
+            }
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
         }
     }
 
@@ -522,8 +532,27 @@ object DesktopStorage {
 
     private fun runNativeLinuxDialog(args: List<String>): String? = runCatching {
         val proc = ProcessBuilder(args).start()
-        val out = proc.inputStream.bufferedReader().readText().trim()
+        val sb = StringBuilder()
+        val reader = Thread({
+            runCatching {
+                proc.inputStream.bufferedReader().use { br ->
+                    val buf = CharArray(1024)
+                    var total = 0
+                    while (true) {
+                        val n = br.read(buf)
+                        if (n <= 0) break
+                        if (total < 16_384) {
+                            val keep = minOf(n, 16_384 - total)
+                            sb.append(buf, 0, keep)
+                            total += keep
+                        }
+                    }
+                }
+            }
+        }, "kodanima-linux-dialog").apply { isDaemon = true; start() }
         val code = proc.waitFor()
+        reader.join(500L)
+        val out = sb.toString().trim()
         if (code == 0 && out.isNotBlank()) out else null
     }.getOrNull()
 
