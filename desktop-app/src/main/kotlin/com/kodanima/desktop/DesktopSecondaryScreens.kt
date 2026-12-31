@@ -27,10 +27,14 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -103,20 +107,20 @@ fun DesktopHomeScreen(
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Kodanima 2D Studio", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = palette.text)
-                    Text("Kotlin Compose Nativo • ${hw.platform} • ${hw.backend.name}", fontSize = 11.5.sp, color = palette.textDim)
+                    Text("Kodanima 2D", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = palette.text)
+                    Text("Cross-Platform • ${hw.platform} • ${hw.backend.name}", fontSize = 11.5.sp, color = palette.textDim)
                 }
                 OutlinedButton(onClick = { onNavigate(AppScreen.NETWORK_STUDIO) }) {
-                    Icon(Icons.Default.Wifi, null, tint = if (isCoopActive) Color(0xFF00E676) else palette.text, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.WifiTethering, null, tint = if (isCoopActive) Color(0xFF00E676) else palette.accent, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(if (isCoopActive) "$lanIp ($peerCount)" else "LAN / Online", color = palette.text, fontSize = 12.sp)
+                    Text(if (isCoopActive) "$lanIp ($peerCount)" else "LAN / BT / P2P", color = palette.text, fontSize = 12.sp)
                 }
                 Spacer(Modifier.width(8.dp))
                 Box(
                     Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(palette.panelAlt).clickable { onNavigate(AppScreen.SETTINGS) },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Default.Settings, "Configurações", tint = palette.text, modifier = Modifier.size(20.dp))
+                    DesktopThreeWheelsIcon(tint = palette.accent, accentColor = palette.secondary, size = 22.dp)
                 }
             }
 
@@ -126,8 +130,8 @@ fun DesktopHomeScreen(
                     Box(Modifier.size(10.dp).clip(CircleShape).background(if (isCoopActive) Color(0xFF00E676) else palette.textDim))
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Modo Online & Servidor Local (Compatível com Android)", fontWeight = FontWeight.SemiBold, color = palette.text, fontSize = 13.5.sp)
-                        Text("IP: $lanIp • TCP 8765 / UDP 8766", fontSize = 11.5.sp, color = palette.textDim)
+                        Text("Kodanima Online & Servidor Local (Android ↔ PC)", fontWeight = FontWeight.SemiBold, color = palette.text, fontSize = 13.5.sp)
+                        Text("IP: $lanIp • Wi-Fi/LAN • Wi-Fi Direct/Hotspot • Bluetooth", fontSize = 11.5.sp, color = palette.textDim)
                     }
                     Button(
                         onClick = { onNavigate(AppScreen.NETWORK_STUDIO) },
@@ -145,7 +149,11 @@ fun DesktopHomeScreen(
                         containerColor = if (animSel) palette.accent else palette.panelAlt,
                         contentColor = if (animSel) palette.accentFg else palette.text
                     )
-                ) { Text("Animação 2D (${workspace.animProjects.size})") }
+                ) {
+                    Icon(Icons.Default.Movie, null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("2D Animation (${workspace.animProjects.size})")
+                }
                 val mangaSel = tab == 1
                 Button(
                     onClick = { tab = 1 },
@@ -153,7 +161,11 @@ fun DesktopHomeScreen(
                         containerColor = if (mangaSel) palette.accent else palette.panelAlt,
                         contentColor = if (mangaSel) palette.accentFg else palette.text
                     )
-                ) { Text("Manga Studio (${workspace.mangaProjects.size})") }
+                ) {
+                    Icon(Icons.Default.MenuBook, null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Manga Studio (${workspace.mangaProjects.size})")
+                }
                 val s3dSel = tab == 2
                 Button(
                     onClick = { tab = 2 },
@@ -161,7 +173,11 @@ fun DesktopHomeScreen(
                         containerColor = if (s3dSel) palette.accent else palette.panelAlt,
                         contentColor = if (s3dSel) palette.accentFg else palette.text
                     )
-                ) { Text("Studio 3D (${workspace.scene3dProjects.size})") }
+                ) {
+                    Icon(Icons.Default.ViewInAr, null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Studio 3D (${workspace.scene3dProjects.size})")
+                }
                 Spacer(Modifier.weight(1f))
                 OutlinedTextField(
                     value = search,
@@ -557,6 +573,8 @@ fun DesktopSettingsScreen(
             }
 
             val caps = remember { com.kodanima.shared.detectPlatformCapabilities() }
+            val btProbe = remember { DesktopRadioHardwareEngine.probeBluetoothAdapter() }
+            val wfProbe = remember { DesktopRadioHardwareEngine.probeWifiDirectAdapter() }
             Surface(color = palette.panel, shape = RoundedCornerShape(14.dp), border = androidx.compose.foundation.BorderStroke(1.dp, palette.border)) {
                 Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text("APIs Nativas Portadas (${caps.platform.uppercase()})", fontWeight = FontWeight.Bold, color = palette.accent)
@@ -566,6 +584,14 @@ fun DesktopSettingsScreen(
                     )
                     Text(
                         "Arquivo .KHQ (ZIP Atômico): OK • Exportação TIFF: OK • Anti-Aliasing FXAA/SMAA/TAA: OK • Interpolação: OK",
+                        fontSize = 11.5.sp, color = palette.text
+                    )
+                    Text(
+                        "Bluetooth: ${if (btProbe.hardwareDetected) "${btProbe.adapterName} (${if (btProbe.enabled) "Ativo" else "Desligado"})" else "Não detectado"}",
+                        fontSize = 11.5.sp, color = palette.text
+                    )
+                    Text(
+                        "Wi-Fi Direct / Hotspot: ${if (wfProbe.hardwareDetected) "${wfProbe.adapterName} (${if (wfProbe.supportsP2pOrHotspot) "P2P/AP OK" else "Wi-Fi"})" else "Não detectado"}",
                         fontSize = 11.5.sp, color = palette.text
                     )
                     Text(
@@ -607,92 +633,24 @@ fun DesktopNetworkScreen(
     peers: List<ConnectedPeer>,
     logs: List<String>,
     palette: ResolvedPalette,
+    friends: MutableList<SavedFriendEntry> = mutableListOf(),
+    onWorkspaceChanged: () -> Unit = {},
     onClearLogs: () -> Unit,
     onOpenEditor: () -> Unit,
     onBack: () -> Unit
 ) {
-    val clip = LocalClipboardManager.current
-    var roomName by remember { mutableStateOf("Sala Kodanima Desktop") }
-    var ip by remember { mutableStateOf("192.168.0.10") }
-    var portTxt by remember { mutableStateOf("${DesktopCoopNetwork.TCP_PORT}") }
-    val localIp = remember { coop.localLanIp() }
-
-    Column(modifier = Modifier.fillMaxSize().background(palette.bg)) {
-        Surface(color = palette.panel, border = androidx.compose.foundation.BorderStroke(1.dp, palette.border), modifier = Modifier.fillMaxWidth().height(46.dp)) {
-            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Voltar", tint = palette.text, modifier = Modifier.size(20.dp).clickable(onClick = onBack))
-                Spacer(Modifier.width(10.dp))
-                Text("Rede LAN / Online — Cooperação com Android", fontWeight = FontWeight.Bold, color = palette.text, modifier = Modifier.weight(1f))
-                if (coop.isConnected || coop.isHosting) {
-                    Button(onClick = onOpenEditor, colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentFg)) { Text("Desenhar Juntos") }
-                    Spacer(Modifier.width(8.dp))
-                    OutlinedButton(onClick = { coop.stopAll() }) { Text("Desconectar", color = palette.danger) }
-                }
-            }
-        }
-        Row(modifier = Modifier.fillMaxSize().padding(18.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Surface(color = palette.panel, shape = RoundedCornerShape(12.dp), border = androidx.compose.foundation.BorderStroke(1.dp, palette.border)) {
-                    Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Hospedar Sala (TCP 8765 / UDP 8766)", fontWeight = FontWeight.Bold, color = palette.text)
-                        OutlinedTextField(value = roomName, onValueChange = { roomName = it }, label = { Text("Nome da Sala") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = {
-                                coop.startHost(roomName, prefs.artistId, prefs.artistName, project?.fps ?: 12, project?.frames?.size ?: 1)
-                            }, colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentFg)) { Text("Hospedar Sala") }
-                            OutlinedButton(onClick = { clip.setText(AnnotatedString("$localIp:${DesktopCoopNetwork.TCP_PORT}")) }) {
-                                Text("Copiar IP:Porta")
-                            }
-                        }
-                        Text("Seu IP local: $localIp:${DesktopCoopNetwork.TCP_PORT}", fontSize = 11.5.sp, color = palette.secondary)
-                    }
-                }
-                Surface(color = palette.panel, shape = RoundedCornerShape(12.dp), border = androidx.compose.foundation.BorderStroke(1.dp, palette.border)) {
-                    Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Conectar por IP (LAN / Internet / Tailscale)", fontWeight = FontWeight.Bold, color = palette.text)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(value = ip, onValueChange = { ip = it }, label = { Text("IP") }, singleLine = true, modifier = Modifier.weight(1f))
-                            OutlinedTextField(value = portTxt, onValueChange = { portTxt = it }, label = { Text("Porta") }, singleLine = true, modifier = Modifier.width(90.dp))
-                        }
-                        Button(onClick = {
-                            coop.joinRoom(ip.trim(), portTxt.trim().toIntOrNull() ?: DesktopCoopNetwork.TCP_PORT, prefs.artistName)
-                        }, colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentFg)) { Text("Conectar") }
-                    }
-                }
-            }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Surface(color = palette.panel, shape = RoundedCornerShape(12.dp), border = androidx.compose.foundation.BorderStroke(1.dp, palette.border)) {
-                    Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Salas Descobertas (${discovered.size})", fontWeight = FontWeight.Bold, color = palette.text, modifier = Modifier.weight(1f))
-                            OutlinedButton(onClick = { coop.startDiscoveryListener() }) { Text("Atualizar", fontSize = 10.5.sp) }
-                        }
-                        if (discovered.isEmpty()) Text("Escutando beacons UDP 8766...", fontSize = 11.sp, color = palette.textDim)
-                        discovered.forEach { r ->
-                            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(palette.panelAlt).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(r.roomName, color = palette.text, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                                    Text("${r.hostName} • ${r.hostIp}:${r.hostPort}", color = palette.textDim, fontSize = 10.5.sp)
-                                }
-                                Button(onClick = { coop.joinRoom(r.hostIp, r.hostPort, prefs.artistName) }) { Text("Entrar", fontSize = 11.sp) }
-                            }
-                        }
-                    }
-                }
-                Surface(color = palette.panel, shape = RoundedCornerShape(12.dp), border = androidx.compose.foundation.BorderStroke(1.dp, palette.border), modifier = Modifier.weight(1f)) {
-                    Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Log (${peers.size} conectados)", fontWeight = FontWeight.Bold, color = palette.text, modifier = Modifier.weight(1f))
-                            OutlinedButton(onClick = onClearLogs) { Text("Limpar", fontSize = 10.5.sp) }
-                        }
-                        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                            logs.asReversed().take(50).forEach { line ->
-                                Text(line, fontSize = 10.5.sp, color = palette.textDim)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+    DesktopNetworkStudioContent(
+        coop = coop,
+        prefs = prefs,
+        project = project,
+        discovered = discovered,
+        peers = peers,
+        friends = friends,
+        logs = logs,
+        palette = palette,
+        onWorkspaceChanged = onWorkspaceChanged,
+        onClearLogs = onClearLogs,
+        onOpenEditor = onOpenEditor,
+        onBack = onBack
+    )
 }

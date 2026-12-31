@@ -247,6 +247,8 @@ private fun KodanimaDesktopApp(
                 peers = peers,
                 logs = netLogs,
                 palette = palette,
+                friends = workspace.friends,
+                onWorkspaceChanged = { DesktopStorage.save(workspace); themeTick++ },
                 onClearLogs = { netLogs.clear() },
                 onOpenEditor = { screen = AppScreen.EDITOR },
                 onBack = { screen = AppScreen.HOME }

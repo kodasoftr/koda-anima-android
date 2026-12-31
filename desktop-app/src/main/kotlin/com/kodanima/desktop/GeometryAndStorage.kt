@@ -485,12 +485,14 @@ object DesktopStorage {
             .map { sanitizeStudio3DProject(it) }.toMutableList()
         if (safe3d.isEmpty()) safe3d.add(Studio3DProject())
         val safeSymbols = (((ws.symbols as Any?) as? List<com.kodanima.shared.animation.SharedSymbolDef>) ?: emptyList()).toMutableList()
+        val safeFriends = (((ws.friends as Any?) as? List<SavedFriendEntry>) ?: emptyList()).toMutableList()
         return SavedDesktopWorkspace(
             prefs = safePrefs,
             animProjects = safeAnims,
             mangaProjects = safeMangas,
             scene3dProjects = safe3d,
-            symbols = safeSymbols
+            symbols = safeSymbols,
+            friends = safeFriends
         )
     }
 

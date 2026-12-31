@@ -342,6 +342,8 @@ data class DesktopPreferences(
     var eraserSize: Float = 24f,
     var artistName: String = "Artista Kodanima",
     var artistId: String = UUID.randomUUID().toString().take(8),
+    var artistAvatarColorHex: Long = 0xFF987EDC,
+    var preferredTransport: String = "WIFI_LAN",
     var preferredVideoEncoder: String = VideoExportEncoder.AUTO.name,
     var customBgHex: Long? = null,
     var customPanelHex: Long? = null,
@@ -350,12 +352,20 @@ data class DesktopPreferences(
     var brushParams: SharedBrushStudioParams = SharedBrushStudioParams()
 )
 
+data class SavedFriendEntry(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String = "Artista",
+    val address: String = "",
+    val transport: String = "WIFI_LAN"
+)
+
 data class SavedDesktopWorkspace(
     val prefs: DesktopPreferences = DesktopPreferences(),
     val animProjects: MutableList<AnimationProject> = mutableListOf(AnimationProject()),
     val mangaProjects: MutableList<MangaProject> = mutableListOf(MangaProject()),
     val scene3dProjects: MutableList<Studio3DProject> = mutableListOf(Studio3DProject()),
-    val symbols: MutableList<SharedSymbolDef> = mutableListOf()
+    val symbols: MutableList<SharedSymbolDef> = mutableListOf(),
+    val friends: MutableList<SavedFriendEntry> = mutableListOf()
 )
 
 sealed class UndoEntry {
