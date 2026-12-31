@@ -496,6 +496,11 @@ object DesktopStorage {
         )
     }
 
+    private val saveLock = Any()
+    private val saveExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "kodanima-storage-saver").apply { isDaemon = true }
+    }
+
     fun load(): SavedDesktopWorkspace {
         val file = configFile()
         if (file.exists() && file.length() > 0L) {
@@ -510,17 +515,32 @@ object DesktopStorage {
     }
 
     fun save(ws: SavedDesktopWorkspace) {
-        runCatching {
-            val target = configFile()
-            val tmp = File(target.parentFile, "${target.name}.tmp")
-            tmp.bufferedWriter(Charsets.UTF_8).use { writer ->
-                compactGson.toJson(ws, writer)
-            }
-            if (!tmp.renameTo(target)) {
-                tmp.copyTo(target, overwrite = true)
-                tmp.delete()
+        synchronized(saveLock) {
+            runCatching {
+                val target = configFile()
+                val tmp = File(target.parentFile, "${target.name}.tmp")
+                tmp.bufferedWriter(Charsets.UTF_8).use { writer ->
+                    compactGson.toJson(ws, writer)
+                }
+                runCatching {
+                    java.nio.file.Files.move(
+                        tmp.toPath(),
+                        target.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE
+                    )
+                }.onFailure {
+                    if (!tmp.renameTo(target)) {
+                        tmp.copyTo(target, overwrite = true)
+                        tmp.delete()
+                    }
+                }
             }
         }
+    }
+
+    fun saveAsync(ws: SavedDesktopWorkspace) {
+        saveExecutor.execute { save(ws) }
     }
 
     fun toJson(obj: Any): String = gson.toJson(obj)

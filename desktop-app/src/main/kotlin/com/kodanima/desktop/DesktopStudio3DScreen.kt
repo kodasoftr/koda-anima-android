@@ -125,6 +125,11 @@ private val STUDIO3D_SWATCHES = listOf(
     0xFFFFB74D.toInt(), 0xFFECEFF6.toInt(), 0xFF4FA3FF.toInt(), 0xFFE8964F.toInt()
 )
 
+private class Studio3DViewportCache(
+    var lastTriangles: List<SharedProjectedTriangle> = emptyList(),
+    var viewportSize: Size = Size(800f, 600f)
+)
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun DesktopStudio3DScreen(
@@ -146,8 +151,8 @@ fun DesktopStudio3DScreen(
     var sceneTick by remember { mutableIntStateOf(0) }
     var status by remember { mutableStateOf("Arraste para orbitar • Shift+arraste para mover • Scroll para zoom") }
     var shiftHeld by remember { mutableStateOf(false) }
-    var lastTriangles by remember { mutableStateOf<List<SharedProjectedTriangle>>(emptyList()) }
-    var viewportSize by remember { mutableStateOf(Size(800f, 600f)) }
+    val viewportCache = remember { Studio3DViewportCache() }
+    val reusablePath = remember { Path() }
     val uvTextures = remember(project.id) {
         mutableMapOf<String, SharedTextureCanvas>().apply {
             project.objects.forEach { state ->
@@ -268,6 +273,10 @@ fun DesktopStudio3DScreen(
                 Spacer(Modifier.weight(1f))
                 OutlinedButton(onClick = {
                     DesktopStorage.chooseOpenFile("Importar Malha 3D (.obj/.stl/.ply/.fbx)", "obj", "stl", "ply", "fbx")?.let { f ->
+                        if (f.length() > 32L * 1024L * 1024L) {
+                            status = "Arquivo muito grande (> 32 MB) para importação direta."
+                            return@let
+                        }
                         val ext = f.extension.lowercase()
                         val mesh = Shared3DFormats.parseMeshByExtension(f.readText(Charsets.UTF_8), ext, f.nameWithoutExtension)
                         val obj = Shared3DObject(
@@ -431,7 +440,7 @@ fun DesktopStudio3DScreen(
                     }
                     .pointerInput(project.id) {
                         detectTapGestures { pos ->
-                            Shared3DMath.pickObjectAt(lastTriangles, pos.x, pos.y)?.let { picked ->
+                            Shared3DMath.pickObjectAt(viewportCache.lastTriangles, pos.x, pos.y)?.let { picked ->
                                 selectedId = picked
                                 sceneTick++
                             }
@@ -452,7 +461,7 @@ fun DesktopStudio3DScreen(
             ) {
                 val _tick = sceneTick
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    viewportSize = size
+                    viewportCache.viewportSize = size
                     // Ground grid
                     val gridColor = Color(0x2890A4AE)
                     for (i in -5..5) {
@@ -466,17 +475,16 @@ fun DesktopStudio3DScreen(
                     }
 
                     val tris = Shared3DMath.buildRenderList(objects, selectedId, cam, light, shading, size.width, size.height, uvTextures)
-                    lastTriangles = tris
+                    viewportCache.lastTriangles = tris
 
-                    val path = Path()
                     for (t in tris) {
-                        path.reset()
-                        path.moveTo(t.x0, t.y0)
-                        path.lineTo(t.x1, t.y1)
-                        path.lineTo(t.x2, t.y2)
-                        path.close()
-                        if ((t.fillArgb ushr 24) > 0) drawPath(path, Color(t.fillArgb))
-                        if ((t.strokeArgb ushr 24) > 0) drawPath(path, Color(t.strokeArgb), style = Stroke(width = 0.9f))
+                        reusablePath.reset()
+                        reusablePath.moveTo(t.x0, t.y0)
+                        reusablePath.lineTo(t.x1, t.y1)
+                        reusablePath.lineTo(t.x2, t.y2)
+                        reusablePath.close()
+                        if ((t.fillArgb ushr 24) > 0) drawPath(reusablePath, Color(t.fillArgb))
+                        if ((t.strokeArgb ushr 24) > 0) drawPath(reusablePath, Color(t.strokeArgb), style = Stroke(width = 0.9f))
                     }
                 }
                 Text(

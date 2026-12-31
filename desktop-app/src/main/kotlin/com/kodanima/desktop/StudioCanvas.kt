@@ -96,7 +96,8 @@ fun StudioCanvas(
     var moveStrokeIdx by remember { mutableStateOf<Int?>(null) }
     var moveBeforeSnapshot by remember { mutableStateOf<List<DrawingStroke>?>(null) }
     var lastCanvasDrag by remember { mutableStateOf<Offset?>(null) }
-    var measuredSize by remember { mutableStateOf(Size(1280f, 720f)) }
+    val sizeHolder = remember { CanvasSizeHolder(Size(1280f, 720f)) }
+    val reusablePath = remember { Path() }
     var shiftHeld by remember { mutableStateOf(false) }
 
     val latestTool by rememberUpdatedState(activeTool)
@@ -126,8 +127,8 @@ fun StudioCanvas(
         val pt = SharedCanvasGeometry.screenToCanvas(
             screenX = screenPos.x,
             screenY = screenPos.y,
-            viewportW = measuredSize.width,
-            viewportH = measuredSize.height,
+            viewportW = sizeHolder.size.width,
+            viewportH = sizeHolder.size.height,
             docW = project.width,
             docH = project.height,
             viewport = currentViewport()
@@ -157,8 +158,8 @@ fun StudioCanvas(
                 val (nextZ, nextPx, nextPy) = SharedCanvasGeometry.zoomAroundPivot(
                     pivotX = cursor.x,
                     pivotY = cursor.y,
-                    viewportCenterX = measuredSize.width * 0.5f,
-                    viewportCenterY = measuredSize.height * 0.5f,
+                    viewportCenterX = sizeHolder.size.width * 0.5f,
+                    viewportCenterY = sizeHolder.size.height * 0.5f,
                     currentZoom = latestZoom,
                     currentPanX = latestPan.x,
                     currentPanY = latestPan.y,
@@ -393,7 +394,7 @@ fun StudioCanvas(
             }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            measuredSize = size
+            sizeHolder.size = size
             val paper = SharedCanvasGeometry.computePaperFitRect(size.width, size.height, project.width, project.height)
             val topLeft = Offset(paper.left, paper.top)
             val pSize = Size(paper.width, paper.height)
@@ -419,15 +420,15 @@ fun StudioCanvas(
                         clipRect(topLeft.x, topLeft.y, topLeft.x + pSize.width, topLeft.y + pSize.height) {
                             if (onionSkin) {
                                 if (frameIndex > 0) {
-                                    drawFrameStrokes(project.frames[frameIndex - 1], topLeft, sx, sy, textMeasurer, Color(0xFFFF4B4B).copy(alpha = onionA), expressionMode)
+                                    drawFrameStrokes(project.frames[frameIndex - 1], topLeft, sx, sy, textMeasurer, Color(0xFFFF4B4B).copy(alpha = onionA), expressionMode, reusablePath)
                                 }
                                 if (frameIndex + 1 < project.frames.size) {
-                                    drawFrameStrokes(project.frames[frameIndex + 1], topLeft, sx, sy, textMeasurer, Color(0xFF38B6FF).copy(alpha = onionA * 0.85f), expressionMode)
+                                    drawFrameStrokes(project.frames[frameIndex + 1], topLeft, sx, sy, textMeasurer, Color(0xFF38B6FF).copy(alpha = onionA * 0.85f), expressionMode, reusablePath)
                                 }
                             }
 
                             project.frames.getOrNull(frameIndex)?.let { f ->
-                                drawFrameStrokes(f, topLeft, sx, sy, textMeasurer, null, expressionMode)
+                                drawFrameStrokes(f, topLeft, sx, sy, textMeasurer, null, expressionMode, reusablePath)
                             }
 
                             activeStroke?.let { ds ->
@@ -436,7 +437,7 @@ fun StudioCanvas(
                                     ToolType.LASSO.name -> palette.accent.copy(alpha = 0.85f)
                                     else -> null
                                 }
-                                drawComposeStroke(ds, topLeft, sx, sy, 1f, BlendMode.SrcOver, textMeasurer, tint, expressionMode)
+                                drawComposeStroke(ds, topLeft, sx, sy, 1f, BlendMode.SrcOver, textMeasurer, tint, expressionMode, reusablePath)
                             }
 
                             if (showRulers) {
@@ -493,7 +494,8 @@ fun StudioCanvas(
                                         while (gy < topLeft.y + pSize.height) { drawLine(texCol.copy(alpha = texA * 0.45f), Offset(topLeft.x, gy), Offset(topLeft.x + pSize.width, gy), 1f); gy += 12f }
                                     }
                                     SharedPaperTextureKind.COLD_PRESS, SharedPaperTextureKind.GRAIN -> {
-                                        val gStep = if (texKind == SharedPaperTextureKind.GRAIN) 14f else 20f
+                                        val baseStep = if (texKind == SharedPaperTextureKind.GRAIN) 14f else 20f
+                                        val gStep = max(baseStep, max(pSize.width, pSize.height) / 56f)
                                         var row = 0
                                         var gy = topLeft.y + 4f
                                         while (gy < topLeft.y + pSize.height) {
@@ -551,6 +553,8 @@ private fun toComposeBlendMode(id: String): BlendMode = when (SharedLayerBlendMo
     SharedLayerBlendMode.ADD -> BlendMode.Plus
 }
 
+private class CanvasSizeHolder(var size: Size)
+
 private fun DrawScope.drawFrameStrokes(
     frame: AnimationFrame,
     origin: Offset,
@@ -558,13 +562,14 @@ private fun DrawScope.drawFrameStrokes(
     sy: Float,
     textMeasurer: TextMeasurer,
     tint: Color?,
-    expressionMode: Int
+    expressionMode: Int,
+    reusablePath: Path
 ) {
     for (layer in frame.layers) {
         if (!layer.visible || layer.isFolder || layer.opacity <= 0.01f) continue
         val bm = if (tint != null) BlendMode.SrcOver else toComposeBlendMode(layer.blendMode)
         for (ds in layer.strokes) {
-            drawComposeStroke(ds, origin, sx, sy, layer.opacity, bm, textMeasurer, tint, expressionMode)
+            drawComposeStroke(ds, origin, sx, sy, layer.opacity, bm, textMeasurer, tint, expressionMode, reusablePath)
         }
     }
 }
@@ -578,7 +583,8 @@ private fun DrawScope.drawComposeStroke(
     blendMode: BlendMode,
     textMeasurer: TextMeasurer,
     tint: Color?,
-    expressionMode: Int
+    expressionMode: Int,
+    reusablePath: Path
 ) {
     if (ds.points.isEmpty()) return
     val base = tint ?: Color(SharedRigAndFilterEngine.applyExpressionColorArgb(ds.colorArgb, expressionMode))
@@ -621,18 +627,18 @@ private fun DrawScope.drawComposeStroke(
                 val p = ds.points.first()
                 drawCircle(col, radius = max(1f, width * 0.5f), center = Offset(origin.x + p.x * sx, origin.y + p.y * sy), blendMode = blendMode)
             } else {
-                val path = Path()
-                path.moveTo(origin.x + ds.points[0].x * sx, origin.y + ds.points[0].y * sy)
+                reusablePath.reset()
+                reusablePath.moveTo(origin.x + ds.points[0].x * sx, origin.y + ds.points[0].y * sy)
                 for (i in 1 until ds.points.size) {
                     val prev = ds.points[i - 1]
                     val cur = ds.points[i]
                     val midX = (prev.x + cur.x) * 0.5f
                     val midY = (prev.y + cur.y) * 0.5f
-                    path.quadraticTo(origin.x + prev.x * sx, origin.y + prev.y * sy, origin.x + midX * sx, origin.y + midY * sy)
+                    reusablePath.quadraticTo(origin.x + prev.x * sx, origin.y + prev.y * sy, origin.x + midX * sx, origin.y + midY * sy)
                 }
                 val last = ds.points.last()
-                path.lineTo(origin.x + last.x * sx, origin.y + last.y * sy)
-                drawPath(path, col, style = Stroke(width = width, cap = StrokeCap.Round, join = StrokeJoin.Round), blendMode = blendMode)
+                reusablePath.lineTo(origin.x + last.x * sx, origin.y + last.y * sy)
+                drawPath(reusablePath, col, style = Stroke(width = width, cap = StrokeCap.Round, join = StrokeJoin.Round), blendMode = blendMode)
             }
         }
     }

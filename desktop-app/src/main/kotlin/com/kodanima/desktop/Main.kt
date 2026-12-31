@@ -214,24 +214,24 @@ private fun KodanimaDesktopApp(
                 onCreateAnim = { name, w, h, fps ->
                     workspace.animProjects.add(AnimationProject(name = name, width = w, height = h, fps = fps))
                     activeAnimIdx = workspace.animProjects.lastIndex
-                    DesktopStorage.save(workspace)
+                    DesktopStorage.saveAsync(workspace)
                     screen = AppScreen.EDITOR
                 },
                 onCreateManga = { name ->
                     workspace.mangaProjects.add(MangaProject(name = name))
                     activeMangaIdx = workspace.mangaProjects.lastIndex
-                    DesktopStorage.save(workspace)
+                    DesktopStorage.saveAsync(workspace)
                     screen = AppScreen.MANGA_EDITOR
                 },
                 onCreate3D = { name ->
                     workspace.scene3dProjects.add(Studio3DProject(name = name))
                     active3dIdx = workspace.scene3dProjects.lastIndex
-                    DesktopStorage.save(workspace)
+                    DesktopStorage.saveAsync(workspace)
                     screen = AppScreen.STUDIO_3D
                 },
-                onDeleteAnim = { i -> if (i in workspace.animProjects.indices) { workspace.animProjects.removeAt(i); DesktopStorage.save(workspace); themeTick++ } },
-                onDeleteManga = { i -> if (i in workspace.mangaProjects.indices) { workspace.mangaProjects.removeAt(i); DesktopStorage.save(workspace); themeTick++ } },
-                onDelete3D = { i -> if (i in workspace.scene3dProjects.indices) { workspace.scene3dProjects.removeAt(i); DesktopStorage.save(workspace); themeTick++ } },
+                onDeleteAnim = { i -> if (i in workspace.animProjects.indices) { workspace.animProjects.removeAt(i); DesktopStorage.saveAsync(workspace); themeTick++ } },
+                onDeleteManga = { i -> if (i in workspace.mangaProjects.indices) { workspace.mangaProjects.removeAt(i); DesktopStorage.saveAsync(workspace); themeTick++ } },
+                onDelete3D = { i -> if (i in workspace.scene3dProjects.indices) { workspace.scene3dProjects.removeAt(i); DesktopStorage.saveAsync(workspace); themeTick++ } },
                 onImportProject = {
                     DesktopStorage.chooseOpenFile("Importar Projeto", "koda2d", "khq", "json")?.let { file ->
                         val text = file.readText(Charsets.UTF_8)
@@ -245,19 +245,19 @@ private fun KodanimaDesktopApp(
                             hasAnimFrames && anim != null -> {
                                 workspace.animProjects.add(DesktopStorage.sanitizeAnimationProject(anim))
                                 activeAnimIdx = workspace.animProjects.lastIndex
-                                DesktopStorage.save(workspace)
+                                DesktopStorage.saveAsync(workspace)
                                 screen = AppScreen.EDITOR
                             }
                             hasMangaPages && manga != null -> {
                                 workspace.mangaProjects.add(DesktopStorage.sanitizeMangaProject(manga))
                                 activeMangaIdx = workspace.mangaProjects.lastIndex
-                                DesktopStorage.save(workspace)
+                                DesktopStorage.saveAsync(workspace)
                                 screen = AppScreen.MANGA_EDITOR
                             }
                             has3dObjs && scene3d != null -> {
                                 workspace.scene3dProjects.add(DesktopStorage.sanitizeStudio3DProject(scene3d))
                                 active3dIdx = workspace.scene3dProjects.lastIndex
-                                DesktopStorage.save(workspace)
+                                DesktopStorage.saveAsync(workspace)
                                 screen = AppScreen.STUDIO_3D
                             }
                         }
@@ -274,9 +274,9 @@ private fun KodanimaDesktopApp(
                     symbols = workspace.symbols,
                     palette = palette,
                     coop = coop,
-                    onSave = { DesktopStorage.save(workspace) },
+                    onSave = { DesktopStorage.saveAsync(workspace) },
                     onNavigate = { screen = it },
-                    onPrefsChanged = { DesktopStorage.save(workspace); themeTick++ }
+                    onPrefsChanged = { DesktopStorage.saveAsync(workspace); themeTick++ }
                 )
             }
             AppScreen.MANGA_EDITOR -> {
@@ -285,7 +285,7 @@ private fun KodanimaDesktopApp(
                 DesktopMangaProScreen(
                     project = mp,
                     palette = palette,
-                    onSave = { DesktopStorage.save(workspace) },
+                    onSave = { DesktopStorage.saveAsync(workspace) },
                     onBack = { screen = AppScreen.HOME }
                 )
             }
@@ -295,7 +295,7 @@ private fun KodanimaDesktopApp(
                 DesktopStudio3DScreen(
                     project = sp,
                     palette = palette,
-                    onSave = { DesktopStorage.save(workspace) },
+                    onSave = { DesktopStorage.saveAsync(workspace) },
                     onBack = { screen = AppScreen.HOME }
                 )
             }
@@ -303,7 +303,7 @@ private fun KodanimaDesktopApp(
                 prefs = prefs,
                 palette = palette,
                 hw = hw,
-                onPrefsUpdated = { DesktopStorage.save(workspace); themeTick++ },
+                onPrefsUpdated = { DesktopStorage.saveAsync(workspace); themeTick++ },
                 onBack = { screen = AppScreen.HOME }
             )
             AppScreen.NETWORK_STUDIO -> DesktopNetworkScreen(
@@ -315,7 +315,7 @@ private fun KodanimaDesktopApp(
                 logs = netLogs,
                 palette = palette,
                 friends = workspace.friends,
-                onWorkspaceChanged = { DesktopStorage.save(workspace); themeTick++ },
+                onWorkspaceChanged = { DesktopStorage.saveAsync(workspace); themeTick++ },
                 onClearLogs = { netLogs.clear() },
                 onOpenEditor = { screen = AppScreen.EDITOR },
                 onBack = { screen = AppScreen.HOME }

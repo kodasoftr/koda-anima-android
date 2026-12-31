@@ -272,30 +272,31 @@ object VideoExporterDesktop {
             meta.setFromTree(metaName, root)
 
             writer.prepareWriteSequence(null)
-            var prevPx: IntArray? = null
-            frames.forEachIndexed { idx, frame ->
-                if (cancelFlag.get()) {
-                    writer.endWriteSequence()
-                    writer.dispose()
-                    outputFile.delete()
-                    error("Exportação cancelada pelo usuário.")
-                }
-                val raw = GeometryOps.renderFrameToBufferedImage(project, frame, project.width, project.height)
-                val (img, px) = DesktopImageExportPort.applyAntiAliasing(raw, prevPx, aaMode)
-                prevPx = px
-                writer.writeToSequence(IIOImage(img, null, meta), params)
-                onProgress(
-                    VideoExportProgress(
-                        fraction = (idx + 1).toFloat() / frames.size,
-                        currentFrame = idx + 1,
-                        totalFrames = frames.size,
-                        message = "Codificando GIF quadro ${idx + 1}/${frames.size}...",
-                        running = true
+            try {
+                var prevPx: IntArray? = null
+                frames.forEachIndexed { idx, frame ->
+                    if (cancelFlag.get()) {
+                        outputFile.delete()
+                        error("Exportação cancelada pelo usuário.")
+                    }
+                    val raw = GeometryOps.renderFrameToBufferedImage(project, frame, project.width, project.height)
+                    val (img, px) = DesktopImageExportPort.applyAntiAliasing(raw, prevPx, aaMode)
+                    prevPx = if (aaMode == SharedAntiAliasingMode.TAA) px else null
+                    writer.writeToSequence(IIOImage(img, null, meta), params)
+                    onProgress(
+                        VideoExportProgress(
+                            fraction = (idx + 1).toFloat() / frames.size,
+                            currentFrame = idx + 1,
+                            totalFrames = frames.size,
+                            message = "Codificando GIF quadro ${idx + 1}/${frames.size}...",
+                            running = true
+                        )
                     )
-                )
+                }
+                writer.endWriteSequence()
+            } finally {
+                runCatching { writer.dispose() }
             }
-            writer.endWriteSequence()
-            writer.dispose()
         }
         return "GIF salvo (${frames.size} quadros, ${fps} FPS): ${outputFile.absolutePath}"
     }
@@ -334,7 +335,11 @@ object VideoExporterDesktop {
             "-loglevel", "error"
         )
         if (codec == "h264_vaapi") {
-            cmd.addAll(listOf("-vaapi_device", "/dev/dri/renderD128"))
+            val driNode = File("/dev/dri").listFiles()
+                ?.firstOrNull { it.name.startsWith("renderD") }
+                ?.absolutePath
+                ?: "/dev/dri/renderD128"
+            cmd.addAll(listOf("-vaapi_device", driNode))
         }
         cmd.addAll(
             listOf(
@@ -389,8 +394,14 @@ object VideoExporterDesktop {
         val proc = ProcessBuilder(cmd).start()
         val errBuf = StringBuilder()
         val errThread = Thread {
-            proc.errorStream.bufferedReader().forEachLine { errBuf.appendLine(it) }
-        }.apply { isDaemon = true; start() }
+            runCatching {
+                proc.errorStream.bufferedReader().use { br ->
+                    br.forEachLine { line ->
+                        if (errBuf.length < 16_384) errBuf.appendLine(line)
+                    }
+                }
+            }
+        }.apply { isDaemon = true; name = "kodanima-ffmpeg-stderr"; start() }
 
         val argbRow = IntArray(w)
         val rgbaBuf = ByteArray(w * h * 4)
@@ -405,7 +416,7 @@ object VideoExporterDesktop {
                 }
                 val raw = GeometryOps.renderFrameToBufferedImage(project, frame, w, h)
                 val (img, px) = DesktopImageExportPort.applyAntiAliasing(raw, prevPx, aaMode)
-                prevPx = px
+                prevPx = if (aaMode == SharedAntiAliasingMode.TAA) px else null
                 var d = 0
                 for (y in 0 until h) {
                     img.getRGB(0, y, w, 1, argbRow, 0, w)

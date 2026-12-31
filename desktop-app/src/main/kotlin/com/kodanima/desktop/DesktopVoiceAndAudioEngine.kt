@@ -181,9 +181,9 @@ object DesktopVoiceAndAudioEngine {
             var clip = activeClip
             if (clip == null || !clip.isOpen || activeClipPath != audioPath) {
                 stopPlayback()
-                val ais = AudioSystem.getAudioInputStream(file)
-                val newClip = AudioSystem.getClip()
-                newClip.open(ais)
+                val newClip = AudioSystem.getAudioInputStream(file).use { ais ->
+                    AudioSystem.getClip().also { it.open(ais) }
+                }
                 activeClip = newClip
                 activeClipPath = audioPath
                 clip = newClip

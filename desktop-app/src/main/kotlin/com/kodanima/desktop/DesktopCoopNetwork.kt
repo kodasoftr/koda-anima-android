@@ -1,7 +1,11 @@
 package com.kodanima.desktop
 
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import com.kodanima.shared.platform.SharedCoopWireConstants
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.io.PrintWriter
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -12,7 +16,7 @@ import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
-import java.util.Collections
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
@@ -30,13 +34,15 @@ sealed class CoopEvent {
 
 /**
  * Real TCP 8765 + UDP 8766 LAN/Internet cooperative engine compatible with Android Kodanima.
- * Uses idle read-timeout continuation so quiet sessions never disconnect prematurely.
+ * Uses JSON `KODANIMA_ROOM_BEACON_V2` beacons (matching Android's `MultiplayerStudioEngine`),
+ * also accepts legacy pipe-delimited beacons, and enforces bounded TCP line reads.
  */
 class DesktopCoopNetwork {
     companion object {
-        const val TCP_PORT = 8765
-        const val UDP_PORT = 8766
+        const val TCP_PORT = SharedCoopWireConstants.TCP_PORT
+        const val UDP_PORT = SharedCoopWireConstants.UDP_BEACON_PORT
         const val BEACON_PREFIX = "KODANIMA_ROOM_BEACON_V2"
+        private const val MAX_TCP_LINE_BYTES = 2 * 1024 * 1024
     }
 
     val events = ConcurrentLinkedQueue<CoopEvent>()
@@ -53,6 +59,8 @@ class DesktopCoopNetwork {
         private set
     @Volatile var activeRoomName: String = ""
         private set
+    @Volatile private var activeRoomId: String = ""
+    @Volatile private var activeHostId: String = ""
 
     fun localLanIp(): String {
         return runCatching {
@@ -64,38 +72,120 @@ class DesktopCoopNetwork {
         }.getOrNull() ?: "127.0.0.1"
     }
 
+    private fun localBroadcastTargets(): List<InetAddress> {
+        val targets = linkedSetOf<InetAddress>()
+        runCatching { targets.add(InetAddress.getByName("255.255.255.255")) }
+        runCatching {
+            NetworkInterface.getNetworkInterfaces().toList()
+                .filter { it.isUp && !it.isLoopback }
+                .forEach { iface ->
+                    iface.interfaceAddresses.forEach { addr ->
+                        val bcast = addr.broadcast
+                        if (bcast is Inet4Address) targets.add(bcast)
+                    }
+                }
+        }
+        return targets.toList()
+    }
+
+    private fun localIpv4Set(): Set<String> = runCatching {
+        NetworkInterface.getNetworkInterfaces().toList()
+            .filter { it.isUp }
+            .flatMap { it.inetAddresses.toList() }
+            .filterIsInstance<Inet4Address>()
+            .mapNotNull { it.hostAddress }
+            .toSet()
+    }.getOrDefault(emptySet())
+
+    private fun readLineBounded(input: InputStream, maxBytes: Int = MAX_TCP_LINE_BYTES): String? {
+        val baos = ByteArrayOutputStream(256)
+        while (true) {
+            val b = input.read()
+            if (b == -1) {
+                return if (baos.size() == 0) null else baos.toString(Charsets.UTF_8.name())
+            }
+            if (b == '\n'.code) {
+                return baos.toString(Charsets.UTF_8.name()).trimEnd('\r')
+            }
+            if (baos.size() < maxBytes) {
+                baos.write(b)
+            } else {
+                // Drain remaining bytes until newline to stay framed safely without OOM
+                var next = input.read()
+                while (next != -1 && next != '\n'.code) {
+                    next = input.read()
+                }
+                return ""
+            }
+        }
+    }
+
+    private fun parseBeaconPacket(msg: String, senderIp: String, localIps: Set<String>): DiscoveredRoom? {
+        val trimmed = msg.trim()
+        if (trimmed.isEmpty()) return null
+
+        // 1. Primary JSON format (matches Android MultiplayerStudioEngine.kt)
+        if (trimmed.startsWith("{")) {
+            val json = runCatching { JsonParser.parseString(trimmed).asJsonObject }.getOrNull() ?: return null
+            val magic = json.get("magic")?.asString.orEmpty()
+            if (magic != BEACON_PREFIX && magic != "KODANIMA_ROOM_BEACON_V1") return null
+            val roomId = json.get("roomId")?.asString.orEmpty().ifBlank { senderIp }
+            val hostId = json.get("hostId")?.asString.orEmpty()
+            val hostIp = senderIp.ifBlank { json.get("hostIp")?.asString.orEmpty() }.ifBlank { "127.0.0.1" }
+            if (isHosting && (roomId == activeRoomId || hostId == activeHostId || hostIp in localIps)) {
+                return null
+            }
+            return DiscoveredRoom(
+                roomId = roomId,
+                roomName = json.get("roomName")?.asString?.ifBlank { "Sala Kodanima" } ?: "Sala Kodanima",
+                hostName = json.get("hostName")?.asString?.ifBlank { "Host" } ?: "Host",
+                hostIp = hostIp,
+                hostPort = json.get("hostPort")?.asInt ?: TCP_PORT,
+                fps = json.get("fps")?.asInt ?: 12,
+                frameCount = json.get("frameCount")?.asInt ?: 1
+            )
+        }
+
+        // 2. Legacy pipe-delimited fallback for older desktop builds
+        if (trimmed.startsWith(BEACON_PREFIX)) {
+            val parts = trimmed.split("|")
+            if (parts.size >= 5) {
+                val roomId = parts.getOrElse(1) { senderIp }
+                if (isHosting && (roomId == activeHostId || senderIp in localIps)) return null
+                return DiscoveredRoom(
+                    roomId = roomId,
+                    roomName = parts.getOrElse(2) { "Sala Kodanima" },
+                    hostName = parts.getOrElse(3) { "Host" },
+                    hostIp = senderIp.ifBlank { "127.0.0.1" },
+                    hostPort = parts.getOrElse(4) { TCP_PORT.toString() }.toIntOrNull() ?: TCP_PORT,
+                    fps = parts.getOrElse(5) { "12" }.toIntOrNull() ?: 12,
+                    frameCount = parts.getOrElse(6) { "1" }.toIntOrNull() ?: 1
+                )
+            }
+        }
+        return null
+    }
+
     fun startDiscoveryListener() {
         if (discoveryRunning.getAndSet(true)) return
         Thread {
             runCatching {
+                val localIps = localIpv4Set()
                 DatagramSocket(null).use { sock ->
                     sock.reuseAddress = true
                     sock.broadcast = true
                     sock.soTimeout = 1000
                     sock.bind(InetSocketAddress(UDP_PORT))
-                    val buf = ByteArray(2048)
+                    val buf = ByteArray(16_384)
+                    val pkt = DatagramPacket(buf, buf.size)
                     while (discoveryRunning.get()) {
                         try {
-                            val pkt = DatagramPacket(buf, buf.size)
+                            pkt.length = buf.size
                             sock.receive(pkt)
-                            val msg = String(pkt.data, 0, pkt.length, Charsets.UTF_8).trim()
-                            if (msg.startsWith(BEACON_PREFIX)) {
-                                val parts = msg.split("|")
-                                if (parts.size >= 5) {
-                                    events.add(
-                                        CoopEvent.RoomFound(
-                                            DiscoveredRoom(
-                                                roomId = parts.getOrElse(1) { pkt.address.hostAddress },
-                                                roomName = parts.getOrElse(2) { "Sala Kodanima" },
-                                                hostName = parts.getOrElse(3) { "Host" },
-                                                hostIp = pkt.address.hostAddress ?: "127.0.0.1",
-                                                hostPort = parts.getOrElse(4) { TCP_PORT.toString() }.toIntOrNull() ?: TCP_PORT,
-                                                fps = parts.getOrElse(5) { "12" }.toIntOrNull() ?: 12,
-                                                frameCount = parts.getOrElse(6) { "1" }.toIntOrNull() ?: 1
-                                            )
-                                        )
-                                    )
-                                }
+                            val msg = String(pkt.data, 0, pkt.length, Charsets.UTF_8)
+                            val senderIp = pkt.address?.hostAddress.orEmpty()
+                            parseBeaconPacket(msg, senderIp, localIps)?.let { room ->
+                                events.add(CoopEvent.RoomFound(room))
                             }
                         } catch (_: SocketTimeoutException) {
                             // Keep listening silently
@@ -113,6 +203,8 @@ class DesktopCoopNetwork {
         isHosting = true
         isConnected = true
         activeRoomName = roomName
+        activeRoomId = "room_${UUID.randomUUID().toString().take(8)}"
+        activeHostId = artistId
         val ip = localLanIp()
 
         Thread {
@@ -123,7 +215,7 @@ class DesktopCoopNetwork {
                 }
                 serverSocket = ss
                 events.add(CoopEvent.Log("Host ativo em $ip:$TCP_PORT ($roomName)"))
-                startBeaconSender(roomName, artistId, artistName, fps, frameCount)
+                startBeaconSender(activeRoomId, roomName, artistId, artistName, ip, fps, frameCount)
                 while (running.get()) {
                     val sock = try {
                         ss.accept()
@@ -137,13 +229,14 @@ class DesktopCoopNetwork {
                     events.add(CoopEvent.PeerJoined(ConnectedPeer(pid, "Artista ${sock.inetAddress.hostAddress}")))
                     Thread {
                         try {
-                            val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
+                            val input = BufferedInputStream(sock.getInputStream())
                             while (running.get()) {
                                 val line = try {
-                                    reader.readLine() ?: break
+                                    readLineBounded(input) ?: break
                                 } catch (_: SocketTimeoutException) {
                                     continue
                                 }
+                                if (line.isEmpty()) continue
                                 handleIncomingLine(line)
                                 peerWriters.forEach { (id, w) ->
                                     if (id != pid) runCatching { synchronized(w) { w.println(line) } }
@@ -154,7 +247,7 @@ class DesktopCoopNetwork {
                             runCatching { sock.close() }
                             events.add(CoopEvent.PeerLeft(pid))
                         }
-                    }.apply { isDaemon = true; start() }
+                    }.apply { isDaemon = true; name = "kodanima-tcp-peer-$pid"; start() }
                 }
             } catch (e: Exception) {
                 events.add(CoopEvent.Disconnected("Erro ao hospedar: ${e.message}"))
@@ -162,19 +255,43 @@ class DesktopCoopNetwork {
         }.apply { isDaemon = true; name = "kodanima-tcp-host"; start() }
     }
 
-    private fun startBeaconSender(roomName: String, id: String, hostName: String, fps: Int, frames: Int) {
+    private fun startBeaconSender(
+        roomId: String,
+        roomName: String,
+        hostId: String,
+        hostName: String,
+        hostIp: String,
+        fps: Int,
+        frames: Int
+    ) {
         Thread {
             runCatching {
                 DatagramSocket().use { sock ->
                     sock.broadcast = true
-                    val bcast = InetAddress.getByName("255.255.255.255")
-                    val safeId = id.replace("|", "_").replace("\n", " ").replace("\r", " ")
-                    val safeRoom = roomName.replace("|", " ").replace("\n", " ").replace("\r", " ")
-                    val safeHost = hostName.replace("|", " ").replace("\n", " ").replace("\r", " ")
-                    val payload = "$BEACON_PREFIX|$safeId|$safeRoom|$safeHost|$TCP_PORT|$fps|$frames".toByteArray(Charsets.UTF_8)
+                    val safeRoom = SharedCoopWireConstants.sanitizeWireToken(roomName, 64).ifEmpty { "Sala Kodanima" }
+                    val safeHost = SharedCoopWireConstants.sanitizeWireToken(hostName, 48).ifEmpty { "Host" }
+                    val safeHostId = SharedCoopWireConstants.sanitizeWireToken(hostId, 64)
+                    val targets = localBroadcastTargets()
                     while (running.get() && isHosting) {
-                        runCatching { sock.send(DatagramPacket(payload, payload.size, bcast, UDP_PORT)) }
-                        Thread.sleep(2000)
+                        val json = JsonObject().apply {
+                            addProperty("magic", BEACON_PREFIX)
+                            addProperty("roomId", roomId)
+                            addProperty("roomName", safeRoom)
+                            addProperty("hostId", safeHostId)
+                            addProperty("hostName", safeHost)
+                            addProperty("hostAvatarColor", 0xFF987EDCL)
+                            addProperty("hostIp", hostIp)
+                            addProperty("hostPort", TCP_PORT)
+                            addProperty("controlPort", 0)
+                            addProperty("frameCount", frames)
+                            addProperty("fps", fps)
+                            addProperty("peerCount", peerWriters.size + 1)
+                        }
+                        val payload = json.toString().toByteArray(Charsets.UTF_8)
+                        for (bcast in targets) {
+                            runCatching { sock.send(DatagramPacket(payload, payload.size, bcast, UDP_PORT)) }
+                        }
+                        Thread.sleep(1600)
                     }
                 }
             }
@@ -186,22 +303,24 @@ class DesktopCoopNetwork {
         running.set(true)
         Thread {
             try {
-                val sock = Socket(ip, port)
+                val sock = Socket()
+                sock.connect(InetSocketAddress(ip, port), 4500)
                 sock.soTimeout = 1000
                 clientSocket = sock
                 clientWriter = PrintWriter(sock.getOutputStream(), true)
                 isConnected = true
                 activeRoomName = "$ip:$port"
                 events.add(CoopEvent.Log("Conectado em $ip:$port"))
-                val safeArtist = artistName.replace("|", " ").replace("\n", " ").replace("\r", " ")
+                val safeArtist = SharedCoopWireConstants.sanitizeWireToken(artistName, 48).ifEmpty { "Artista" }
                 clientWriter?.let { w -> synchronized(w) { w.println("HELLO|$safeArtist") } }
-                val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
+                val input = BufferedInputStream(sock.getInputStream())
                 while (running.get()) {
                     val line = try {
-                        reader.readLine() ?: break
+                        readLineBounded(input) ?: break
                     } catch (_: SocketTimeoutException) {
                         continue
                     }
+                    if (line.isEmpty()) continue
                     handleIncomingLine(line)
                 }
                 events.add(CoopEvent.Disconnected("Conexão encerrada pelo host."))
@@ -254,6 +373,8 @@ class DesktopCoopNetwork {
         isHosting = false
         isConnected = false
         activeRoomName = ""
+        activeRoomId = ""
+        activeHostId = ""
         peerWriters.values.forEach { runCatching { it.close() } }
         peerWriters.clear()
         runCatching { clientWriter?.close() }
