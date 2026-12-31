@@ -170,6 +170,7 @@ fun DesktopEditorScreen(
     var lipSyncCameraOpen by remember { mutableStateOf(false) }
     var symbolsOpen by remember { mutableStateOf(false) }
     var threeWheelOpen by remember { mutableStateOf(false) }
+    var brushSearchOpen by remember { mutableStateOf(false) }
     var expressionMode by remember { mutableIntStateOf(0) }
     var showBonesOverlay by remember { mutableStateOf(false) }
     var pendingTextPos by remember { mutableStateOf<Offset?>(null) }
@@ -318,7 +319,7 @@ fun DesktopEditorScreen(
     val isClipNeo = workspaceMode == WorkspaceMode.CLIP_NEO
     val anyModalOpen = commandPaletteOpen || projectPropsOpen || brushStudioOpen || paperTextureOpen ||
         filterDialogOpen || rigDialogOpen || lipSyncCameraOpen || symbolsOpen || shortcutsOpen ||
-        threeWheelOpen || exportDialogOpen || colorPickerOpen || pendingTextPos != null
+        threeWheelOpen || exportDialogOpen || colorPickerOpen || brushSearchOpen || pendingTextPos != null
 
     LaunchedEffect(anyModalOpen) {
         if (anyModalOpen) spaceHeld = false
@@ -457,6 +458,16 @@ fun DesktopEditorScreen(
                         Icon(Icons.Default.Movie, "Exportar Vídeo", tint = palette.secondary, modifier = Modifier.size(18.dp).clickable { exportDialogOpen = true })
                         Icon(Icons.Default.Wifi, "LAN", tint = if (coop.isConnected) Color(0xFF00E676) else palette.text, modifier = Modifier.size(18.dp).clickable { onNavigate(AppScreen.NETWORK_STUDIO) })
                         Icon(Icons.Default.Settings, "Configurações", tint = palette.text, modifier = Modifier.size(18.dp).clickable { onNavigate(AppScreen.SETTINGS) })
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(if (extraMenuOpen) palette.accent.copy(alpha = 0.25f) else palette.panelAlt)
+                                .clickable { extraMenuOpen = !extraMenuOpen },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            DesktopThreeWheelsIcon(tint = palette.text, accentColor = palette.accent, size = 18.dp)
+                        }
                     }
                 }
             }
@@ -550,61 +561,40 @@ fun DesktopEditorScreen(
                         onNotify = { notify(it) }
                     )
 
-                    // === KODANIMA MOD: 1:1 MOBILE FLOATING PILLS (ZERO UGLY MENU BARS!) ===
+                    // === KODANIMA MOD: 1:1 MOBILE FLOATING BRUSH BAR (Ferr. Prontas + Brushes + Search + 3 Rodas) ===
                     if (isKodanimaMod && !zenMode) {
-                        // Top Floating Brush Pill Bar (matching `image_5e52cb6c.png` / `image_79dfdd41.png`)
-                        Row(
+                        DesktopBrushPresetsBar(
+                            brushes = brushes,
+                            activeBrushIdx = activeBrushIdx,
+                            activeTool = activeTool,
+                            workspaceMode = workspaceMode,
+                            palette = palette,
+                            onSelectBrush = { idx, b ->
+                                activeBrushIdx = idx
+                                if (b.category == "Eraser") {
+                                    activeTool = ToolType.ERASER
+                                    eraserSize = b.defaultSize
+                                } else {
+                                    activeTool = ToolType.PEN
+                                    brushSize = b.defaultSize
+                                    stabilizer = (b.stabilization / 100f).coerceIn(0f, 0.9f)
+                                }
+                            },
+                            onSelectTool = { activeTool = it },
+                            onOpenBrushStudio = { brushStudioOpen = true },
+                            onChangeWorkspaceMode = { m ->
+                                workspaceMode = m
+                                prefs.workspaceMode = m.name
+                                onPrefsChanged()
+                            },
+                            onSave = { onSave(); notify("Salvo!") },
+                            onOpenExport = { exportDialogOpen = true },
+                            onBackHome = { onSave(); onNavigate(AppScreen.HOME) },
+                            onSearchOpenChanged = { brushSearchOpen = it },
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
-                                .padding(top = 10.dp)
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Surface(
-                                color = palette.panel.copy(alpha = 0.92f),
-                                shape = RoundedCornerShape(18.dp),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, palette.accent.copy(alpha = 0.55f))
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Voltar", tint = palette.text, modifier = Modifier.size(16.dp).clickable { onSave(); onNavigate(AppScreen.HOME) })
-                                    Text(
-                                        "${brushes[activeBrushIdx].name} • ${brushSize.roundToInt()}px",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = palette.text,
-                                        modifier = Modifier.clickable {
-                                            activeBrushIdx = (activeBrushIdx + 1) % brushes.size
-                                            val b = brushes[activeBrushIdx]
-                                            if (b.category == "Eraser") { activeTool = ToolType.ERASER; eraserSize = b.defaultSize }
-                                            else { activeTool = ToolType.PEN; brushSize = b.defaultSize }
-                                        }
-                                    )
-                                    Box {
-                                        Text(
-                                            workspaceMode.labelPt,
-                                            fontSize = 10.sp,
-                                            color = palette.accent,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.clickable { modeMenuOpen = true }
-                                        )
-                                        DropdownMenu(expanded = modeMenuOpen, onDismissRequest = { modeMenuOpen = false }) {
-                                            WorkspaceMode.entries.forEach { m ->
-                                                DropdownMenuItem(text = { Text("${m.labelPt} — ${m.subtitlePt}", fontSize = 11.5.sp) }, onClick = {
-                                                    workspaceMode = m; prefs.workspaceMode = m.name; onPrefsChanged(); modeMenuOpen = false
-                                                })
-                                            }
-                                        }
-                                    }
-                                    Icon(Icons.Default.Movie, "Exportar Vídeo", tint = palette.secondary, modifier = Modifier.size(16.dp).clickable { exportDialogOpen = true })
-                                    Icon(Icons.Default.Save, "Salvar", tint = palette.text, modifier = Modifier.size(15.dp).clickable { onSave(); notify("Salvo!") })
-                                }
-                            }
-                        }
+                                .padding(top = 10.dp, start = 58.dp, end = 12.dp)
+                        )
 
                         // Floating Left Vertical Rounded Toolbar Pill (EXACT order from Android screenshots!)
                         Surface(
@@ -674,105 +664,21 @@ fun DesktopEditorScreen(
                                 }
                                 Icon(Icons.AutoMirrored.Filled.Undo, "Undo", tint = palette.textDim, modifier = Modifier.size(16.dp).clickable { applyUndo() })
                                 Icon(Icons.AutoMirrored.Filled.Redo, "Redo", tint = palette.textDim, modifier = Modifier.size(16.dp).clickable { applyRedo() })
-                                // 3 Rodas / Extra Menu trigger
+                                // 3 Rodas ("Mais Ferramentas") exact Android icon
                                 Box(
                                     modifier = Modifier
-                                        .size(28.dp)
+                                        .size(30.dp)
                                         .clip(CircleShape)
-                                        .background(if (extraMenuOpen) palette.accent else palette.panelAlt)
+                                        .background(if (extraMenuOpen) palette.accent.copy(alpha = 0.25f) else palette.panelAlt)
+                                        .border(1.dp, if (extraMenuOpen) palette.accent else palette.border, CircleShape)
                                         .clickable { extraMenuOpen = !extraMenuOpen },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(Icons.Default.Palette, "Mais Ferramentas (3 Rodas)", tint = if (extraMenuOpen) palette.accentFg else palette.secondary, modifier = Modifier.size(16.dp))
-                                }
-                            }
-                        }
-
-                        // Floating Extra Tools Menu beside the pill
-                        if (extraMenuOpen) {
-                            Surface(
-                                color = palette.panel.copy(alpha = 0.96f),
-                                shape = RoundedCornerShape(14.dp),
-                                border = androidx.compose.foundation.BorderStroke(1.2.dp, palette.accent.copy(alpha = 0.7f)),
-                                modifier = Modifier.align(Alignment.CenterStart).padding(start = 54.dp).width(214.dp)
-                            ) {
-                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                        Text("Ferramentas Extras", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = palette.text, modifier = Modifier.weight(1f))
-                                        Icon(Icons.Default.Close, "Fechar", tint = palette.textDim, modifier = Modifier.size(16.dp).clickable { extraMenuOpen = false })
-                                    }
-                                    HorizontalDivider(color = palette.border)
-                                    Text("Camadas", fontSize = 11.sp, color = palette.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { layersOpen = !layersOpen; extraMenuOpen = false }.padding(6.dp))
-                                    Text("Palheta Rápida (Q)", fontSize = 11.sp, color = palette.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { quickPaletteOpen = !quickPaletteOpen; extraMenuOpen = false }.padding(6.dp))
-                                    Text(
-                                        if (timelineLayout == TimelineLayoutMode.HERITAGE_PROFISSIONAL) "Timeline: Mudar p/ Heritage Junior" else "Timeline: Mudar p/ Heritage Profissional",
-                                        fontSize = 11.sp,
-                                        color = palette.accent,
-                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable {
-                                            timelineLayout = if (timelineLayout == TimelineLayoutMode.HERITAGE_PROFISSIONAL) TimelineLayoutMode.HERITAGE_JUNIOR else TimelineLayoutMode.HERITAGE_PROFISSIONAL
-                                            prefs.timelineLayout = timelineLayout.name
-                                            onPrefsChanged()
-                                            extraMenuOpen = false
-                                        }.padding(6.dp)
+                                    DesktopThreeWheelsIcon(
+                                        tint = palette.text,
+                                        accentColor = if (extraMenuOpen) palette.secondary else palette.accent,
+                                        size = 20.dp
                                     )
-                                    Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(onionSkin, { onionSkin = it; prefs.onionSkin = it; onPrefsChanged() }); Text("Onion Skin", fontSize = 11.sp, color = palette.text) }
-                                    if (onionSkin) {
-                                        Text("Opacidade Onion: ${(onionSkinAlpha * 100).roundToInt()}%", fontSize = 10.sp, color = palette.textDim)
-                                        Slider(value = onionSkinAlpha, onValueChange = { onionSkinAlpha = it; prefs.onionSkinAlpha = it }, valueRange = 0.1f..0.75f)
-                                    }
-                                    Text("Estabilizador: ${(stabilizer * 100).roundToInt()}%", fontSize = 10.sp, color = palette.textDim)
-                                    Slider(value = stabilizer, onValueChange = { stabilizer = it; prefs.stabilizer = it }, valueRange = 0f..0.9f)
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Text("Giro: ${rotationDeg.roundToInt()}°", fontSize = 10.sp, color = palette.textDim, modifier = Modifier.weight(1f))
-                                        Text("-15°", fontSize = 10.sp, color = palette.accent, modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(palette.panelAlt).clickable { rotationDeg -= 15f; prefs.canvasRotationDeg = rotationDeg }.padding(horizontal = 5.dp, vertical = 2.dp))
-                                        Text("0°", fontSize = 10.sp, color = palette.accent, modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(palette.panelAlt).clickable { rotationDeg = 0f; prefs.canvasRotationDeg = 0f }.padding(horizontal = 5.dp, vertical = 2.dp))
-                                        Text("+15°", fontSize = 10.sp, color = palette.accent, modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(palette.panelAlt).clickable { rotationDeg += 15f; prefs.canvasRotationDeg = rotationDeg }.padding(horizontal = 5.dp, vertical = 2.dp))
-                                    }
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text("Papel:", fontSize = 10.sp, color = palette.textDim)
-                                        listOf(0xFFFFFFFF.toInt(), 0xFFF5EFE4.toInt(), 0xFFE6E8EC.toInt(), 0xFF1F222A.toInt()).forEach { bgCol ->
-                                            Box(
-                                                Modifier
-                                                    .size(18.dp)
-                                                    .clip(CircleShape)
-                                                    .background(Color(bgCol))
-                                                    .border(if (project.backgroundArgb == bgCol) 2.dp else 1.dp, if (project.backgroundArgb == bgCol) palette.accent else palette.border, CircleShape)
-                                                    .clickable {
-                                                        val before = project.backgroundArgb
-                                                        project.backgroundArgb = bgCol
-                                                        undoStack.add(UndoEntry.SetBackground(before, bgCol))
-                                                        canvasTick++
-                                                    }
-                                            )
-                                        }
-                                    }
-                                    Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(mirrorX, { mirrorX = it; prefs.mirrorX = it; onPrefsChanged() }); Text("Espelho Horizontal", fontSize = 11.sp, color = palette.text) }
-                                    Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(showRulers, { showRulers = it; prefs.showRulers = it; onPrefsChanged() }); Text("Guias / Terços", fontSize = 11.sp, color = palette.text) }
-                                    Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(eraseOutsideLasso, { eraseOutsideLasso = it }); Text("Laço apaga FORA", fontSize = 11.sp, color = palette.text) }
-                                    HorizontalDivider(color = palette.border)
-                                    Text("Filtros de Cor (Camada)", fontSize = 11.sp, color = palette.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { filterDialogOpen = true; extraMenuOpen = false }.padding(6.dp))
-                                    Text(
-                                        "Expressão: ${when (expressionMode) { 1 -> "Cinza Rec.709"; 2 -> "Mono 1-bit"; else -> "Colorido" }}",
-                                        fontSize = 11.sp,
-                                        color = palette.accent,
-                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable {
-                                            expressionMode = (expressionMode + 1) % 3
-                                        }.padding(6.dp)
-                                    )
-                                    Text("Brush Studio (B)", fontSize = 11.sp, color = palette.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { brushStudioOpen = true; extraMenuOpen = false }.padding(6.dp))
-                                    Text("Textura de Papel / Grades", fontSize = 11.sp, color = palette.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { paperTextureOpen = true; extraMenuOpen = false }.padding(6.dp))
-                                    Text("Rig 2D (Bones FK)", fontSize = 11.sp, color = palette.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { showBonesOverlay = true; rigDialogOpen = true; extraMenuOpen = false }.padding(6.dp))
-                                    Text("Lip-Sync (WAV) & Câmera 2D", fontSize = 11.sp, color = palette.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { lipSyncCameraOpen = true; extraMenuOpen = false }.padding(6.dp))
-                                    Text("Símbolos / Cut-Out", fontSize = 11.sp, color = palette.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { symbolsOpen = true; extraMenuOpen = false }.padding(6.dp))
-                                    Text("Paleta de Comandos (Ctrl+K)", fontSize = 11.sp, color = palette.accent, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { commandPaletteOpen = true; extraMenuOpen = false }.padding(6.dp))
-                                    Text("Propriedades do Projeto", fontSize = 11.sp, color = palette.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { projectPropsOpen = true; extraMenuOpen = false }.padding(6.dp))
-                                    Text("Atalhos de Teclado", fontSize = 11.sp, color = palette.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { shortcutsOpen = true; extraMenuOpen = false }.padding(6.dp))
-                                    HorizontalDivider(color = palette.border)
-                                    Text("Exportar Vídeo / GIF / PNG (F12)", fontSize = 11.sp, color = palette.secondary, fontWeight = FontWeight.SemiBold, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { exportDialogOpen = true; extraMenuOpen = false }.padding(6.dp))
-                                    Text("Abrir Manga Studio Pro", fontSize = 11.sp, color = palette.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { onSave(); onNavigate(AppScreen.MANGA_EDITOR) }.padding(6.dp))
-                                    Text("Abrir Studio 3D", fontSize = 11.sp, color = palette.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { onSave(); onNavigate(AppScreen.STUDIO_3D) }.padding(6.dp))
-                                    Text("Rede LAN / Coop Android", fontSize = 11.sp, color = palette.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { onNavigate(AppScreen.NETWORK_STUDIO) }.padding(6.dp))
-                                    Text("Configurações (12 Temas / Vídeo)", fontSize = 11.sp, color = palette.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { onNavigate(AppScreen.SETTINGS) }.padding(6.dp))
                                 }
                             }
                         }
@@ -796,6 +702,66 @@ fun DesktopEditorScreen(
                                 )
                             }
                         }
+                    }
+
+                    // Floating 3-Wheels ("Mais Ferramentas") menu available in ALL workspace modes
+                    if (extraMenuOpen && !zenMode) {
+                        DesktopMaisFerramentasMenu(
+                            palette = palette,
+                            onionSkin = onionSkin,
+                            onionSkinAlpha = onionSkinAlpha,
+                            stabilizer = stabilizer,
+                            rotationDeg = rotationDeg,
+                            mirrorX = mirrorX,
+                            showRulers = showRulers,
+                            eraseOutsideLasso = eraseOutsideLasso,
+                            expressionMode = expressionMode,
+                            timelineLayout = timelineLayout,
+                            symbolCount = symbols.size,
+                            backgroundArgb = project.backgroundArgb,
+                            onToggleLayers = { layersOpen = !layersOpen },
+                            onAddFrame = { addFrame(false) },
+                            onToggleOnion = { onionSkin = it; prefs.onionSkin = it; onPrefsChanged() },
+                            onChangeOnionAlpha = { onionSkinAlpha = it; prefs.onionSkinAlpha = it },
+                            onChangeStabilizer = { stabilizer = it; prefs.stabilizer = it },
+                            onChangeRotation = { rotationDeg = it; prefs.canvasRotationDeg = it },
+                            onSetPaperColor = { bgCol ->
+                                val before = project.backgroundArgb
+                                project.backgroundArgb = bgCol
+                                undoStack.add(UndoEntry.SetBackground(before, bgCol))
+                                canvasTick++
+                            },
+                            onOpenColorPicker = { colorPickerOpen = true },
+                            onToggleQuickPalette = { quickPaletteOpen = !quickPaletteOpen },
+                            onOpenSymbols = { symbolsOpen = true },
+                            onOpenLipSyncCamera = { lipSyncCameraOpen = true },
+                            onOpenCommandPalette = { commandPaletteOpen = true },
+                            onOpenThreeWheelTheme = { threeWheelOpen = true },
+                            onOpenStudio3D = { onSave(); onNavigate(AppScreen.STUDIO_3D) },
+                            onToggleMirror = { mirrorX = it; prefs.mirrorX = it; onPrefsChanged() },
+                            onToggleRulers = { showRulers = it; prefs.showRulers = it; onPrefsChanged() },
+                            onToggleEraseOutsideLasso = { eraseOutsideLasso = it },
+                            onOpenFilters = { filterDialogOpen = true },
+                            onCycleExpression = { expressionMode = (expressionMode + 1) % 3 },
+                            onOpenBrushStudio = { brushStudioOpen = true },
+                            onOpenPaperTexture = { paperTextureOpen = true },
+                            onOpenRig = { showBonesOverlay = true; rigDialogOpen = true },
+                            onToggleTimelineLayout = {
+                                timelineLayout = if (timelineLayout == TimelineLayoutMode.HERITAGE_PROFISSIONAL) TimelineLayoutMode.HERITAGE_JUNIOR else TimelineLayoutMode.HERITAGE_PROFISSIONAL
+                                prefs.timelineLayout = timelineLayout.name
+                                onPrefsChanged()
+                            },
+                            onOpenProjectProps = { projectPropsOpen = true },
+                            onOpenShortcuts = { shortcutsOpen = true },
+                            onOpenExport = { exportDialogOpen = true },
+                            onOpenManga = { onSave(); onNavigate(AppScreen.MANGA_EDITOR) },
+                            onOpenNetwork = { onNavigate(AppScreen.NETWORK_STUDIO) },
+                            onOpenSettings = { onNavigate(AppScreen.SETTINGS) },
+                            onDismiss = { extraMenuOpen = false },
+                            modifier = Modifier
+                                .align(if (isKodanimaMod) Alignment.CenterStart else Alignment.TopEnd)
+                                .padding(start = if (isKodanimaMod) 58.dp else 0.dp, end = if (isKodanimaMod) 0.dp else 12.dp, top = if (isKodanimaMod) 0.dp else 10.dp)
+                        )
                     }
 
                     if (quickPaletteOpen) {
@@ -861,10 +827,13 @@ fun DesktopEditorScreen(
                         activeFrame = activeFrame,
                         isPlaying = isPlaying,
                         onionSkin = onionSkin,
+                        frameWidthDp = frameWidthDp,
                         palette = palette,
+                        onResizeFrameWidth = { frameWidthDp = it; prefs.timelineFrameWidthDp = it },
+                        onChangeFps = { project.fps = it; canvasTick++; onSave() },
                         onSelectFrame = { activeFrame = it },
                         onTogglePlay = { isPlaying = !isPlaying },
-                        onToggleOnion = { onionSkin = !onionSkin },
+                        onToggleOnion = { onionSkin = !onionSkin; prefs.onionSkin = onionSkin; onPrefsChanged() },
                         onAddFrame = { addFrame(false) },
                         onDuplicateFrame = { addFrame(true) },
                         onDeleteFrame = { deleteFrame() },
@@ -876,7 +845,12 @@ fun DesktopEditorScreen(
                         activeLayer = activeLayer,
                         isPlaying = isPlaying,
                         onionSkin = onionSkin,
+                        onionSkinAlpha = onionSkinAlpha,
+                        frameWidthDp = frameWidthDp,
                         palette = palette,
+                        onResizeFrameWidth = { frameWidthDp = it; prefs.timelineFrameWidthDp = it },
+                        onChangeOnionAlpha = { onionSkinAlpha = it; prefs.onionSkinAlpha = it },
+                        onChangeFps = { project.fps = it; canvasTick++; onSave() },
                         onSelectFrame = { activeFrame = it },
                         onSelectLayer = { activeLayer = it },
                         onTogglePlay = { isPlaying = !isPlaying },
@@ -884,7 +858,7 @@ fun DesktopEditorScreen(
                         onNextFrame = { if (activeFrame + 1 < project.frames.size) activeFrame++ },
                         onAddFrame = { addFrame(false) },
                         onDeleteFrame = { deleteFrame() },
-                        onToggleOnion = { onionSkin = !onionSkin },
+                        onToggleOnion = { onionSkin = !onionSkin; prefs.onionSkin = onionSkin; onPrefsChanged() },
                         onOpenLayers = { layersOpen = !layersOpen },
                         onOpenExport = { exportDialogOpen = true }
                     )
@@ -895,12 +869,15 @@ fun DesktopEditorScreen(
                         isPlaying = isPlaying,
                         loopEnabled = loopPlayback,
                         onionSkin = onionSkin,
+                        onionSkinAlpha = onionSkinAlpha,
                         activeColorArgb = activeColorArgb,
                         timelineHeightDp = timelineHeightDp,
                         frameWidthDp = frameWidthDp,
                         palette = palette,
                         onResizeHeight = { timelineHeightDp = it; prefs.timelineHeightDp = it },
                         onResizeFrameWidth = { frameWidthDp = it; prefs.timelineFrameWidthDp = it },
+                        onChangeOnionAlpha = { onionSkinAlpha = it; prefs.onionSkinAlpha = it },
+                        onChangeFps = { project.fps = it; canvasTick++; onSave() },
                         onSelectFrame = { activeFrame = it },
                         onSelectLayer = { activeLayer = it },
                         onAddLayer = { addLayer() },
@@ -929,11 +906,12 @@ fun DesktopEditorScreen(
                         },
                         onToggleLayerVis = { li -> project.frames.getOrNull(activeFrame)?.layers?.getOrNull(li)?.let { it.visible = !it.visible; canvasTick++ } },
                         onToggleLayerLock = { li -> project.frames.getOrNull(activeFrame)?.layers?.getOrNull(li)?.let { it.locked = !it.locked; canvasTick++ } },
-                        onToggleOnion = { onionSkin = !onionSkin },
+                        onToggleOnion = { onionSkin = !onionSkin; prefs.onionSkin = onionSkin; onPrefsChanged() },
                         onTogglePlay = { isPlaying = !isPlaying },
                         onToggleLoop = { loopPlayback = !loopPlayback },
                         onAddFrame = { addFrame(false) },
                         onDuplicateFrame = { addFrame(true) },
+                        onDeleteFrame = { deleteFrame() },
                         onAttachAudio = {
                             DesktopStorage.chooseOpenFile("Selecionar Trilha de Áudio", "wav", "mp3", "ogg", "m4a")?.let { f ->
                                 project.audioTrack = AudioTrackInfo(name = f.name, filePath = f.absolutePath, muted = false)

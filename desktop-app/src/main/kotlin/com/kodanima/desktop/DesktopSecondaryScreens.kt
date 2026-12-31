@@ -284,45 +284,173 @@ fun DesktopHomeScreen(
     }
 
     if (showNewModal) {
-        var name by remember { mutableStateOf(when (tab) { 0 -> "Animação ${workspace.animProjects.size + 1}"; 1 -> "Mangá ${workspace.mangaProjects.size + 1}"; else -> "Cena 3D ${workspace.scene3dProjects.size + 1}" }) }
+        var modalMode by remember { mutableIntStateOf(tab) }
+        var name by remember(modalMode) {
+            mutableStateOf(
+                when (modalMode) {
+                    0 -> "Animação ${workspace.animProjects.size + 1}"
+                    1 -> "Mangá ${workspace.mangaProjects.size + 1}"
+                    else -> "Cena 3D ${workspace.scene3dProjects.size + 1}"
+                }
+            )
+        }
         var fpsText by remember { mutableStateOf("12") }
         var resIdx by remember { mutableIntStateOf(0) }
-        val resList = listOf(Triple("HD 1280×720", 1280, 720), Triple("FHD 1920×1080", 1920, 1080), Triple("1080×1080", 1080, 1080))
+        var useCustomRes by remember { mutableStateOf(false) }
+        var customW by remember { mutableStateOf("1280") }
+        var customH by remember { mutableStateOf("720") }
+        val resList = listOf(
+            Triple("HD 720p (16:9)", 1280, 720),
+            Triple("Full HD 1080p (16:9)", 1920, 1080),
+            Triple("Instagram Post (1:1)", 1080, 1080),
+            Triple("Stories / TikTok (9:16)", 1080, 1920),
+            Triple("Clássico 4:3", 1024, 768),
+            Triple("Rápido / Leve (16:9)", 640, 360),
+            Triple("Pixel Art (1:1)", 320, 320)
+        )
+        val selW = if (useCustomRes) customW.toIntOrNull()?.coerceIn(64, 4096) ?: 1280 else resList[resIdx].second
+        val selH = if (useCustomRes) customH.toIntOrNull()?.coerceIn(64, 4096) ?: 720 else resList[resIdx].third
+        val selFps = fpsText.trim().toIntOrNull()?.coerceIn(1, 120) ?: 12
+
         Dialog(onDismissRequest = { showNewModal = false }) {
-            Surface(color = palette.panel, shape = RoundedCornerShape(16.dp), border = androidx.compose.foundation.BorderStroke(1.2.dp, palette.accent)) {
-                Column(modifier = Modifier.padding(18.dp).width(340.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(when (tab) { 0 -> "Novo Projeto 2D"; 1 -> "Novo Mangá (.khq)"; else -> "Nova Cena Studio 3D" }, fontWeight = FontWeight.Bold, color = palette.text, fontSize = 15.sp)
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nome") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    if (tab == 0) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            resList.forEachIndexed { idx, (lbl, _, _) ->
-                                val sel = idx == resIdx
-                                Box(Modifier.clip(RoundedCornerShape(8.dp)).background(if (sel) palette.accent else palette.panelAlt).clickable { resIdx = idx }.padding(horizontal = 8.dp, vertical = 5.dp)) {
-                                    Text(lbl, fontSize = 10.sp, color = if (sel) palette.accentFg else palette.text)
+            Surface(
+                color = palette.panel,
+                shape = RoundedCornerShape(18.dp),
+                border = androidx.compose.foundation.BorderStroke(1.2.dp, palette.accent.copy(alpha = 0.85f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp).width(400.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Criar Novo Projeto", fontWeight = FontWeight.Bold, color = palette.text, fontSize = 16.sp)
+                            Text(
+                                when (modalMode) {
+                                    0 -> "${selW}×${selH} px • $selFps FPS"
+                                    1 -> "Mangá / HQ (.khq) • 300 DPI"
+                                    else -> "Cena Studio 3D • OBJ / STL / PLY / UV"
+                                },
+                                fontSize = 11.sp,
+                                color = palette.accent
+                            )
+                        }
+                        Box(
+                            Modifier.size(28.dp).clip(CircleShape).background(palette.panelAlt).clickable { showNewModal = false },
+                            contentAlignment = Alignment.Center
+                        ) { Text("✕", fontSize = 12.sp, color = palette.textDim) }
+                    }
+
+                    // Mode toggle segmented bar (matching Android Create New Project modal!)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(palette.bg).padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf("2D Animation" to 0, "Manga Studio" to 1, "Studio 3D" to 2).forEach { (lbl, idx) ->
+                            val sel = modalMode == idx
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (sel) palette.accent else Color.Transparent)
+                                    .clickable { modalMode = idx }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(lbl, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = if (sel) palette.accentFg else palette.textDim)
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("Nome do Projeto") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    if (modalMode == 0) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Text("Resolução", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = palette.text, modifier = Modifier.weight(1f))
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (useCustomRes) palette.accent.copy(alpha = 0.25f) else palette.panelAlt)
+                                    .border(1.dp, if (useCustomRes) palette.accent else palette.border, RoundedCornerShape(8.dp))
+                                    .clickable { useCustomRes = !useCustomRes }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text("+ Personalizada", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = if (useCustomRes) palette.accent else palette.text)
+                            }
+                        }
+
+                        if (useCustomRes) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedTextField(value = customW, onValueChange = { customW = it }, label = { Text("Largura (px)") }, singleLine = true, modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = customH, onValueChange = { customH = it }, label = { Text("Altura (px)") }, singleLine = true, modifier = Modifier.weight(1f))
+                            }
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                resList.forEachIndexed { idx, (lbl, rw, rh) ->
+                                    val sel = idx == resIdx
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(if (sel) palette.accent else palette.panelAlt)
+                                            .border(1.dp, if (sel) palette.accent else palette.border.copy(alpha = 0.6f), RoundedCornerShape(9.dp))
+                                            .clickable { resIdx = idx }
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(lbl, fontSize = 11.5.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium, color = if (sel) palette.accentFg else palette.text, modifier = Modifier.weight(1f))
+                                        Text("${rw}×${rh}", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = if (sel) palette.accentFg.copy(alpha = 0.9f) else palette.textDim)
+                                    }
                                 }
                             }
                         }
-                        OutlinedTextField(value = fpsText, onValueChange = { fpsText = it }, label = { Text("FPS (1 a 120)") }, singleLine = true, modifier = Modifier.width(120.dp))
+
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedTextField(
+                                value = fpsText,
+                                onValueChange = { fpsText = it },
+                                label = { Text("FPS") },
+                                singleLine = true,
+                                modifier = Modifier.width(82.dp)
+                            )
+                            Row(modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                listOf(6, 8, 12, 15, 24, 30, 60).forEach { pf ->
+                                    val sel = selFps == pf
+                                    Box(
+                                        Modifier
+                                            .clip(RoundedCornerShape(7.dp))
+                                            .background(if (sel) palette.accent else palette.panelAlt)
+                                            .clickable { fpsText = pf.toString() }
+                                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                                    ) {
+                                        Text("$pf", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = if (sel) palette.accentFg else palette.text)
+                                    }
+                                }
+                            }
+                        }
                     }
+
                     Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(onClick = { showNewModal = false }) { Text("Cancelar") }
                         Spacer(Modifier.width(8.dp))
                         Button(
                             onClick = {
                                 val clean = name.trim().ifEmpty { "Sem título" }
-                                when (tab) {
-                                    0 -> {
-                                        val (_, w, h) = resList[resIdx]
-                                        val fps = fpsText.trim().toIntOrNull()?.coerceIn(1, 120) ?: 12
-                                        onCreateAnim(clean, w, h, fps)
-                                    }
+                                when (modalMode) {
+                                    0 -> onCreateAnim(clean, selW, selH, selFps)
                                     1 -> onCreateManga(clean)
                                     else -> onCreate3D(clean)
                                 }
                                 showNewModal = false
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.accentFg)
-                        ) { Text("Criar") }
+                        ) { Text("Criar Projeto") }
                     }
                 }
             }
